@@ -11,7 +11,8 @@ export function amountOf(e, S) {
   const t = S?.trades.get(e._hash);
   if (t) return t.total || t.measured?.take || 0;
   if (e.type === 'swap') { const x = S?.swaps?.get(e._hash); return x && !x.station_ack ? x.measured.give : null; }
-  if (e.type === 'station_ack') return S?.swaps?.get(e.body.swap)?.measured.give ?? null;
+  if (e.type === 'station_ack' && e.body.swap) return S?.swaps?.get(e.body.swap)?.measured.give ?? null;
+  if (e.type === 'redeem' || (e.type === 'station_ack' && e.body.redeem)) { const id = e.body.redeem || e._hash; return S?.redemptions?.find(r => r.id === id)?.value ?? null; }
   if (e.type === 'give') return S?.gifts?.find(g => g.id === e._hash)?.value ?? null;
   if (e.type === 'ring_sign') { const r = S?.rings?.get(e.body.ring); return r && r.status === 'done' && r.done_at === e.at ? r.legs.reduce((a, l) => a + l.value, 0) : null; }
   if (e.type === 'transfer' || e.type === 'exit') return e.body.amount;

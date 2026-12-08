@@ -23,17 +23,21 @@
 //   POST /api/swap/preview { give, want, pool?, station?, tolerance_pct?, days? }   what a swap would do (nothing signed)
 //   POST /api/swap  { … the same }      sign + append it; with station: it waits, and the answer carries its QR code
 //   GET  /api/swap/:hash[/qr.svg]       my swap and its QR code (for the station to scan)
-//   POST /api/station/scan { uri, ack? }   station: verify a scanned swap, take it in, preview; ack: true = exchange
+//   POST /api/station/scan { uri, ack? }   station: verify a scanned swap or pick-up, take it in, preview; ack: true = exchange / hand out
+//   POST /api/redeem { holding, units, station?, provider?, days? }   use a voucher: consumed / service received / pick-up
+//        (with station: it waits; the answer carries the pick-up QR code — the same GET /api/swap/:hash[/qr.svg] serves it)
+//   GET  /api/voucher/:holding/trace    the voucher's whole chain, from register to burn, with the stations holding it
+//   GET  /api/barter … also packs: packed deals (each party gives and gets a pack of several vouchers)
 //   POST /api/sync     { push?: true }                                  Radicle fetch + publish my branches
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invariant, personView, poolsView, tally } from './economy.mjs';
+import { invariant, personView, poolsView, tally, voucherTrace } from './economy.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
-import { findRings, ringBody } from './barter.mjs';
+import { findRings, findPacks, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { llmConfig, llmHealth } from './llm.mjs';
 import { voucherQr, verifyCard, decodeSwap, swapQr } from './voucher-card.mjs';
@@ -86,7 +90,9 @@ export function views(node) {
       const where = whereIs(events, profiles);
       const name = (id) => profiles.get(id)?.handle || id.slice(0, 12);
       const rings = findRings(S, { focus: q.for || null, where, maxKm: Number(q.maxKm) || Infinity, limit: Math.min(Number(q.limit) || 20, 100) });
+      const packs = findPacks(S, { focus: q.for || null, limit: Math.min(Number(q.limit) || 20, 100) });
       return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: rings.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
+        packs: packs.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
         open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50) });
     },
     async assistant(b) {
@@ -113,30 +119,47 @@ export function views(node) {
       const { S } = st();
       return plain({ applied: r.applied, why: r.why, hash: r.event._hash, ...swapView(S, r.event._hash), ...(b.station && r.applied ? (({ svg, text, ...q }) => q)(swapQr(r.event)) : {}) });
     },
+    trace(holding) {
+      const { S, profiles } = st();
+      const t = voucherTrace(S, holding);
+      if (!t) throw Object.assign(new Error(`no such voucher ${holding}`), { status: 404 });
+      const name = (id) => (id ? profiles.get(id)?.handle || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
+      return plain({ ...t, steps: t.steps.map(s => ({ ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])) })),
+        stocked_at: t.stocked_at.map(x => ({ ...x, name: name(x.station) })) });
+    },
+    redeem(b) {
+      const body = { holding: b.holding, units: Number(b.units) || 1, ...Object.fromEntries(['station', 'provider', 'days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) };
+      const r = node.act('redeem', body);
+      const { S } = st();
+      return plain({ applied: r.applied, why: r.why, hash: r.event._hash, ...swapView(S, r.event._hash), ...(b.station && r.applied ? (({ svg, text, ...q }) => q)(swapQr(r.event)) : {}) });
+    },
     swapGet(hash, q = {}) {
       const { S, events } = st();
-      const e = events.find(x => x._hash === hash && x.type === 'swap');
-      if (!e) throw Object.assign(new Error(`no such swap ${hash}`), { status: 404 });
+      const e = events.find(x => x._hash === hash && (x.type === 'swap' || x.type === 'redeem'));
+      if (!e) throw Object.assign(new Error(`no such swap or pick-up ${hash}`), { status: 404 });
       return { event: e, ...swapQr(e, { ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) }), ...plain(swapView(S, hash)) };
     },
     stationScan(b) {
       let e;
-      try { e = decodeSwap(b.uri); } catch (err) { return { ok: false, why: `not a swap QR: ${err.message}` }; }
+      try { e = decodeSwap(b.uri); } catch (err) { return { ok: false, why: `not a swap or pick-up QR: ${err.message}` }; }
       const bad = verifyEvent(e);
       if (bad) return { ok: false, why: `the swap does not verify: ${bad}` };
       const h = eventHash(e);
       const { profiles } = st();
       const station = e.body.station;
       const by = { id: e.author, name: profiles.get(e.author)?.handle || null };
-      if (station !== 'any' && station !== node.identity.id) return { ok: false, by, why: station ? `this swap waits for station ${String(station).slice(0, 12)}…, not this one` : 'this swap runs at once (no station): nothing to do here' };
+      const kind = e.type === 'redeem' ? 'redeem' : 'swap';
+      if (station !== 'any' && station !== node.identity.id) return { ok: false, by, kind, why: station ? `this ${kind === 'redeem' ? 'pick-up' : 'swap'} waits for station ${String(station).slice(0, 12)}…, not this one` : 'this swap runs at once (no station): nothing to do here' };
       if (!node.demo) { node.ingest(e); node.live?.()?.publish?.(e); }
       if (b.ack) {
-        const r = node.act('station_ack', { swap: h }, { other_parent: h });
+        const r = node.act('station_ack', { [kind]: h }, { other_parent: h });
         const { S } = st();
-        return plain({ ok: r.applied, acked: r.applied, why: r.why, by, hash: h, ...swapView(S, h) });
+        return plain({ ok: r.applied, acked: r.applied, why: r.why, by, kind, hash: h, ...swapView(S, h) });
       }
-      const p = node.preview('station_ack', { swap: h }, { other_parent: h, extra: [e] });
-      return plain({ ok: p.applied, acked: false, why: p.why, by, hash: h, preview: swapView(p.S, h), give: e.body.give, want: e.body.want });
+      const p = node.preview('station_ack', { [kind]: h }, { other_parent: h, extra: [e] });
+      const S0 = p.S, ph = S0.holdings.get(e.body.holding);
+      return plain({ ok: p.applied, acked: false, why: p.why, by, kind, hash: h, preview: swapView(p.S, h), give: e.body.give, want: e.body.want,
+        ...(kind === 'redeem' ? { holding: e.body.holding, name: ph?.title || null, units: e.body.units, obligation: !!ph?.obligation, in_stock: st().S.stock?.get(e.body.holding)?.get(node.identity.id) || 0 } : {}) });
     },
     async llm() { const c = llmConfig(node.home); const h = await llmHealth(c); return { url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: h }; },
     proposals() {
@@ -154,7 +177,7 @@ export function views(node) {
 }
 
 const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
-const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
+const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, redemption: S.redemptions?.find(r => r.id === h) || null, pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
 async function body(req) {
   const chunks = [];
   let n = 0;
@@ -193,6 +216,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         }
         if (p.startsWith('/api/voucher/')) {
           const [hid, file] = p.slice(13).split('/').map(decodeURIComponent);
+          if (file === 'trace') return send(200, V.trace(hid));
           const v = V.voucher(hid, q);
           if (file === 'qr.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }); return res.end(v.svg); }
           const { svg, ...rest } = v;
@@ -212,6 +236,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));
         if (p === '/api/station/scan') return send(200, V.stationScan(b));
+        if (p === '/api/redeem') return send(200, V.redeem(b));
         if (p === '/api/sync') return send(200, node.sync({ push: b.push !== false }));
       }
       return send(404, { error: 'not found' });

@@ -74,6 +74,28 @@ ok(!again.ok, `scanning it twice does nothing (${again.why})`);
 const me = await get('boris', 'me');
 ok(me.wallet.swaps?.length === 1, 'the swap is in my wallet view');
 
+// the honey handed in is on the station's shelf; Ana swaps eggs for it there, then picks it up with a pick-up QR
+const hid = honey.event._hash;
+ok(nodes.station.state().S.stock?.get(hid)?.get(ids.station) === 2, 'the honey handed in is stocked at the station');
+const sw2 = await post('ana', 'swap', { give: [{ holding: eggs.event._hash, units: nEggs }], want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 2 }], station: ids.station });
+refresh();
+const ack2 = await post('station', 'station/scan', { uri: sw2.uri, ack: true });
+refresh();
+ok(ack2.acked && ack2.swap?.got?.[0]?.stocked_at?.[0]?.station === ids.station, `Ana got the honey; it sits at this station (${ack2.why})`);
+const pick = await post('ana', 'redeem', { holding: hid, units: 2, station: ids.station });
+refresh();
+ok(pick.applied && pick.uri?.startsWith('cryptoanarchy:pickup:') && pick.pending?.kind === 'redeem', `pick-up signed, QR v${pick.qr?.version} (${pick.why})`);
+const pscan = await post('station', 'station/scan', { uri: pick.uri });
+ok(pscan.ok && pscan.kind === 'redeem' && pscan.in_stock === 2 && !pscan.acked, `the station sees the pick-up and its stock (${pscan.why})`);
+const pack = await post('station', 'station/scan', { uri: pick.uri, ack: true });
+refresh();
+const S2 = nodes.ana.state().S;
+ok(pack.acked && pack.redemption?.how === 'picked up' && !(S2.holdings.get(hid).owners.get(ids.ana)) && !S2.stock.get(hid)?.get(ids.station), `handed out: burned, off the shelf (${pack.why})`);
+const tr = await get('ana', `voucher/${hid}/trace`);
+ok(tr.steps?.[0]?.what === 'registered' && tr.steps.some(s => s.what === 'picked up') && tr.burned === 2, `GET /api/voucher/:h/trace (${tr.steps?.map(s => s.what).join(' → ')})`);
+const bt = await get('ana', 'barter');
+ok(Array.isArray(bt.packs), 'GET /api/barter carries packed deals');
+
 for (const s of Object.values(servers)) s.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 if (fails) { console.log(`${fails}/${checks} station checks FAILED`); process.exit(1); }

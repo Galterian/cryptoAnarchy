@@ -75,17 +75,20 @@ export function verifyCard(x, S = null) {
 // ---- swap QR codes: a signed swap event waiting for a station (src/economy.mjs applySwap) ----------------------------
 //   cryptoanarchy:swap:<canonical JSON of the signed ca.event/1>    the station verifies it, previews, and acks
 export const SWAP_PREFIX = 'cryptoanarchy:swap:';
-export const swapUri = ({ _hash, ...e }) => SWAP_PREFIX + canonicalJson(e);
+export const PICKUP_PREFIX = 'cryptoanarchy:pickup:';   // a signed redeem with a station: show it, the station hands the good out
+export const swapUri = ({ _hash, ...e }) => (e.type === 'redeem' ? PICKUP_PREFIX : SWAP_PREFIX) + canonicalJson(e);
+/** A scanned station QR: a swap or a pick-up (redeem) event. */
 export function decodeSwap(x) {
   const s = String(x || '').trim();
-  const e = JSON.parse(s.startsWith(SWAP_PREFIX) ? s.slice(SWAP_PREFIX.length) : s);
-  if (!e || e.type !== 'swap') throw new Error('not a cryptoAnarchy swap');
+  const pre = [SWAP_PREFIX, PICKUP_PREFIX].find(p => s.startsWith(p));
+  const e = JSON.parse(pre ? s.slice(pre.length) : s);
+  if (!e || !['swap', 'redeem'].includes(e.type)) throw new Error('not a cryptoAnarchy swap or pick-up');
   return e;
 }
 export function swapQr(event, { ecl = 'M', scale = 4 } = {}) {
   const uri = swapUri(event);
   const q = qrEncode(uri, { ecl });
-  return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: 'swap at a station' }), text: qrText(q) };
+  return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: event.type === 'redeem' ? 'pick up at a station' : 'swap at a station' }), text: qrText(q) };
 }
 
 /** Everything a client shows: the signed card, its uri, the QR code (SVG + terminal text). */

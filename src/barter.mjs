@@ -2,6 +2,8 @@
 // voucher the next one wishes for (2 parties = a direct swap). The golden Lion is only the yardstick: units on each
 // leg are chosen so that what everyone gives and gets is worth about the same in gL.
 //   findRings(S, { maxLen, limit, tolerance, focus, where, maxKm }) → [{ legs, parties, balance, imbalance, km }]
+//   findPacks(S, { maxParties, maxLegs, limit, tolerance, focus }) → the same shape, but a party gives and gets a PACK:
+//   several vouchers (good, service, project effort, industry effort, infrastructure participation) at once.
 // Pure: it suggests. Anyone posts a suggestion as a `ring` event; every giver signs it (`ring_sign`); the last
 // signature swaps all vouchers at once (economy.mjs applyRing / signRing).
 // Scale (8 billion people): the graph is built per shard — a region, or the cells around `focus` — so each peer
@@ -15,7 +17,7 @@ export function supplyOf(S) {
   for (const o of S.offers.values()) if (o.open) reservedBy.set(`${o.holding}|${o.seller}`, (reservedBy.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
   const out = new Map();     // owner → Map(def → { holding, free, value })
   for (const h of S.holdings.values()) {
-    if (h.revoked || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted))) continue;
+    if (h.revoked || h.obligation || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted))) continue;
     const value = S.market.get(h.def.id)?.value || h.def.ref_value || 1;
     for (const [o, u] of h.owners) {
       if (!ID.test(o) && !o.startsWith('group:')) continue;
@@ -100,6 +102,89 @@ export function findRings(S, { maxLen = 4, limit = 30, tolerance = (S.rules.trad
   }
   rings.sort((a, b) => (b.fair - a.fair) || (a.imbalance - b.imbalance) || (a.legs.length - b.legs.length) || ((a.km ?? 0) - (b.km ?? 0)));
   return rings.slice(0, limit);
+}
+
+// ---- packed deals (user 2026-12-08: "In barter rings provide a Packed deal: Some from people for other Pack of
+// good<->service<->project effort<->industry effort<->infrastructure participance vouchers.")
+// Parties come from the wish graph (a cycle of 2..maxParties people); inside that group EVERY voucher one holds that
+// another wishes for becomes an item. Units are then tuned greedily (+1 / −1 on one item at a time) until each
+// party's pack out and pack in are worth about the same in gL. A pack has at least one party with 2+ kinds of
+// vouchers in or out (else it is a plain ring). It is posted and signed as a ring (several legs per party).
+export function findPacks(S, { maxParties = 3, maxLegs = S.rules.trade?.pack_max_legs || 16, limit = 20, tolerance = (S.rules.trade?.barter_tolerance_pct ?? 15) / 100, focus = null, budget = 100000 } = {}) {
+  const supply = supplyOf(S);
+  const wishes = S.wishes;
+  const active = (id) => { const p = S.persons.get(id); return id.startsWith('group:') || (p && p.start_paid && !p.left); };
+  const nodes = [...supply.keys()].filter(id => wishes.has(id) && active(id)).sort();
+  const itemsFor = (giver, taker) => {
+    const have = supply.get(giver), out = [];
+    for (const w of wishes.get(taker).values()) {
+      const s = have.get(w.def);
+      if (!s || w.units < 1 || (w.max_price && s.value > w.max_price)) continue;
+      out.push({ from: giver, to: taker, holding: s.holding, def: s.def, value: s.value, max: Math.min(s.free, w.units), free: s.free });
+    }
+    return out;
+  };
+  const adj = new Map(nodes.map(g => [g, nodes.filter(t => t !== g && itemsFor(g, t).length)]));
+  // party groups: simple cycles of the wish graph (each found once), up to maxParties
+  const groups = new Map();
+  let steps = 0;
+  for (const start of focus ? [focus].filter(f => adj.has(f)) : nodes) {
+    const path = [start];
+    const dfs = (u) => {
+      if (++steps > budget || groups.size >= limit * 6) return;
+      for (const v of adj.get(u) || []) {
+        if (v === start && path.length >= 2) { const k = [...path].sort().join(','); if (!groups.has(k)) groups.set(k, [...path].sort()); continue; }
+        if (path.includes(v) || path.length >= maxParties || (!focus && v < start)) continue;
+        path.push(v); dfs(v); path.pop();
+      }
+    };
+    dfs(start);
+  }
+  const packs = [];
+  for (const parties of groups.values()) {
+    const items = parties.flatMap(g => parties.filter(t => t !== g).flatMap(t => itemsFor(g, t)));
+    if (items.length > maxLegs * 2) items.splice(maxLegs * 2);
+    const u = items.map(() => 1);
+    const ok = (u) => {
+      // a holding is shared by its items: the giver's free units bound them together
+      const used = new Map();
+      items.forEach((it, i) => used.set(`${it.holding}|${it.from}`, (used.get(`${it.holding}|${it.from}`) || 0) + u[i]));
+      if (items.some((it, i) => u[i] > it.max || used.get(`${it.holding}|${it.from}`) > it.free)) return false;
+      return parties.every(p => items.some((it, i) => u[i] > 0 && it.from === p) && items.some((it, i) => u[i] > 0 && it.to === p)) && u.filter(n => n > 0).length <= maxLegs;
+    };
+    const bal = (u) => parties.map(p => ({ party: p, gives: items.reduce((a, it, i) => a + (it.from === p ? u[i] * it.value : 0), 0), gets: items.reduce((a, it, i) => a + (it.to === p ? u[i] * it.value : 0), 0) }));
+    const imb = (u) => Math.max(...bal(u).map(b => Math.abs(b.gives - b.gets) / Math.max(1, b.gives, b.gets)));
+    // too many items for the legs: drop the least valuable until it fits
+    while (u.filter(n => n > 0).length > maxLegs) { let j = -1; items.forEach((it, i) => { if (u[i] > 0 && (j < 0 || it.value < items[j].value)) j = i; }); u[j] = 0; }
+    if (!ok(u)) continue;
+    // keep every item (min 1 unit) while that can be balanced; only then let items drop out (min 0)
+    const tune = (start, min) => {
+      let v0 = start.slice(), cur = imb(v0);
+      for (let step = 0; step < 300 && cur > 1e-9; step++) {
+        let best = null;
+        for (let i = 0; i < items.length; i++) for (const d of [1, -1]) {
+          const v = v0.slice(); v[i] += d;
+          if (v[i] < Math.min(min, start[i]) || !ok(v)) continue;
+          const x = imb(v), sum = v.reduce((a, n, k) => a + n * items[k].value, 0);
+          if (!best || x < best.x - 1e-9 || (Math.abs(x - best.x) < 1e-9 && sum > best.sum)) best = { v, x, sum };
+        }
+        if (!best || best.x >= cur - 1e-9) break;
+        v0 = best.v; cur = best.x;
+      }
+      return { v: v0, cur };
+    };
+    let t = tune(u, 1);
+    if (t.cur > tolerance) { const t0 = tune(u, 0); if (t0.cur < t.cur) t = t0; }
+    u.splice(0, u.length, ...t.v);
+    const cur = t.cur;
+    const legs = items.map((it, i) => ({ from: it.from, to: it.to, holding: it.holding, def: it.def, units: u[i], unit_value: it.value, value: u[i] * it.value })).filter(l => l.units > 0);
+    const kinds = (p, side) => new Set(legs.filter(l => l[side] === p).map(l => l.def)).size;
+    if (!parties.some(p => kinds(p, 'from') >= 2 || kinds(p, 'to') >= 2)) continue;          // a plain ring, not a pack
+    const balance = bal(u).map(b => ({ ...b, gives_kinds: kinds(b.party, 'from'), gets_kinds: kinds(b.party, 'to') }));
+    packs.push({ pack: true, legs, parties, balance, imbalance: Math.round(cur * 1000) / 1000, fair: cur <= tolerance, km: null, value: legs.reduce((a, l) => a + l.value, 0) });
+  }
+  packs.sort((a, b) => (b.fair - a.fair) || (a.imbalance - b.imbalance) || (b.legs.length - a.legs.length) || (b.value - a.value));
+  return packs.slice(0, limit);
 }
 
 /** The `ring` event body for a suggestion (what gets signed). */

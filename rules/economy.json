@@ -10,7 +10,7 @@
       "source": "paper-golden-standard.md (2026-12-08) + discussions-tree.md solutions (docs/SOLUTIONS.md)",
       "data": {
         "currency": { "name": "golden Lion", "symbol": "gL", "minor_units": 100, "base_currency": "Lion", "convertible": false },
-        "trade": { "settlement": "barter", "barter_tolerance_pct": 15, "ring_days": 3, "ring_max_legs": 6, "note": "Nothing is traded in any currency: every holding is a voucher (Good, Service, project effort, industry effort, infrastructure participation) and trades are barters (offer.want/accept.give, multi-party rings) or gifts. The golden Lion is only the measure of value, shown in small brackets, and the matcher uses it to balance wishes. settlement lions = the paper money layer (start packs, lots, expiry, pools)." },
+        "trade": { "settlement": "barter", "barter_tolerance_pct": 15, "ring_days": 3, "ring_max_legs": 6, "pack_max_legs": 16, "note": "ring_max_legs = the most parties in a ring; pack_max_legs = the most legs in a packed deal (each party gives a pack of several vouchers). Nothing is traded in any currency: every holding is a voucher (Good, Service, project effort, industry effort, infrastructure participation) and trades are barters (offer.want/accept.give, multi-party rings) or gifts. The golden Lion is only the measure of value, shown in small brackets, and the matcher uses it to balance wishes. settlement lions = the paper money layer (start packs, lots, expiry, pools)." },
         "start_pack": {
           "amount": 230000,
           "basis": "§1 average monthly salary in Lions, in minor units (2300.00 Lions). Set to the country's published average.",
@@ -35,7 +35,8 @@
           "note": "chaosD6 PROPOSAL_VOTES rules: n ≥ min_votes, > pass_pct weighted positive; a minus vote needs a comment; no voting on your own proposal"
         },
         "ratings": {"trade_prior_stars":3,"trade_prior_weight":5,"greedy_raw_material_value":10000000,"point_value":1369,"max_points_per_event":8,"weights":{"infrastructure":1.5,"pool_gift":1,"gift":1,"service_gift":1.2},"governance":{"vote":0.2,"proposal_passed":1,"officer_elected":1},"score_weights":{"trade":0.25,"promise":0.2,"social":0.15,"common_good":0.15,"infrastructure":0.1,"governance":0.1,"disputes":0.05},"note":"Gifts and infrastructure effort earn value / point_value rating points (point_value = one labour hour = start_pack.amount / 168), at most max_points_per_event, times the weight of their kind. Governance acts earn fixed values."},
-        "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" }
+        "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" },
+        "package": { "monthly": [], "note": "The standard monthly package every member receives: goods and services out of the common pool, plus infrastructure participation obligations (obligation: true) burned by doing the work. Set per region by a monthly_package proposal." }
       }
     }
   ]

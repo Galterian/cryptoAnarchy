@@ -10,7 +10,9 @@
 //   ca barter [--for <id>] [--limit 10]             barter rings the matcher finds
 //   ca ask "I need my bike fixed, I bake bread" [--for <id>] [--no-llm]   the 8B proposes barters
 //   ca swap --give <holding>:<n>,… --want <repo>/<id>:<n>,… [--station <id>|any] [--preview]   people first, then the pool
-//   ca station "cryptoanarchy:swap:…" [--ack]       be the station: preview a scanned swap, --ack exchanges it
+//   ca station "cryptoanarchy:swap:…|pickup:…" [--ack]   be the station: preview a scanned swap / pick-up, --ack exchanges / hands out
+//   ca redeem <holding> [units] [--station <id>|any] [--provider <issuer>]   use a voucher (eaten, picked up, service received): burned
+//   ca trace <holding>                            where a voucher has been, from register to burn
 //   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file]   write a demo HashGraph (events.json) for the viewer
@@ -66,7 +68,14 @@ async function main() {
       if (r.uri) { const { swapQr } = await import('../src/voucher-card.mjs'); console.log(swapQr(node.state().events.find(e => e._hash === r.hash)).text); console.log('show this at the station:', r.uri); }
       return out({ applied: r.applied, why: r.why, hash: r.hash, swap: r.swap, pending: r.pending });
     }
-    case 'station': return out(V.stationScan({ uri: rest.find(x => !x.startsWith('--')), ack: has('ack') }));   // ca station "<swap uri>" [--ack]
+    case 'station': return out(V.stationScan({ uri: rest.find(x => !x.startsWith('--')), ack: has('ack') }));   // ca station "<swap|pickup uri>" [--ack]
+    case 'redeem': {   // ca redeem <holding> [units] [--station <id>|any] [--provider <id>]
+      const [holding, units = '1'] = rest.filter(a => !a.startsWith('--') && ![flag('station'), flag('provider')].includes(a));
+      const r = V.redeem({ holding, units: Number(units), station: flag('station'), provider: flag('provider') });
+      if (r.uri) { const { swapQr } = await import('../src/voucher-card.mjs'); console.log(swapQr(node.state().events.find(e => e._hash === r.hash)).text); console.log('show this at the station:', r.uri); }
+      return out({ applied: r.applied, why: r.why, hash: r.hash, redemption: r.redemption, pending: r.pending });
+    }
+    case 'trace': return out(V.trace(rest[0] || ''));
     case 'voucher': {   // ca voucher <holding> [--svg file.svg] [--json]   |   ca voucher --verify <uri>
       if (has('verify')) return out(V.verifyVoucher({ uri: flag('verify') }));
       const v = V.voucher(rest[0] || '', { ecl: flag('ecl') });

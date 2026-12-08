@@ -205,9 +205,13 @@ async function drawWallet(id) {
 
   $('#holdings').innerHTML = `<div class="scroll short">${table(B ? [
     { h: 'voucher', f: h => `${esc(h.name || h.def)} ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
-    { h: 'state', f: h => (h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
+    { h: 'state', f: h => (h.obligation ? `<span class="flag yellow" title="comes with the monthly package; not transferable">owed · by ${day(h.deliver_by)}</span>` : h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
+    { h: 'where', f: h => (h.stocked_at?.length ? h.stocked_at.map(x => `${who(x.station)} ×${x.units}`).join(', ') : h.gsp === 'good' ? '<span class="muted small">with its holder</span>' : '—'), s: h => h.stocked_at?.length || 0 },
     { h: 'id', f: h => shortHash(h.id) },
-    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share">QR</button>` },
+    { h: '', f: h => (h.obligation
+      ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: someone at the site confirms (station_ack)">done</button>`
+      : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use</button>`)
+      + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
   ] : [
     { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
     { h: 'units', n: 1, f: h => h.units },
@@ -219,6 +223,19 @@ async function drawWallet(id) {
   onData('sell', b => prefill('offer', { holding: b.dataset.sell }));
   onData('give', b => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
   onData('qr', b => openQr(b.dataset.qr));
+  onData('use', b => { const h = vouchers.find(x => x.id === b.dataset.use); prefill('redeem', { holding: b.dataset.use, units: 1, ...(h && h.gsp !== 'good' && h.author ? { provider: h.author } : {}) }); });
+  onData('done', b => prefill('redeem', { holding: b.dataset.done, units: 1, station: 'any' }));
+
+  const pk = w.package || {}, cur = pk.current;
+  $('#package').innerHTML = (cur ? `<div class="small">${cur.items.map(x => `<div>${x.obligation ? '<span class="flag yellow">owe</span>' : '<span class="flag fresh">get</span>'} ${esc(defName(x.def.id || x.def))} ×${x.units} ${glb(valueOf(x.def.id || x.def) * x.units)}</div>`).join('')}</div>
+    <div class="muted small">${cur.proposal ? `voted by proposal ${shortHash(cur.proposal)} from ${day(cur.from)}` : 'the default in the rules'}</div>` : '<div class="empty">no package voted yet — propose one (proposal, kind monthly_package)</div>')
+    + ((pk.log || []).length ? `<details class="small"><summary class="muted">received (${pk.log.length} months)</summary>${[...pk.log].reverse().map(x => `<div>${esc(x.month)}: ${x.got.map(g => `${esc(defName(g.def))} ×${g.units}${g.obligation ? ' (owed)' : ''}`).join(', ') || '—'}${x.short.length ? ` <span class="flag red">short</span> ${x.short.map(s => `${esc(defName(s.def))} ×${s.units}`).join(', ')}` : ''}</div>`).join('')}</details>` : '');
+  $('#redemptions').innerHTML = `<div class="scroll short">${table([
+    { h: 'when', f: r => day(r.at) },
+    { h: 'voucher', f: r => `${esc(defName(r.def))} ×${r.units} ${glb(r.value)}` },
+    { h: 'how', f: r => `<span class="flag ${r.how === 'obligation done' ? 'passed' : 'fresh'}">${esc(r.how)}</span>` },
+    { h: 'where / with', f: r => (r.station ? `at ${who(r.station)}` : r.provider ? `from ${who(r.provider)}` : '—') },
+  ], [...(w.redemptions || [])].reverse(), 'nothing used yet', { group: r => groupOfDef(r.def) })}</div>`;
 
   const r = w.ratings || {};
   const RATING_HELP = { social: 'gifts to people: points bound to their gL value', common_good: 'gifts to the common pool, pool projects', infrastructure: 'infrastructure effort (road-work hours …) given to the pool: 1.5 points per labour hour of value', governance: 'votes, passed proposals, elected officers' };
@@ -288,6 +305,12 @@ const ACTS = {
   swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
     fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', 'at a station (id or any; empty = now)', 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: f.station } : {}) }) },
+  redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
+    fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'pick up / confirm at a station (id or any; empty = at home)', 'text?'], ['provider', 'service received from (its issuer)', 'text?']],
+    body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: f.station } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
+  station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
+    fields: () => [['holding', 'voucher (hash)', 'text'], ['units', 'units (+ in, − out)', 'text', '1']],
+    body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
   wish: { help: 'Put an item on my wish list (0 units removes it). Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
     body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
   ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring (hash)']],
@@ -302,14 +325,16 @@ const ACTS = {
   vote: { help: 'Vote −6..+6. A minus vote needs a comment.', fields: () => [['proposal', 'proposal (hash)'], ['value', 'value', 'int', 3], ['comment', 'comment', 'text']],
     body: f => ({ proposal: f.proposal, value: f.value, ...(f.comment ? { comment: f.comment } : {}) }) },
   proposal: { help: () => (isBarter()
-      ? 'pool_spend / project_funding hand vouchers the pool holds (holding + units) to someone (to); officer_election needs role + person; militia_mandate needs days.'
+      ? 'pool_spend / project_funding hand vouchers the pool holds (holding + units) to someone (to); officer_election needs role + person; militia_mandate needs days; monthly_package: what every member of the region gets each month (from the common pool) and the infrastructure hours each one owes.'
       : 'pool_spend / project_funding need amount + to; officer_election needs role + person; militia_mandate needs days (1..30).'),
-    fields: () => [['kind', 'kind', 'select:pool_spend,project_funding,rule_change,officer_election,militia_mandate,text'], ['title', 'title', 'text'],
+    fields: () => [['kind', 'kind', `select:pool_spend,project_funding,rule_change,officer_election,militia_mandate,${isBarter() ? 'monthly_package,' : ''}text`], ['title', 'title', 'text'],
+      ...(isBarter() ? [['items', 'monthly_package: each member gets', 'wants'], ['owes', 'monthly_package: each member owes (infrastructure participation)', 'wants']] : []),
       ...(isBarter() ? [['holding', 'pool voucher (hash)', 'text'], ['units', 'units', 'int?']] : [['amount', 'amount (gL)', 'gl?']]),
       ['to', 'to (person/group/holding)', 'text'], ['role', 'role', 'select:,dispute_officer,district_officer'], ['person', 'person id', 'text'], ['days', 'mandate days', 'int?'],
       ['path', 'rule_change: path', 'text'], ['value', 'rule_change: value (number)', 'text'], ['vote_days', 'voting days', 'int', 14], ['text', 'text', 'textarea']],
     body: f => Object.fromEntries(Object.entries({ kind: f.kind, title: f.title, amount: f.amount, holding: f.holding, units: f.units, to: f.to, role: f.role, person: f.person, days: f.days,
-      path: f.path, value: f.value === '' || f.value === undefined ? undefined : (f.value === 'true' ? true : f.value === 'false' ? false : Number(f.value)), vote_days: f.vote_days, text: f.text })
+      path: f.path, value: f.value === '' || f.value === undefined ? undefined : (f.value === 'true' ? true : f.value === 'false' ? false : Number(f.value)), vote_days: f.vote_days, text: f.text,
+      items: f.kind === 'monthly_package' ? need([...(f.items || []), ...(f.owes || []).map(x => ({ ...x, obligation: true }))], 'name what each member gets or owes') : undefined })
       .filter(([, v]) => v !== '' && v !== undefined && v !== null)) },
   json: { help: 'Any event type with a raw JSON body (e.g. ring, dispute, resolve).', fields: () => [['type', 'type', 'text', 'ring'], ['body', 'body (JSON)', 'textarea', '{}'], ['other_parent', 'other parent (optional)', 'text']],
     body: f => JSON.parse(f.body || '{}'), type: f => f.type, other: f => f.other_parent || undefined },
@@ -340,7 +365,7 @@ async function submitAct(type, body, other_parent, out) {
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
-    if (type === 'swap' && body.station && r.applied !== false) openSwapQr(r.event._hash);
+    if ((type === 'swap' || type === 'redeem') && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
   } catch (e) {
     out.className = 'small err';
@@ -434,6 +459,11 @@ async function openQr(holding) {
       (c.units ? '' : ' · <span class="flag yellow">this node holds none of it — the card shows 0 units</span>') + ` · QR v${v.qr.version}-${v.qr.ecl}`;
     $('#qrUri').value = v.uri;
     $('#qrMsg').textContent = '';
+    api(`voucher/${encodeURIComponent(holding)}/trace`).then(t => {
+      const nm = (s, k) => (s.names?.[k] ? esc(s.names[k]) : '');
+      $('#qrInfo').insertAdjacentHTML('beforeend', `<details class="small"><summary>where it has been (${t.steps.length}) · ${t.burned}/${t.units} used${t.chain_complete ? ' · <span class="flag passed">chain complete</span>' : ''}${t.stocked_at.length ? ` · on the shelf at ${t.stocked_at.map(x => `${esc(x.name)} ×${x.units}`).join(', ')}` : ''}</summary>${t.steps.map(s =>
+        `<div>${day(s.at)} ${s.burned ? '<span class="flag fresh">burned</span> ' : ''}${esc(s.what)} ×${s.units}${s.from ? ` ${nm(s, 'from')}` : ''}${s.to ? ` → ${nm(s, 'to')}` : ''}${s.by && !s.from ? ` by ${nm(s, 'by')}` : ''}${s.station ? ` @ ${nm(s, 'station')}` : ''}${s.provider ? ` from ${nm(s, 'provider')}` : ''}</div>`).join('')}</details>`);
+    }).catch(() => {});
     $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); $('#qrMsg').textContent = 'press Ctrl+C'; }); };
     $('#qrShare').disabled = !navigator.share;
     $('#qrShare').onclick = () => navigator.share({ title: `${c.name} ×${c.units}`, text: v.uri }).catch(() => {});
@@ -446,12 +476,12 @@ async function openSwapQr(hash) {
   const d = $('#qrDialog');
   try {
     const v = await api(`swap/${encodeURIComponent(hash)}`);
-    const b = v.event.body;
-    $('#qrTitle').textContent = 'Swap at a station';
+    const b = v.event.body, pick = v.event.type === 'redeem';
+    $('#qrTitle').textContent = pick ? 'Pick up at a station' : 'Swap at a station';
     $('#qrImg').src = `/api/swap/${encodeURIComponent(hash)}/qr.svg?scale=6`;
-    $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `swap-${hash.slice(0, 8)}.svg`;
-    $('#qrInfo').innerHTML = `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}` +
-      ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
+    $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `${pick ? 'pickup' : 'swap'}-${hash.slice(0, 8)}.svg`;
+    $('#qrInfo').innerHTML = (pick ? `${esc(holdingName(b.holding))} ×${b.units}` : `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}`) +
+      ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap || v.redemption ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
     $('#qrUri').value = v.uri;
     $('#qrMsg').textContent = '';
     $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
@@ -470,7 +500,14 @@ async function stationScan(text, ack = false) {
     const r = await post('station/scan', { uri: text.trim(), ack });
     const by = r.by ? (r.by.name ? esc(r.by.name) : who(r.by.id)) : '?';
     const x = r.preview?.swap || r.swap;
-    if (!r.ok) { out.innerHTML = `<span class="flag red">no</span> swap from ${by}: ${esc(r.why)}`; return; }
+    if (!r.ok) { out.innerHTML = `<span class="flag red">no</span> ${r.kind === 'redeem' ? 'pick-up' : 'swap'} from ${by}: ${esc(r.why)}`; return; }
+    if (r.kind === 'redeem') {
+      const x = r.redemption;
+      out.innerHTML = r.acked ? `<span class="flag fresh">${esc(x?.how || 'handed out')}</span> ${esc(defName(x?.def))} ×${x?.units} to ${by} — burned`
+        : `<span class="flag yellow">pick-up</span> ${by} takes ${esc(r.name || '?')} ×${r.units}${r.obligation ? ' (infrastructure hours: confirm the work)' : ` · on my shelf: ${r.in_stock}`} <button id="stationAck">${r.obligation ? 'Confirm' : 'Hand out'}</button>`;
+      if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true); else refresh();
+      return;
+    }
     out.innerHTML = `${r.acked ? '<span class="flag fresh">exchanged</span>' : '<span class="flag yellow">preview</span>'} ${by} gets ${legsText(x?.got)} · gives ${legsText(x?.gave)} ` +
       `${glb(x?.measured?.take)} for ${glb(x?.measured?.give)}${r.acked ? '' : ' <button id="stationAck">Exchange</button>'}`;
     if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true);
@@ -479,7 +516,7 @@ async function stationScan(text, ack = false) {
 }
 async function checkVoucher(text) {
   const out = $('#scanResult');
-  if (text.trim().startsWith('cryptoanarchy:swap:')) return stationScan(text);
+  if (/^cryptoanarchy:(swap|pickup):/.test(text.trim())) return stationScan(text);
   try {
     const r = await post('voucher/verify', { uri: text.trim() });
     const c = r.card;
@@ -505,7 +542,7 @@ function setupScan() {
       const tick = async () => {
         if (!stream) return;
         const hit = (await det.detect(video).catch(() => []))[0]?.rawValue;
-        if (hit && /^cryptoanarchy:(voucher|swap)/.test(hit)) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
+        if (hit && /^cryptoanarchy:(voucher|swap|pickup)/.test(hit)) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
         setTimeout(tick, 250);
       };
       tick();
@@ -642,6 +679,9 @@ async function drawBarter() {
   $('#ringCount').textContent = `${rings.length} of ${d.rings.length} suggested rings · ${d.open.length} open · settlement ${d.settlement}`;
   $('#rings').innerHTML = rings.length ? rings.map((r, i) => ringCard(r, i)).join('') : `<div class="empty">no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for</div>`;
   onData('propose', b => submitAct('ring', rings[Number(b.dataset.propose)].body, undefined, b.nextElementSibling));
+  const packs = (d.packs || []).filter(r => !onlyFair || r.fair);
+  $('#packs').innerHTML = packs.length ? packs.map((r, i) => ringCard(r, i, 'pack')).join('') : '<div class="empty">no packed deal found — a pack closes when people wish for several of each other\'s vouchers</div>';
+  onData('pack', b => submitAct('ring', packs[Number(b.dataset.pack)].body, undefined, b.nextElementSibling));
   $('#openRings').innerHTML = d.open.length ? d.open.map(r => {
     const names = r.parties.map(p => nameOf(p));
     return `<div class="ringcard">${ringSvg({ legs: r.legs, parties: r.parties, names })}<div>
@@ -656,14 +696,15 @@ async function drawBarter() {
 
 const legsList = (legs) => `<div class="small">${legs.map((l, i) => `<div><span class="legno">${i + 1}</span> ${esc(nameOf(l.from))} → ${esc(nameOf(l.to))}: ${esc(defName(l.def))} ×${l.units} ${glb(l.value)}</div>`).join('')}</div>`;
 
-function ringCard(r, i) {
+function ringCard(r, i, kind = 'propose') {
   const pct = Math.round(r.imbalance * 1000) / 10;
+  const kinds = (b) => (r.pack ? ` <span class="muted">(${b.gives_kinds} kinds out, ${b.gets_kinds} in)</span>` : '');
   return `<div class="ringcard">${ringSvg(r)}<div>
     <div class="row"><span class="flag ${r.fair ? 'passed' : 'yellow'}" title="worst party: |gives − gets| / max">${r.fair ? 'fair' : 'uneven'} · ${pct} %</span>
-      <span class="small muted">${r.legs.length} parties${r.km !== null && r.km !== undefined ? ` · ${r.km} km in total` : ''}</span></div>
+      <span class="small muted">${r.parties.length} parties${r.pack ? ` · ${r.legs.length} legs` : ''}${r.km !== null && r.km !== undefined ? ` · ${r.km} km in total` : ''}</span></div>
     ${legsList(r.legs)}
-    <div class="small">${r.balance.map(b => `<div>${esc(nameOf(b.party))}: gives <small class="gl">(≈ ${nf.format(b.gives / 100)} gL)</small> · gets <small class="gl">(≈ ${nf.format(b.gets / 100)} gL)</small></div>`).join('')}</div>
-    <div class="row"><button class="small" data-propose="${i}">propose ring</button> <span class="small"></span></div>
+    <div class="small">${r.balance.map(b => `<div>${esc(nameOf(b.party))}: gives <small class="gl">(≈ ${nf.format(b.gives / 100)} gL)</small> · gets <small class="gl">(≈ ${nf.format(b.gets / 100)} gL)</small>${kinds(b)}</div>`).join('')}</div>
+    <div class="row"><button class="small" data-${kind}="${i}">propose ${kind === 'pack' ? 'packed deal' : 'ring'}</button> <span class="small"></span></div>
   </div></div>`;
 }
 
@@ -681,7 +722,8 @@ function ringSvg(r) {
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
     const x1 = a.x + ux * 14, y1 = a.y + uy * 14, x2 = b.x - ux * 16, y2 = b.y - uy * 16;
     // bend the arrow outwards so A→B and B→A of a two-party swap don't overlap
-    const mx = (x1 + x2) / 2 - uy * 18, my = (y1 + y2) / 2 + ux * 18;
+    const k = r.legs.slice(0, i).filter(m => m.from === l.from && m.to === l.to).length, bend = 18 + 14 * k;
+    const mx = (x1 + x2) / 2 - uy * bend, my = (y1 + y2) / 2 + ux * bend;
     s += `<path d="M${x1.toFixed(1)},${y1.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}" fill="none" stroke="#3987e5" stroke-width="1.6" marker-end="url(#ah)"><title>${esc(defName(l.def))} ×${l.units} (≈ ${nf.format((l.value || 0) / 100)} gL)</title></path>`;
     // badge on the curve's midpoint (quadratic Bézier at t = ½)
     const bx = 0.25 * x1 + 0.5 * mx + 0.25 * x2, by = 0.25 * y1 + 0.5 * my + 0.25 * y2;

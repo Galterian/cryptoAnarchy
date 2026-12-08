@@ -1,0 +1,211 @@
+// Oracles for the voucher chain (src/economy.mjs stations / redeem / monthly package, src/barter.mjs findPacks):
+// goods stocked at stations, picked up and eaten (burned), services received from their issuer, the governance
+// monthly package with infrastructure obligations, packed deals.   node tools/chain-check.mjs → "all chain checks passed"
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { foldLedger, invariant, personView, voucherTrace } from '../src/economy.mjs';
+import { findPacks, ringBody } from '../src/barter.mjs';
+import { decodeSwap, swapUri } from '../src/voucher-card.mjs';
+import { eventHash } from '../src/events.mjs';
+import { createCatalog } from '../src/catalog.mjs';
+import { createWorld } from './world.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const baseRules = JSON.parse(fs.readFileSync(path.join(here, '..', 'rules', 'economy.json'), 'utf8'));
+let fails = 0, checks = 0;
+const ok = (c, m) => { checks++; if (!c) { fails++; console.log(`FAIL ${m}`); } };
+const catalog = createCatalog();
+catalog.add('goods', { id: 'good_tomato_kg', name: 'Tomatoes (kg)', gsp: 'good', ref_value: 480, lifespan: 'short', category: 'food' });
+catalog.add('goods', { id: 'good_potato_kg', name: 'Potatoes (kg)', gsp: 'good', ref_value: 240, lifespan: 'short', category: 'food' });
+catalog.add('goods', { id: 'good_eggs_dozen', name: 'Eggs', gsp: 'good', ref_value: 600, lifespan: 'short' });
+catalog.add('goods', { id: 'good_bread_loaf', name: 'Bread', gsp: 'good', ref_value: 250, lifespan: 'short' });
+catalog.add('goods', { id: 'good_honey_jar', name: 'Honey', gsp: 'good', ref_value: 1200, lifespan: 'short' });
+catalog.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
+catalog.add('infrastructure', { id: 'infra_road_work_hour', name: 'Road work (hour)', gsp: 'service', ref_value: 1369, voucher: 'infrastructure_participation' });
+const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : 'goods', id });
+const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
+const POOL = 'pool:BG-22';
+const NAMES = ['ana', 'boris', 'cveta', 'station'];
+
+function setup() {
+  const w = createWorld();
+  const ids = NAMES.map(w.person);
+  const rules = JSON.parse(JSON.stringify(baseRules));
+  const d = rules.versions.at(-1).data;
+  d.start_pack.genesis = ids.map(x => x.id); d.goods.attest_required = 0; d.trade.settlement = 'barter'; d.governance.min_votes = 3;
+  for (const n of NAMES) w.emit(n, 'person_join', {}, { loc: SOF });
+  const [a, b, c, st] = ids;
+  return { w, a, b, c, st, rules, fold: () => foldLedger(w.events, { rules, catalog, asOf: w.now() }) };
+}
+const units = (S, h, who) => S.holdings.get(h)?.owners.get(who) || 0;
+const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
+
+// 1. the chain: Ana's tomatoes are handed in at the station; Boris swaps his haircut voucher for them there, picks
+//    them up (the station hands them out of its stock) and eats them — all of Ana's tomato vouchers are burned.
+{
+  const { w, a, b, st, fold } = setup();
+  const tom = w.emit('ana', 'gsp_register', { def: G('good_tomato_kg'), units: 5 }, { loc: SOF })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 3 }, { loc: SOF })._h;
+  const pot = w.emit('cveta', 'gsp_register', { def: G('good_potato_kg'), units: 10 }, { loc: SOF })._h;
+  w.emit('cveta', 'give', { holding: pot, units: 10, to: POOL });
+  // Ana hands in 5 kg tomatoes at the station and takes 10 kg potatoes
+  const s1 = w.emit('ana', 'swap', { give: [{ holding: tom, units: 5 }], want: [{ def: G('good_potato_kg'), units: 10 }], station: st.id }, { loc: SOF });
+  w.emit('station', 'station_ack', { swap: s1._h }, { other_parent: s1._h, loc: SOF });
+  let S = fold();
+  ok(units(S, tom, POOL) === 5 && units(S, pot, a.id) === 10, `the station swap ran (${why(S, s1)})`);
+  ok(S.stock.get(tom)?.get(st.id) === 5, 'the tomatoes handed in are stocked at that station');
+  // Boris trades his haircut there for the tomatoes; the got leg says where they are
+  const s2 = w.emit('boris', 'swap', { give: [{ holding: hair, units: 1 }], want: [{ def: G('good_tomato_kg'), units: 5 }], station: st.id }, { loc: SOF });
+  w.emit('station', 'station_ack', { swap: s2._h }, { other_parent: s2._h, loc: SOF });
+  S = fold();
+  const got = S.swaps.get(s2._h)?.got[0];
+  ok(units(S, tom, b.id) === 5 && units(S, hair, POOL) === 1, `the haircut voucher bought the tomatoes at the station (${why(S, s2)})`);
+  ok(got?.stocked_at?.[0]?.station === st.id && got.stocked_at[0].units === 5, 'the got leg tells where the goods are');
+  ok(!S.stock.get(hair)?.size, 'a service is not stocked physically');
+  // a pick-up at a station that has none is refused; at the right station it waits and reserves the units
+  const wrong = w.emit('boris', 'redeem', { holding: tom, units: 5, station: a.id });
+  S = fold();
+  ok(/holds only 0/.test(why(S, wrong)), `a pick-up where there is no stock is refused (${why(S, wrong)})`);
+  const pick = w.emit('boris', 'redeem', { holding: tom, units: 3, station: st.id }, { loc: SOF });
+  const dodge = w.emit('boris', 'give', { holding: tom, units: 3, to: a.id });
+  S = fold();
+  ok(!why(S, pick) && S.pending_swaps.get(pick._h)?.kind === 'redeem', `the pick-up waits for the station (${why(S, pick)})`);
+  ok(/not enough free units/.test(why(S, dodge)), 'units waiting for pick-up are reserved');
+  const badAck = w.emit('station', 'station_ack', { swap: pick._h }, { other_parent: pick._h });
+  ok(/pending swap/.test(why(fold(), badAck)), 'a pick-up is acked as {redeem}, not {swap}');
+  const ack = w.emit('station', 'station_ack', { redeem: pick._h }, { other_parent: pick._h, loc: SOF });
+  S = fold();
+  ok(!why(S, ack) && units(S, tom, b.id) === 2 && S.stock.get(tom).get(st.id) === 2, `the station handed out 3 kg: burned, out of its stock (${why(S, ack)})`);
+  const r = S.redemptions.find(x => x.id === pick._h);
+  ok(r?.how === 'picked up' && r.station === st.id && r.value === 1440, `the redemption is recorded (${JSON.stringify(r && { how: r.how, value: r.value })})`);
+  // the pick-up QR is a signed event the station decodes
+  const ev = w.events.find(e => eventHash(e) === pick._h) || w.events.find(e => e.type === 'redeem' && e.body.station === st.id);
+  ok(swapUri(ev).startsWith('cryptoanarchy:pickup:') && decodeSwap(swapUri(ev)).type === 'redeem', 'a pick-up QR is cryptoanarchy:pickup:<signed redeem>');
+  // eaten at home: the rest of the vouchers burn without a station
+  const eat = w.emit('boris', 'redeem', { holding: tom, units: 2 });
+  S = fold();
+  ok(!why(S, eat) && units(S, tom, b.id) === 0, `consumed at home: burned (${why(S, eat)})`);
+  ok(!S.stock.get(tom)?.get(st.id), 'stock never exceeds the vouchers in circulation (the station stock follows the burn)');
+  const t = voucherTrace(S, tom);
+  ok(t.chain_complete && t.burned === 5 && t.steps[0].what === 'registered' && t.steps.at(-1).burned, `the chain completes: register → station → swap → pick-up → eaten (${t.steps.map(s => s.what).join(' → ')})`);
+  ok(personView(S, b.id).redemptions.length === 2, 'my redemptions show in my person view');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 2. a service is redeemed with its provider (the haircutter cuts my hair): burned, the haircutter's promise rises
+{
+  const { w, a, b, c, fold } = setup();
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 3 })._h;
+  w.emit('boris', 'give', { holding: hair, units: 1, to: c.id });
+  const notIssuer = w.emit('cveta', 'redeem', { holding: hair, units: 1, provider: a.id });
+  const self = w.emit('boris', 'redeem', { holding: hair, units: 1, provider: b.id });
+  const atStation = w.emit('cveta', 'redeem', { holding: hair, units: 1, station: b.id });
+  const cut = w.emit('cveta', 'redeem', { holding: hair, units: 1, provider: b.id });
+  const S = fold();
+  ok(/issued/.test(why(S, notIssuer)), `the provider must be the issuer (${why(S, notIssuer)})`);
+  ok(/cannot redeem with themselves/.test(why(S, self)), 'the issuer does not redeem with themselves');
+  ok(/only Goods are picked up/.test(why(S, atStation)), 'a service is not picked up at a station');
+  ok(!why(S, cut) && units(S, hair, c.id) === 0 && S.holdings.get(hair).owners.get(b.id) === 2, `service received: the voucher is burned (${why(S, cut)})`);
+  ok(S.ratings.raw.get(b.id).promise_kept >= 1, "the haircutter's promise rating rises");
+  ok(S.redemptions.at(-1).how === 'service received', 'recorded as a service received');
+}
+
+// 3. station_stock: deliveries by the station itself, never more than exists, never below zero; only Goods
+{
+  const { w, st, fold } = setup();
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 4 })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 1 })._h;
+  const in3 = w.emit('station', 'station_stock', { holding: eggs, units: 3 });
+  const tooMany = w.emit('station', 'station_stock', { holding: eggs, units: 2 });
+  const neg = w.emit('station', 'station_stock', { holding: eggs, units: -4 });
+  const svc = w.emit('station', 'station_stock', { holding: hair, units: 1 });
+  let S = fold();
+  ok(!why(S, in3) && S.stock.get(eggs).get(st.id) === 3, `a station records goods put in (${why(S, in3)})`);
+  ok(/more stock than vouchers/.test(why(S, tooMany)), 'stock cannot exceed the vouchers in circulation');
+  ok(/holds only 3/.test(why(S, neg)), 'stock cannot go below zero');
+  ok(/only Goods/.test(why(S, svc)), 'only Goods are stocked');
+  w.emit('ana', 'burn', { holding: eggs, units: 3 });
+  S = fold();
+  ok(S.stock.get(eggs).get(st.id) === 1, 'a burn elsewhere clamps the stock to what still exists');
+}
+
+// 4. the monthly package: governance votes the list; goods come out of the common pool, infrastructure participation
+//    comes as obligations — not transferable, burned by doing the work (confirmed), missed hours cost promise
+{
+  const { w, a, b, c, st, fold } = setup();
+  const bread = w.emit('cveta', 'gsp_register', { def: G('good_bread_loaf'), units: 20 })._h;
+  w.emit('cveta', 'give', { holding: bread, units: 6, to: POOL });
+  const bad = w.emit('ana', 'proposal', { kind: 'monthly_package', items: [{ def: G('good_bread_loaf'), units: 2, obligation: true }] });
+  const prop = w.emit('ana', 'proposal', { kind: 'monthly_package', region: 'BG-22', vote_days: 2,
+    items: [{ def: G('good_bread_loaf'), units: 2 }, { def: G('infra_road_work_hour'), units: 4, obligation: true }] });
+  for (const n of ['boris', 'cveta', 'station']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  w.days(28);                                    // past 2027-02-01: the month closes, the package goes out
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  let S = fold();
+  ok(/not a Good/.test(why(S, bad)), `an obligation is effort or a service, not a Good (${why(S, bad)})`);
+  ok(S.proposals.get(prop._h).status === 'passed' && S.packages.get('BG-22')?.items.length === 2, 'the package passed and is set for the region');
+  const oblig = (S, who) => [...S.holdings.values()].filter(h => h.obligation && h.obligated === who);
+  const [oa] = oblig(S, a.id);
+  ok(oa && units(S, oa.id, a.id) === 4 && oa.month === '2027-02', `Ana owes 4 road-work hours for 2027-02 (${oa?.id})`);
+  ok(oblig(S, st.id).length === 1, 'every member gets the package');
+  const log = S.package_log.filter(x => x.month === '2027-02');
+  ok(log.length === 4 && log.filter(x => x.got.some(g => g.def === 'good_bread_loaf' && g.units === 2)).length === 3 && units(S, bread, POOL) === 0, 'bread comes out of the common pool, 2 each while it lasts');
+  ok(log.filter(x => x.short.length).length === 1, 'the member the pool could not serve is recorded as short');
+  const give = w.emit('ana', 'give', { holding: oa.id, units: 1, to: b.id });
+  const offer = w.emit('ana', 'offer', { holding: oa.id, units: 1, want: [{ def: G('good_eggs_dozen'), units: 1 }] });
+  const burn = w.emit('ana', 'burn', { holding: oa.id, units: 1 });
+  const self = w.emit('ana', 'redeem', { holding: oa.id, units: 1 });
+  S = fold();
+  ok(/not transferable/.test(why(S, give)) && /not transferable/.test(why(S, offer)), 'an obligation is not given or offered away');
+  ok(/not thrown away/.test(why(S, burn)), 'an obligation is not simply burned');
+  ok(/confirms the work/.test(why(S, self)), 'an obligation needs someone to confirm the work');
+  const before = S.ratings.raw.get(a.id).infrastructure;
+  const work = w.emit('ana', 'redeem', { holding: oa.id, units: 3, station: 'any' }, { loc: SOF });
+  const selfAck = w.emit('ana', 'station_ack', { redeem: work._h }, { other_parent: work._h });
+  const conf = w.emit('station', 'station_ack', { redeem: work._h }, { other_parent: work._h, loc: SOF });
+  S = fold();
+  ok(why(S, selfAck) !== '' , 'I do not confirm my own work');
+  ok(!why(S, conf) && units(S, oa.id, a.id) === 1, `3 hours done and confirmed: burned (${why(S, conf)})`);
+  ok(S.ratings.raw.get(a.id).infrastructure > before, 'doing the obligation raises the infrastructure rating');
+  ok(S.redemptions.at(-1).how === 'obligation done', 'recorded as an obligation done');
+  w.days(30);                                    // past 2027-03-01: the last hour was not done
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  S = fold();
+  ok(units(S, oa.id, a.id) === 0 && S.holdings.get(oa.id).closed, 'the missed hour expires at the month close');
+  ok(S.notices.some(n => n.to === a.id && n.kind === 'obligation_missed' && n.units === 1), 'a notice tells about the missed hour');
+  ok(S.ratings.raw.get(b.id).promise_broken >= 2, "Boris's 4 missed hours cost promise");
+  ok(oblig(S, a.id).length === 2, 'the next month brings new obligations');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 5. packed deals: Ana gives eggs + bread, Boris gives honey + a haircut — one balanced ring with 4 legs
+{
+  const { w, a, b, fold } = setup();
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 10 })._h;
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 20 })._h;
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 6 })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 3 })._h;
+  w.emit('ana', 'wish', { def: G('good_honey_jar'), units: 2 });
+  w.emit('ana', 'wish', { def: G('svc_haircut'), units: 1 });
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 4 });
+  w.emit('boris', 'wish', { def: G('good_bread_loaf'), units: 8 });
+  let S = fold();
+  const packs = findPacks(S);
+  const p = packs[0];
+  ok(p && p.pack && p.parties.length === 2 && p.legs.length === 4, `a packed deal with 4 legs is found (${packs.length})`);
+  ok(p && p.fair && p.balance.every(x => x.gives_kinds === 2 && x.gets_kinds === 2), `each side gives and gets a pack, balanced within tolerance (${p?.imbalance})`);
+  const ring = w.emit('ana', 'ring', ringBody(p));
+  w.emit('ana', 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+  w.emit('boris', 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+  S = fold();
+  const leg = (h) => p.legs.find(l => l.holding === h)?.units || 0;
+  ok(!why(S, ring) && S.rings.get(ring._h)?.status === 'done', `the pack is posted and signed as one ring (${why(S, ring)})`);
+  ok(units(S, honey, a.id) === leg(honey) && units(S, hair, a.id) === leg(hair) && units(S, eggs, b.id) === leg(eggs) && units(S, bread, b.id) === leg(bread), 'all four legs moved at once');
+  ok(findPacks(S).every(x => x.parties.length >= 2), 'packs keep at least two parties');
+  // an obligation never goes into a pack
+  ok(!findPacks(S).some(x => x.legs.some(l => S.holdings.get(l.holding)?.obligation)), 'obligations never go into a pack');
+}
+
+if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
+console.log(`all chain checks passed (${checks})`);
