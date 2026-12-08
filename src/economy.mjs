@@ -475,6 +475,48 @@ export function provenanceTree(S, hid, { depth = 12, seen = new Set() } = {}) {
   return node;
 }
 
+/**
+ * The supply chain of a provenance tree, flat, for the "how it got here" view:
+ *   hops    every move between two places: { part, depth, from, to, from_at, to_at, hours, km, what, names }
+ *           (kind 'into': an input's last place → where the product was made)
+ *   stages  every production: { part, at, inputs_value, output_value, added, added_pct } — output at today's measure
+ *   bars    one per part for the time graph: { part, name, depth, parent, start, end, steps:[at…] } — an input ends
+ *           where its product was made (it was used up there); the product ends at its last step
+ * Pure: reads only the tree.
+ */
+export function supplyChain(t) {
+  const hops = [], stages = [], bars = [];
+  const hrs = (a, b) => Math.round(((Date.parse(b) - Date.parse(a)) / 3600e3) * 10) / 10;
+  const walk = (n, depth, parent, end, key) => {
+    const located = n.steps.filter(s => s.loc && Number.isFinite(s.loc.lat));
+    for (let i = 1; i < located.length; i++) {
+      const a = located[i - 1], b = located[i];
+      if (a.loc.lat === b.loc.lat && a.loc.lon === b.loc.lon) continue;
+      hops.push({ part: key, name: n.name, depth, kind: 'move', from: a.loc, to: b.loc, from_at: a.at, to_at: b.at, hours: hrs(a.at, b.at), km: Math.round(kmBetween(a.loc, b.loc) * 10) / 10, what: b.what, names: { from: a.names?.by || a.names?.from || a.names?.to || null, to: b.names?.to || b.names?.station || b.names?.by || null } });
+    }
+    const last = n.steps.filter(s => s.at <= (end || '~')).at(-1) || n.steps.at(-1);
+    bars.push({ part: key, name: n.name, depth, parent, start: n.at, end: end || last?.at || n.at, steps: n.steps.map(s => s.at), produced: n.produced });
+    if (n.produced) {
+      const inputs_value = Math.round(n.inputs.reduce((a, x) => a + (x.used_value || 0), 0) * 100) / 100;
+      const output_value = n.value == null ? null : Math.round(n.value * n.units * 100) / 100;
+      const added = output_value == null ? null : Math.round((output_value - inputs_value) * 100) / 100;
+      stages.push({ part: key, name: n.name, depth, at: n.at, loc: n.loc, inputs: n.inputs.length, inputs_value, output_value, added, added_pct: added == null || !inputs_value ? null : Math.round((added / inputs_value) * 1000) / 10 });
+    }
+    n.inputs.forEach((x, i) => {
+      const k = `${key}.${i + 1}`;
+      const xl = x.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && s.at <= n.at).at(-1);
+      if (xl && n.loc && Number.isFinite(n.loc.lat) && (xl.loc.lat !== n.loc.lat || xl.loc.lon !== n.loc.lon))
+        hops.push({ part: k, name: x.name, depth: depth + 1, kind: 'into', from: xl.loc, to: n.loc, from_at: xl.at, to_at: n.at, hours: hrs(xl.at, n.at), km: Math.round(kmBetween(xl.loc, n.loc) * 10) / 10, what: `into ${n.name}`, names: { from: xl.names?.by || xl.names?.to || null, to: n.issuer_name || null } });
+      walk(x, depth + 1, key, n.at, k);
+    });
+  };
+  walk(t, 0, null, null, '1');
+  hops.sort((a, b) => (a.to_at < b.to_at ? -1 : a.to_at > b.to_at ? 1 : 0));
+  const times = bars.flatMap(b => [b.start, b.end]).sort();
+  return { hops, stages, bars, start: times[0] || null, end: times.at(-1) || null,
+    total_km: Math.round(hops.reduce((a, h) => a + h.km, 0) * 10) / 10, total_added: Math.round(stages.reduce((a, s) => a + (s.added || 0), 0) * 100) / 100 };
+}
+
 function member(ctx, id) {
   const p = ctx.S.persons.get(id);
   return p && p.start_paid && !p.left ? p : null;
@@ -1166,13 +1208,13 @@ function applyPickup(ctx, e) {
   if (!h || h.revoked) return 'no such holding';
   if (h.gsp !== 'good' || h.obligation) return 'only Goods are taken from a shelf';
   if (!h.minted) return 'a new Good is taken only after it is attested';
-  if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, e.author) - reserved(S, h.id, e.author) < b.units) return 'not enough free units';
+  if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, e.author) < b.units) return 'not enough units';   // the voucher stays mine: offered units may go home too
   if (typeof b.station !== 'string' || !(b.station === 'any' || ID_RE.test(b.station)) || b.station === e.author) return "pickup: station is someone else's id or 'any'";
   if (b.station !== 'any' && stockAt(S, h.id, b.station) < b.units) return `that station holds only ${stockAt(S, h.id, b.station)}`;
   const days = b.days === undefined ? 1 : b.days;
   if (!Number.isFinite(days) || days <= 0 || days > 30) return 'pickup: days 0..30';
   (S.pending_swaps || (S.pending_swaps = new Map())).set(e._hash, { id: e._hash, kind: 'pickup', e, by: e.author, station: b.station, status: 'pending', at: e.at,
-    expires_at: iso(ms(e.at) + days * DAY), give: [{ holding: h.id, units: b.units }], holding: h.id, def: h.def.id, units: b.units, loc: e.loc || null });
+    expires_at: iso(ms(e.at) + days * DAY), give: [], holding: h.id, def: h.def.id, units: b.units, loc: e.loc || null });
   return '';
 }
 function runPickup(ctx, e, ack) {

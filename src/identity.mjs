@@ -53,6 +53,13 @@ export function generateIdentity() {
   return { id: idFromRawPublicKey(raw), privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }) };
 }
 
+/** { id, privateKeyPem } from a 32-byte seed: the same seed always gives the same key (demo people, tests). */
+export function identityFromSeed(seed) {
+  const sk = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(seed).subarray(0, 32)]), format: 'der', type: 'pkcs8' });
+  const raw = crypto.createPublicKey(sk).export({ format: 'der', type: 'spki' }).subarray(SPKI_PREFIX.length);
+  return { id: idFromRawPublicKey(raw), privateKeyPem: sk.export({ format: 'pem', type: 'pkcs8' }) };
+}
+
 export function idFromPrivateKeyPem(pem) {
   const pub = crypto.createPublicKey(crypto.createPrivateKey(pem));
   return idFromRawPublicKey(pub.export({ format: 'der', type: 'spki' }).subarray(SPKI_PREFIX.length));

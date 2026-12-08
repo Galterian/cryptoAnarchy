@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { foldLedger, invariant, poolsView } from '../src/economy.mjs';
 import { loadCatalog } from '../src/catalog.mjs';
 import { newPerson } from '../src/profiles.mjs';
-import { findRings, ringBody } from '../src/barter.mjs';
+import { findRings, findPacks, ringBody } from '../src/barter.mjs';
 import { createWorld } from './world.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,7 +49,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const roadWork = defs.find(d => d.id === 'infra_road_work_hour');
   const ref = (d) => ({ repo: d.repo, id: d.id });
 
-  const w = createWorld();
+  const w = createWorld({ keySeed: `cryptoanarchy-demo:${seed}` });   // stable keys: the published demo-<name> branches stay the same people
   const cityWeights = CITIES.flatMap(c => Array(c.w).fill(c));
   const people = [];
   for (let i = 0; i < persons; i++) {
@@ -209,6 +209,130 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
       const H = holdings.find(x => x.def.gsp === 'good' && x.attests.size >= 2 && (units.get(x.h).get(p.name) || 0) > 0);
       if (H) emit(p, 'move', { holding: H.h, note: 'to the market' }, { loc: { lat: +(p.city.lat + (rnd() - 0.5) * 0.01).toFixed(5), lon: +(p.city.lon + (rnd() - 0.5) * 0.01).toFixed(5), region: p.city.region } });
     }
+
+    // ---- stations (barter markets without people): one member in Sofia and one in Plovdiv run a station. Members bring
+    // goods (given to the pool, put on the shelf); shoppers hand theirs in or barter online and deliver later; couriers
+    // carry the deliveries; people take goods home or eat them (redeem).
+    if (B && day === 6) for (const region of ['BG-22', 'BG-16']) { const st = M.find(m => m.city.region === region && !m.station); if (st) st.station = true; }
+    const stations = M.filter(m => m.station);
+    const freshen = (S) => {
+      const res = new Map();
+      for (const o of S.offers.values()) if (o.open) res.set(`${o.holding}|${o.seller}`, (res.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
+      for (const x of S.pending_swaps?.values() || []) if (x.status === 'pending') for (const g of x.give || []) res.set(`${g.holding}|${x.by}`, (res.get(`${g.holding}|${x.by}`) || 0) + g.units);
+      for (const H of holdings) { const h = S.holdings.get(H.h); if (h) units.set(H.h, new Map([...h.owners].filter(([o]) => byId.has(o)).map(([o, n]) => [byId.get(o).name, n - (res.get(`${H.h}|${o}`) || 0)]))); }
+      return (h, pid) => (h.owners.get(pid) || 0) - (res.get(`${h.id}|${pid}`) || 0);
+    };
+    // couriers: a delivery is picked up at the sender's, passes a checkpoint and reaches the receiver; some never leave
+    const couriers = (S, statuses, share) => {
+      for (const d of [...(S.deliveries?.values() || [])].filter(x => statuses.includes(x.status))) {
+        const sender = byId.get(d.from), to = byId.get(d.to);
+        if (!sender || !chance(share)) continue;
+        const courier = pick(M.filter(m => m !== sender && m !== to && m.city === sender.city));
+        if (!courier) continue;
+        emit(courier, 'courier', { delivery: d.id, status: 'picked_up' }, { loc: loc(sender) });
+        const mid = to ? (to.station ? atStation(to) : loc(to)) : loc(sender);
+        emit(courier, 'courier', { delivery: d.id, status: 'checkpoint', note: 'on the way' }, { loc: { lat: +((sender.home.lat + mid.lat) / 2).toFixed(5), lon: +((sender.home.lon + mid.lon) / 2).toFixed(5), region: sender.city.region } });
+        if (to && chance(0.9)) emit(to.station ? to : courier, 'courier', { delivery: d.id, status: 'delivered' }, { loc: mid });
+      }
+    };
+    const atStation = (st) => ({ lat: +(st.city.lat + 0.001).toFixed(5), lon: +(st.city.lon + 0.001).toFixed(5), region: st.city.region });
+    if (B && stations.length && day % 7 === 2) {
+      for (const st of stations) {
+        const pool = `pool:${st.city.region}`;
+        let S = fold();
+        let free = freshen(S);
+        const held = (p, h) => free(h, p.id.id);
+        const goodsOf = (p) => [...S.holdings.values()].filter(h => h.gsp === 'good' && h.minted && !h.revoked && !h.obligation && held(p, h) > 0);
+        const locals = M.filter(m => m.city.region === st.city.region && m !== st);
+        for (const p of locals) {
+          if (!chance(0.18)) continue;
+          const H = goodsOf(p).find(h => held(p, h) >= 2);
+          if (!H) continue;
+          const room = H.units - [...(S.stock?.get(H.id)?.values() || [])].reduce((a, x) => a + x, 0);
+          const n = Math.min(held(p, H), int(1, 4), room);
+          if (n < 1) continue;
+          emit(p, 'give', { holding: H.id, units: n, to: pool }, { loc: atStation(st) });
+          emit(st, 'station_stock', { holding: H.id, units: n }, { loc: atStation(st) });
+        }
+        S = fold();
+        free = freshen(S);
+        const shelf = new Map([...S.holdings.values()].filter(h => (S.stock?.get(h.id)?.get(st.id.id) || 0) > 0 && (h.owners.get(pool) || 0) > 0).map(h => [h.id, Math.min(S.stock.get(h.id).get(st.id.id), h.owners.get(pool))]));
+        const val = (h) => S.market.get(h.def.id)?.value || h.def.ref_value || 1;
+        for (const p of locals) {
+          if (!shelf.size || !chance(0.5)) continue;
+          const gid = pick([...shelf.keys()]), G = S.holdings.get(gid);
+          const ug = Math.min(int(1, 3), shelf.get(gid));
+          for (const H of goodsOf(p).filter(h => h.def.id !== G.def.id).sort(() => rnd() - 0.5)) {
+            const uh = Math.round((val(G) * ug) / val(H));
+            if (uh < 1 || uh > held(p, H) || Math.abs(uh * val(H) - ug * val(G)) > 0.1 * Math.max(uh * val(H), ug * val(G))) continue;
+            const take = chance(0.7), deliver = chance(0.45);
+            const sw = emit(p, 'swap', { give: [{ holding: H.id, units: uh }], want: [{ def: ref(G.def), units: ug }], station: st.id.id, ...(take ? { take: true } : {}), ...(deliver ? { deliver: true } : {}) }, { loc: atStation(st) });
+            emit(st, 'station_ack', { swap: sw._h }, { other_parent: sw._h, loc: atStation(st) });
+            shelf.set(gid, shelf.get(gid) - ug); if (shelf.get(gid) <= 0) shelf.delete(gid);
+            break;
+          }
+        }
+      }
+      couriers(fold(), ['owed'], 0.75);          // the same day: on time
+    }
+    if (B && stations.length && day % 7 === 3) {
+      const S = fold();
+      freshen(S);
+      couriers(S, ['owed', 'late'], 0.6);        // the next day: late
+      // packed deals among wishes, like the rings
+      const taken = new Set();
+      for (const r of findPacks(S, { limit: 6 }).filter(r => r.fair)) {
+        if (r.parties.some(x => taken.has(x) || !byId.get(x))) continue;
+        r.parties.forEach(x => taken.add(x));
+        const ring = emit(byId.get(r.parties[0]), 'ring', ringBody(r));
+        for (const party of r.parties) emit(byId.get(party), 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+      }
+    }
+    if (B && stations.length && day % 7 === 4) {
+      const S = fold();
+      const free = freshen(S);
+      for (const p of M) {
+        const mine = [...S.holdings.values()].filter(h => h.gsp === 'good' && h.minted && !h.obligation && (h.owners.get(p.id.id) || 0) > 0);
+        // food is eaten (burned); a good on a shelf is taken home (kept)
+        const food = mine.find(h => ((h.def.category || h.def.raw?.category) === 'food' || h.lifespan === 'short') && free(h, p.id.id) > 0);
+        if (food && chance(0.25)) emit(p, 'redeem', { holding: food.id, units: Math.min(free(food, p.id.id), int(1, 3)) });
+        const st = stations.find(s => mine.some(h => (S.stock?.get(h.id)?.get(s.id.id) || 0) > 0));
+        const onShelf = st && mine.find(h => (S.stock?.get(h.id)?.get(st.id.id) || 0) > 0 && h.owners.get(p.id.id) > 0);
+        if (onShelf && st !== p && chance(0.4)) {
+          const n = Math.min(onShelf.owners.get(p.id.id), S.stock.get(onShelf.id).get(st.id.id));
+          const pu = emit(p, 'pickup', { holding: onShelf.id, units: n, station: st.id.id }, { loc: atStation(st) });
+          emit(st, 'station_ack', { pickup: pu._h }, { other_parent: pu._h, loc: atStation(st) });
+          S.stock.get(onShelf.id).set(st.id.id, S.stock.get(onShelf.id).get(st.id.id) - n);   // the shelf empties for the next shopper
+        }
+      }
+    }
+    // infrastructure obligations from the monthly package: most members do their hours, a station confirms
+    if (B && stations.length && day % 7 === 6) {
+      const S = fold();
+      freshen(S);
+      for (const h of [...S.holdings.values()].filter(x => x.obligation && !x.closed)) {
+        const p = byId.get(h.obligated), n = h.owners.get(h.obligated) || 0;
+        if (!p || !n || !chance(0.6)) continue;
+        const conf = pick(stations.filter(s => s !== p)) || pick(M.filter(m => m !== p));
+        const r = emit(p, 'redeem', { holding: h.id, units: Math.min(n, int(1, 2)), station: 'any' });
+        emit(conf, 'station_ack', { redeem: r._h }, { other_parent: r._h, loc: loc(p) });
+      }
+    }
+    // governance: proposals with many votes — some pass, one is rejected
+    const vote = (pr, lean, share = 0.85) => { for (const v of M) { if (v.name === pr.by || !chance(share)) continue; const value = chance(lean) ? int(1, 6) : -int(1, 5); emit(v, 'vote', { proposal: pr.e._h, value, ...(value < 0 ? { comment: pick(['not now', 'too expensive', 'the bus stop first', 'needs more detail']) } : {}) }, { other_parent: pr.e._h }); } };
+    const propose = (p, body, lean, share) => { const e = emit(p, 'proposal', { vote_days: 6, ...body }); vote({ e, by: p.name }, lean, share); };
+    if (B && day === 30 && stations[0]) propose(M[1], { kind: 'officer_election', role: 'district_officer', person: stations[0].id.id, region: 'BG-22', title: `${stations[0].name} as district officer for Sofia` }, 0.85);
+    if (B && day === 40 && roadWork) {
+      const bread = defs.find(d => d.id === 'good_bread_loaf');
+      propose(M[2], { kind: 'monthly_package', region: 'BG-22', title: 'Monthly package for Sofia', items: [...(bread ? [{ def: ref(bread), units: 2 }] : []), { def: ref(roadWork), units: 2, obligation: true }] }, 0.8);
+    }
+    if (B && day === 70) propose(M[3], { kind: 'rule_change', path: 'trade.barter_tolerance_pct', value: 30, title: 'Allow ±30 % in barters' }, 0.25);
+    // still open when the demo ends: something to vote on, half-way through its tally
+    if (B && day === days - 3) {
+      propose(M[5], { kind: 'rule_change', path: 'trade.delivery_days', value: 2, vote_days: 12, title: 'Two days to deliver after an online barter' }, 0.6, 0.3);
+      propose(M[6], { kind: 'text', vote_days: 10, title: 'A Saturday market day at the Sofia station', text: 'Every Saturday the station keeps fresh food on the shelf and members bring their goods in person.' }, 0.85, 0.2);
+    }
+    if (B && day === 85) propose(M[4], { kind: 'text', title: 'Open a second station in Plovdiv', text: 'A second barter market near the central square.' }, 0.9);
 
     // common good: road-work hours given to the regional pool (infrastructure participation), or Lions in 'lions'
     for (const p of M) {

@@ -4,7 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, voucherTrace, provenanceTree } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain } from '../src/economy.mjs';
+import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
+import { newPerson } from '../src/profiles.mjs';
+import { radicleLinks, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
+import { demoRecords } from './publish/demo-publish.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
@@ -359,7 +363,7 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
 //    new good … a trace in Radicle … open the tree with its timing … the tomato from the garden's location and owner and
 //    then its travel from one place to another to the Station")
 {
-  const { w, a, b, c, st, fold } = setup();
+  const { w, a, b, c, st, rules, fold } = setup();
   const tom = w.emit('ana', 'gsp_register', { def: G('good_tomato_kg'), units: 10 }, { loc: GARDEN })._h;          // the garden
   const noLoc = w.emit('ana', 'move', { holding: tom });
   const mv = w.emit('ana', 'move', { holding: tom, note: 'on the cart to the market' }, { loc: ROAD });
@@ -407,6 +411,44 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(T.total_km >= tn.km + hn.km, `the whole supply chain travelled ${T.total_km} km`);
   ok(cn.voucher === 'service' && cn.steps.some(x => x.what === 'given') && cn.steps.at(-1).what === 'made into Garden ketchup', 'a service hour is traced into the product too');
   ok(invariant(S).drift === 0, 'invariant drift 0');
+
+  // ---- 10. supply chain: hops, value added per production, time graph bars
+  const C = supplyChain(T);
+  ok(C.bars.length === T.parts && C.bars[0].part === '1' && C.bars.filter(x => x.parent === '1').length === T.inputs.length, `one bar per part, inputs under their product (${C.bars.length})`);
+  const kb = C.bars.find(x => x.name === 'Garden ketchup'), tb = C.bars.find(x => x.name === S.holdings.get(tom).title);
+  ok(tb.end === kb.start && tb.start < tb.end && kb.end === T.at, 'an input ends where its product was made; the product starts there');
+  ok(C.stages.length === 2 && C.stages.every(x => x.inputs_value > 0 && x.output_value > 0 && Math.abs(x.added - (x.output_value - x.inputs_value)) < 0.01), `value added per stage (${C.stages.map(x => `${x.name} ${x.added_pct} %`).join(', ')})`);
+  const ks = C.stages.find(x => x.name === 'Garden ketchup');
+  ok(Math.abs(ks.inputs_value - K.made_from.reduce((a2, m) => a2 + m.value, 0)) < 0.01 && Math.abs(ks.output_value - S.market.get('good_ketchup').value * 3) < 0.01, 'inputs at their value when used, output at the measure × units');
+  ok(C.hops.some(h => h.kind === 'move' && h.from.lat === GARDEN.lat && h.to.lat === ROAD.lat) && C.hops.some(h => h.name === tb.name && h.to.lat === KITCHEN.lat) && !C.hops.some(h => h.kind === 'into'), 'hops: garden → road … → the kitchen (no extra into-hop: their last place is the kitchen)');
+  ok(C.hops.every((h, i) => h.km >= 0 && h.hours >= 0 && (i === 0 || C.hops[i - 1].to_at <= h.to_at)), 'hops in time order, with distance and duration');
+  ok(Math.abs(C.total_added - C.stages.reduce((a2, x) => a2 + x.added, 0)) < 0.01 && C.start <= C.end, 'chain totals');
+  ok(JSON.stringify(supplyChain(provenanceTree(fold(), bas._h))) === JSON.stringify(C), 'the supply chain is deterministic');
+
+  // ---- 11. demo people on Radicle: stable keys, demo-<name> branches in the 7 data repos, single-branch links
+  const seedA = Buffer.alloc(32, 7), i1 = identityFromSeed(seedA), i2 = identityFromSeed(Buffer.alloc(32, 7)), i3 = identityFromSeed(Buffer.alloc(32, 8));
+  ok(i1.id === i2.id && i1.id !== i3.id && /^z6Mk/.test(i1.id), 'identityFromSeed: the same seed, the same person');
+  ok(verifyRecord('ca-test/1', signRecord('ca-test/1', { x: 1, signer: i1.id }, i1.privateKeyPem), i1.id), 'a seeded key signs verifiably');
+  ok(demoBranch('Ana') === 'demo-ana' && demoBranch('ana 2') === 'demo-ana-2', 'demo branch names');
+  ok(authorBranch(a.id, { demo: true, handle: 'ana' }) === 'demo-ana' && authorBranch(a.id) === `ledger/persons/${a.id}`, "the demo reads a person's demo-<name> branch, a real node their ledger branch");
+  const L = radicleLinks({ rid: 'rad:zABC', branch: 'demo-ana', path: 'events/2027-01/00000001-abcd.json', nid: 'z6MkNID' }, { explorer: 'https://x.example', node: 'localhost:8080', nid: 'z6MkDEF' });
+  ok(L.explorer === 'https://x.example/nodes/localhost:8080/rad:zABC/remotes/z6MkNID/tree/demo-ana/events/2027-01/00000001-abcd.json' && L.branch_url === 'https://x.example/nodes/localhost:8080/rad:zABC/remotes/z6MkNID/tree/demo-ana', `explorer links on the person's branch in its namespace (${L.explorer})`);
+  ok(L.clone === 'git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/zABC.git/z6MkNID', 'the clone fetches only that branch, depth 1, from the namespace');
+  ok(radicleLinks({ rid: 'rad:zABC', branch: 'b' }, { explorer: 'e', node: 'n', nid: 'z6MkDEF' }).nid === 'z6MkDEF' && radicleLinks({ rid: null, branch: 'b' }) === null, 'the publishing node by default; no repo, no link');
+  ok(repoKind(S.holdings.get(cook)) === 'services' && repoKind(S.holdings.get(tom)) === 'goods', 'a voucher goes to the repo of its kind');
+  const profiles = [...w.people].map(([name, id]) => newPerson(id, { handle: name, display_name: name, region: 'BG-22', at: w.events[0].at }));
+  const recs = demoRecords({ events: w.events, profiles, rules }, catalog);
+  const repos = [...recs.keys()], branches = [...recs.values()].flatMap(m => [...m.keys()]);
+  ok(repos.length === 7 && !repos.includes('cryptoAnarchy') && repos.includes('cryptoAnarchy-HashGraph') && repos.includes('cryptoAnarchy-Profiles'), `7 data repos, never the core (${repos.join(' ')})`);
+  ok(branches.length && branches.every(x => /^demo-[a-z0-9-]+$/.test(x)), 'only demo-<name> branches: never ledger/… or persons/…');
+  const hg = recs.get('cryptoAnarchy-HashGraph').get('demo-ana'), mineN = w.events.filter(e => e.author === a.id).length;
+  ok(hg && Object.keys(hg.files).filter(p => p.startsWith('events/')).length === mineN && JSON.parse(hg.files['head.json']).count === mineN, `ana's branch holds exactly her ${mineN} signed events`);
+  ok(Object.entries(hg.files).filter(([p]) => p.startsWith('events/')).every(([, j]) => JSON.parse(j).author === a.id), 'and nobody else\'s');
+  const gv = recs.get('cryptoAnarchy-Goods').get('demo-boris'), bj = gv && JSON.parse(gv.files[`vouchers/${bas._h}.json`] || 'null');
+  ok(bj && bj.issuer === b.id && bj.provenance.parts === T.parts && bj.made_from.length === 2, "boris's Goods branch carries the basket with its provenance tree");
+  ok(!recs.get('cryptoAnarchy-Goods').get('demo-ana')?.files[`vouchers/${bas._h}.json`] && recs.get('cryptoAnarchy-Services').get('demo-cveta')?.files[`vouchers/${cook}.json`] !== undefined === (S.holdings.get(cook).author === c.id), 'each voucher on its issuer\'s branch only');
+  ok(JSON.stringify([...recs.get('cryptoAnarchy-Profiles').get('demo-ana').files['profile.json']]) === JSON.stringify([...JSON.stringify(profiles.find(p => p.id === a.id), null, 1) + '\n']), 'the signed profile, as it is');
+  ok(JSON.stringify([...demoRecords({ events: w.events, profiles, rules }, catalog)].map(([r, m]) => [r, [...m]])) === JSON.stringify([...recs].map(([r, m]) => [r, [...m]])), 'publishing is deterministic: re-publishing changes nothing');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

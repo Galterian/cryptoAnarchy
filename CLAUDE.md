@@ -20,5 +20,7 @@
 - **chaosD6 stays unaffected.** cryptoAnarchy has its own crypto domains (`cryptoanarchy-oci/1`, `X-CA-Device`, the
   `cryptoanarchy-*/1` record domains), its own Nostr kind 29518, and its own OCI services, user, ports and Caddy site
   (`infra/oci/ca-services-deploy.sh`). Never edit chaosD6 files, units or keys on the VM.
-- Branch names on Radicle are permanent. Never publish demo or simulated person branches.
+- Branch names on Radicle are permanent. Demo / simulated people are published ONLY as `demo-<name>` branches in the 7
+  non-core repos (user 2026-12-09; `tools/publish/demo-publish.mjs`, stable keys from the seed). Never publish them as
+  `ledger/…` or `persons/…` branches, and never into the core repo.
 - Files use LF. Some tools on Windows write CRLF; normalise before string-replace edits.

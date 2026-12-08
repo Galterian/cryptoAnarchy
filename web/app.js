@@ -113,6 +113,7 @@ const ACTIONS = {};
 const onData = (name, fn) => { ACTIONS[name] = fn; };
 // a product anywhere (wallet, market, QR dialog): its provenance tree
 onData('tree', b => openTree(b.dataset.tree));
+onData('copy', b => { navigator.clipboard?.writeText(b.dataset.copy).then(() => { b.textContent = 'copied'; setTimeout(() => { b.textContent = 'clone branch'; }, 1500); }, () => prompt('copy:', b.dataset.copy)); });
 document.addEventListener('click', (ev) => {
   for (const [name, fn] of Object.entries(ACTIONS)) { const b = ev.target.closest?.(`[data-${name}]`); if (b && !b.disabled) { fn(b); return; } }
 });
@@ -121,7 +122,7 @@ const groupOfDef = (id) => S.catalogById?.get(id)?.group || 'Other';
 
 // ---- tabs ----
 const loaded = {};
-const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, network: renderNetwork };
+const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, governance: renderGovernanceTab, network: renderNetwork };
 function showTab() {
   const t = (location.hash || '#wallet').slice(1);
   const name = RENDER[t] ? t : 'wallet';
@@ -571,9 +572,9 @@ const whenFmt = (t) => `${day(t)} <span class="muted">${String(t).slice(11, 16)}
 function treeNode(n, depth = 0) {
   const steps = n.steps.map(s => `<tr><td class="mono">${whenFmt(s.at)}</td><td>${s.burned ? '<span class="flag fresh">burned</span> ' : ''}${esc(s.what)} ×${s.units}${s.note ? ` <span class="muted">“${esc(s.note)}”</span>` : ''}</td>
     <td>${s.names?.from ? esc(s.names.from) : s.names?.by ? esc(s.names.by) : ''}${s.names?.to ? ` → ${esc(s.names.to)}` : ''}${s.names?.station ? ` <span class="muted">@ ${esc(s.names.station)}</span>` : ''}</td>
-    <td>${place(s.loc)}</td><td>${s.event ? `<a href="/api/event/${esc(s.event)}" target="_blank" title="${esc(s.radicle ? `${s.radicle.rid} · ${s.radicle.branch} · ${s.radicle.path}` : s.event)}">event ${esc(s.event.slice(0, 8))}</a>` : ''}</td></tr>`).join('');
+    <td>${place(s.loc)}</td><td>${s.event ? `${s.radicle?.explorer ? `<a href="${esc(s.radicle.explorer)}" target="_blank" rel="noopener" title="on Radicle: ${esc(`${s.radicle.rid} · ${s.radicle.branch} · ${s.radicle.path}`)}">event ${esc(s.event.slice(0, 8))}</a>` : `event ${esc(s.event.slice(0, 8))}`} <a class="muted small" href="/api/event/${esc(s.event)}" target="_blank" title="the signed event as JSON from this node">json</a>` : ''}</td></tr>`).join('');
   return `<details ${depth < 2 ? 'open' : ''}><summary><b>${esc(n.name)}</b> ×${n.used_units ?? n.units} ${glb((n.value || 0) * (n.used_units ?? n.units))}<span class="kind">${esc(VOUCHER_LABEL[n.voucher] || n.voucher)}</span>
-    <span class="small muted">by ${esc(n.issuer_name || '?')} · from ${place(n.loc)} · ${n.km} km · ${n.steps.length} steps${n.produced ? ` · made of ${n.inputs.length}` : ''}${n.truncated ? ' · …' : ''}</span></summary>
+    <span class="small muted">by ${esc(n.issuer_name || '?')} · from ${place(n.loc)} · ${n.km} km · ${n.steps.length} steps${n.produced ? ` · made of ${n.inputs.length}` : ''}${n.truncated ? ' · …' : ''}</span> ${n.voucher_radicle ? `<span class="small">${radLinks(n.voucher_radicle, 'voucher on Radicle')}</span>` : ''}</summary>
     ${n.recipe ? `<div class="small">recipe: ${n.recipe.map(r => `<span class="${r.ok ? '' : 'err'}">${r.ok ? '✓' : '✗'} ${esc(r.def === 'labour_hours' ? 'labour hours' : defName(r.def))} ${r.got}/${r.need}</span>`).join(' · ')}</div>` : ''}
     <table class="tl"><tbody>${steps}</tbody></table>${n.inputs.map(x => treeNode(x, depth + 1)).join('')}</details>`;
 }
@@ -596,13 +597,59 @@ function treeMap(t) {
   });
   return s + '</svg>';
 }
+// the supply chain: every hop (from → to, how far, how long), the value each production stage added, and a time graph
+const hrsFmt = (h) => (h < 48 ? `${Math.round(h * 10) / 10} h` : `${Math.round(h / 2.4) / 10} days`);
+function chainView(t) {
+  const c = t.chain;
+  if (!c) return '';
+  const hops = c.hops.map(h => `<tr><td class="mono">${whenFmt(h.from_at)} → ${whenFmt(h.to_at)}</td><td>${'· '.repeat(h.depth)}${esc(h.name)}</td>
+    <td>${esc(h.names?.from || '')} ${place(h.from)}</td><td>→ ${esc(h.names?.to || '')} ${place(h.to)}</td><td class="mono">${h.km} km</td><td class="mono">${hrsFmt(h.hours)}</td><td class="small muted">${esc(h.what)}</td></tr>`).join('');
+  const stages = c.stages.map(s => `<tr><td class="mono">${whenFmt(s.at)}</td><td>${'· '.repeat(s.depth)}<b>${esc(s.name)}</b> <span class="muted small">from ${s.inputs} input${s.inputs > 1 ? 's' : ''} · ${place(s.loc)}</span></td>
+    <td class="mono">${glb(s.inputs_value)}</td><td class="mono">${s.output_value == null ? '—' : glb(s.output_value)}</td>
+    <td class="mono ${s.added < 0 ? 'err' : 'ok'}">${s.added == null ? '—' : `${s.added >= 0 ? '+' : ''}${gl(s.added)}`}${s.added_pct == null ? '' : ` <span class="small">(${s.added_pct >= 0 ? '+' : ''}${s.added_pct} %)</span>`}</td></tr>`).join('');
+  return `<h4>Supply chain <span class="muted small">${c.hops.length} hops · ${c.total_km} km · ${c.stages.length} production stage${c.stages.length === 1 ? '' : 's'}${c.stages.length ? ` · value added ${gl(c.total_added)}` : ''} · ${day(c.start)} → ${day(c.end)}</span></h4>
+    ${timeGraph(c)}
+    ${c.stages.length ? `<table class="tl"><thead><tr><th>made</th><th>stage</th><th>inputs (at the time)</th><th>output (today's measure)</th><th>value added</th></tr></thead><tbody>${stages}</tbody></table>` : ''}
+    ${c.hops.length ? `<details ${c.hops.length <= 12 ? 'open' : ''}><summary class="small">hops</summary><table class="tl"><thead><tr><th>when</th><th>part</th><th>from</th><th>to</th><th>km</th><th>took</th><th></th></tr></thead><tbody>${hops}</tbody></table></details>` : '<div class="empty small">no moves between places recorded</div>'}`;
+}
+// one bar per part from when it was registered to when it was used up (or its last step), ticks at its steps,
+// a line from each input's end into its product
+function timeGraph(c) {
+  if (!c.bars.length || !c.start) return '';
+  const t0 = Date.parse(c.start), t1 = Math.max(Date.parse(c.end), t0 + 3600e3);
+  const W = 940, L = 210, rowH = 20, H = c.bars.length * rowH + 26;
+  const X = (t) => L + ((Date.parse(t) - t0) / (t1 - t0)) * (W - L - 12);
+  const row = new Map(c.bars.map((b, i) => [b.part, i]));
+  const col = ['#3987e5', '#d95926', '#3fae6a', '#c9a227', '#9b59b6', '#2bb3b3'];
+  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="time graph of the supply chain"><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/>`;
+  const days = (t1 - t0) / 864e5, step = days > 60 ? 14 : days > 20 ? 7 : days > 5 ? 1 : 0.25;
+  for (let t = t0; t <= t1; t += step * 864e5) { const x = X(new Date(t).toISOString()); s += `<line x1="${x.toFixed(1)}" y1="4" x2="${x.toFixed(1)}" y2="${H - 18}" stroke="#333"/><text x="${x.toFixed(1)}" y="${H - 5}" font-size="9" fill="#888" text-anchor="middle">${new Date(t).toISOString().slice(5, step < 1 ? 13 : 10).replace('T', ' ')}</text>`; }
+  c.bars.forEach((b, i) => {
+    const y = 6 + i * rowH, color = col[b.depth % col.length], x0 = X(b.start), x1 = Math.max(X(b.end), x0 + 3);
+    s += `<text x="${8 + b.depth * 10}" y="${y + 12}" font-size="11" fill="${color}">${esc(String(b.name).slice(0, 26 - b.depth))}</text>`;
+    s += `<rect x="${x0.toFixed(1)}" y="${y + 3}" width="${(x1 - x0).toFixed(1)}" height="${rowH - 8}" rx="3" fill="${color}" opacity="0.55"><title>${esc(b.name)}: ${esc(String(b.start).slice(0, 16).replace('T', ' '))} → ${esc(String(b.end).slice(0, 16).replace('T', ' '))}</title></rect>`;
+    for (const at of b.steps) if (at >= b.start && at <= b.end) s += `<line x1="${X(at).toFixed(1)}" y1="${y + 2}" x2="${X(at).toFixed(1)}" y2="${y + rowH - 4}" stroke="#fff" stroke-width="1.5"/>`;
+    if (b.parent && row.has(b.parent)) {
+      const py = 6 + row.get(b.parent) * rowH + rowH / 2;
+      s += `<path d="M${x1.toFixed(1)},${y + rowH / 2} L${(x1 + 6).toFixed(1)},${y + rowH / 2} L${(x1 + 6).toFixed(1)},${py}" fill="none" stroke="${color}" stroke-dasharray="3 2"><title>used in the product</title></path>`;
+    }
+  });
+  return s + '</svg>';
+}
+// where a record lives on Radicle: the explorer page on its author's branch, and a clone of only that branch
+function radLinks(r, label) {
+  if (!r?.explorer) return '';
+  return `<a href="${esc(r.explorer)}" target="_blank" rel="noopener" title="${esc(`${r.rid} · ${r.branch} · ${r.path}`)}">${esc(label)}</a> <button class="small copy" data-copy="${esc(r.clone)}" title="${esc(r.clone)}">clone branch</button>`;
+}
 async function openTree(holding) {
   const d = $('#treeDialog');
   try {
     const t = await api(`voucher/${encodeURIComponent(holding)}/tree`);
     $('#treeTitle').textContent = t.name;
-    $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.total_km} km in the whole chain · every step is a signed event in ${t.explorer ? `<a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(t.radicle_repo)}</a>` : 'the HashGraph'} (ledger/persons/&lt;id&gt;/events/…)`;
+    const branch = t.voucher_radicle?.branch || t.steps.find(s => s.radicle)?.radicle.branch;
+    $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.total_km} km in the whole chain · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
     $('#treeMap').innerHTML = treeMap(t);
+    $('#treeChain').innerHTML = chainView(t);
     $('#treeBody').innerHTML = treeNode(t);
     $('#treeClose').onclick = () => d.close();
     if (!d.open) d.showModal();
@@ -717,7 +764,7 @@ async function renderMarket() {
     $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
     if (B) {
       $('#offers').innerHTML = table([
-        { h: 'offer', f: o => `<a class="trace" data-tree="${esc(o.holding)}">${esc(o.title || defName(o.def))}</a> ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>` },
+        { h: 'offer', f: o => `<a class="trace" data-tree="${esc(o.holding)}">${esc(o.title || defName(o.def))}</a> ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>${o.made_of ? ` <button class="small chain" data-tree="${esc(o.holding)}" title="its supply chain: hops, value added, time graph">made of ${o.made_of}</button>` : ''}` },
         { h: 'in exchange', f: o => (isGift(o) ? '<span class="flag passed">gift</span>'
           : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
@@ -1155,7 +1202,7 @@ async function renderPools() {
     <span class="k">drift</span><b class="${inv.drift === 0 ? 'ok' : 'err'}">${inv.drift === 0 ? '✓ 0 — every golden Lion is backed' : `✗ ${gl(inv.drift)}`}</b></div>
     ${(st.forks || []).length ? `<p class="err small">forks (equivocation): ${st.forks.length}</p>` : ''}${(st.gaps || []).length ? `<p class="muted small">gaps (missing events): ${st.gaps.length}</p>` : ''}`;
 
-  renderGovernance(st, props);
+  renderRejected(st);
 }
 
 // In the barter economy no money exists: the pools hold donated vouchers (infrastructure participation …), the
@@ -1183,29 +1230,89 @@ async function renderPoolsBarter(st, props) {
     <span class="k">vouchers measured</span><span>${glb(inv.measured_value)}</span>
     <span class="k">drift</span><b class="${inv.drift === 0 ? 'ok' : 'err'}">${inv.drift === 0 ? '✓ 0 — nothing is paid, nothing can be inflated' : `✗ ${gl(inv.drift)}`}</b></div>
     ${(st.forks || []).length ? `<p class="err small">forks (equivocation): ${st.forks.length}</p>` : ''}${(st.gaps || []).length ? `<p class="muted small">gaps (missing events): ${st.gaps.length}</p>` : ''}`;
+  renderRejected(st);
+}
+
+// Proposals with their live tally: positive share against the pass line, votes against the quorum, the mean on the
+// −6..+6 scale, how the votes spread, and a vote slider (a minus vote needs a comment) for the open ones.
+async function renderGovernanceTab() {
+  const [st, props] = await Promise.all([api('state'), api('proposals')]);
+  S.state = st;
+  const G = S.me.rules.governance || {};
+  const by = (s) => props.filter(p => p.status === s).length;
+  const votes = props.reduce((a, p) => a + (p.votes || []).length, 0);
+  const power = S.me.wallet?.ratings?.voting_power;
+  $('#govCards').innerHTML = [
+    ['Open', by('open')], ['Passed', by('passed')], ['Rejected', by('rejected')], ['Rework / no quorum', by('rework') + by('not_enough_votes')],
+    ['Votes cast', votes], ['My voting power', power == null ? '—' : `${Math.round(power * 100) / 100}×`],
+    ['Pass line', `> ${G.pass_pct ?? 60} % weighted positive`], ['Quorum', `${G.min_votes ?? 10} votes`],
+  ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   renderGovernance(st, props);
+  $('#govNew').onclick = () => prefill('proposal', {});
+}
+
+// how the votes spread over −6..+6 (power-weighted heights, minus red)
+function voteSpread(votes) {
+  const W = 260, H = 46, bw = W / 13, cnt = new Map();
+  for (const v of votes) cnt.set(v.value, (cnt.get(v.value) || 0) + (v.power || 1));
+  const max = Math.max(1, ...cnt.values());
+  let s = `<svg width="${W}" height="${H + 12}" viewBox="0 0 ${W} ${H + 12}" role="img" aria-label="vote spread">`;
+  for (let x = -6; x <= 6; x++) {
+    const h = ((cnt.get(x) || 0) / max) * H, i = x + 6;
+    s += `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" fill="${x < 0 ? '#d95926' : x === 0 ? '#888' : '#3fae6a'}"><title>${x > 0 ? '+' : ''}${x}: ${Math.round((cnt.get(x) || 0) * 10) / 10} (power-weighted)</title></rect>`;
+    if (x % 3 === 0) s += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H + 11}" font-size="9" text-anchor="middle" fill="#999">${x > 0 ? '+' : ''}${x}</text>`;
+  }
+  return s + '</svg>';
 }
 
 function renderGovernance(st, props) {
-  $('#proposals').innerHTML = props.length ? props.sort((a, b) => (a.at < b.at ? 1 : -1)).map(p => {
+  const G = S.me.rules.governance || {};
+  const passPct = G.pass_pct ?? 60, quorum = G.min_votes ?? 10;
+  const rank = (p) => (p.status === 'open' ? 0 : 1);
+  $('#proposals').innerHTML = props.length ? props.sort((a, b) => rank(a) - rank(b) || (a.at < b.at ? 1 : -1)).map(p => {
     const L = p.live || p.tally || {};
     const status = p.status === 'open' ? 'open' : p.status;
     const votes = [...(p.votes || [])].sort((a, b) => a.value - b.value);
     const minus = votes.filter(v => v.value < 0);
+    const need = Math.max(quorum, p.min_votes || 0);
+    const left = p.status === 'open' ? Math.max(0, (Date.parse(p.closes_at) - Date.parse(st.as_of)) / 864e5) : 0;
+    const mine = votes.find(v => v.who === S.me.id);
     return `<div class="prop">
-      <div class="row"><span class="flag ${esc(status)}">${esc(String(status).replace(/_/g, ' '))}</span><span class="title">${esc(p.body?.title || p.kind)}</span><span class="muted small">${esc(p.kind)} · ${esc(p.region || '')} · by ${who(p.author)} · ${day(p.at)} → ${day(p.closes_at)}</span></div>
-      <div class="kv"><span class="k">votes</span><span>${L.n ?? 0} (mean ${L.mean ?? '—'}, weighted positive ${L.positive_pct ?? '—'} %) → <b>${esc(String(L.verdict || '').replace(/_/g, ' '))}</b></span>
-      ${p.body?.amount ? `<span class="k">amount</span><span>${gl(p.body.amount)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">paid</span>' : ''}</span>` : ''}
-      ${p.body?.holding && p.body?.units ? `<span class="k">pool vouchers</span><span>${p.body.units} × ${shortHash(p.body.holding)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">handed over</span>' : ''}</span>` : ''}
-      ${p.kind === 'rule_change' ? `<span class="k">rule</span><span><code>${esc(p.body?.path)}</code> → ${esc(JSON.stringify(p.body?.value))}</span>` : ''}
-      ${p.body?.role ? `<span class="k">role</span><span>${esc(p.body.role)} · ${who(p.body.person)}</span>` : ''}
-      ${p.body?.days ? `<span class="k">mandate</span><span>${p.body.days} days</span>` : ''}
-      <span class="k">positive share</span><div class="bar" title="pass needs > ${S.me.rules.governance?.pass_pct ?? 60} % weighted positive"><i style="width:${L.positive_pct || 0}%"></i></div></div>
-      ${minus.length ? `<details class="small"><summary class="muted">${minus.length} minus votes with comments</summary>${minus.map(v => `<div>${v.value} · ${who(v.who)}: ${esc(v.comment)}</div>`).join('')}</details>` : ''}
-      ${p.status === 'open' ? `<button class="small" data-vote="${esc(p.id)}">vote</button>` : ''}
+      <div class="row"><span class="flag ${esc(status)}">${esc(String(status).replace(/_/g, ' '))}</span><span class="title">${esc(p.body?.title || p.kind)}</span><span class="muted small">${esc(p.kind.replace(/_/g, ' '))} · ${esc(p.region || '')} · by ${who(p.author)} · ${day(p.at)} → ${day(p.closes_at)}${p.status === 'open' ? ` · <b>closes in ${left < 1 ? `${Math.round(left * 24)} h` : `${Math.round(left * 10) / 10} days`}</b>` : ''}</span></div>
+      <div class="gov">
+        <div class="kv">
+          <span class="k">positive share</span><div class="vote-row"><div class="bar pass" title="passes above ${passPct} % weighted positive"><i style="width:${L.positive_pct || 0}%"></i><b style="left:${passPct}%"></b></div><span class="mono">${L.positive_pct ?? 0} %</span></div>
+          <span class="k">votes / quorum</span><div class="vote-row"><div class="bar" title="needs ${need} votes"><i style="width:${Math.min(100, (100 * (L.n || 0)) / need)}%"></i></div><span class="mono">${L.n ?? 0} / ${need}</span></div>
+          <span class="k">mean (−6..+6)</span><div class="vote-row"><div class="bar mean" title="rework when the mean is ≤ ${G.rework_mean ?? -3}"><b style="left:${((Number(L.mean) || 0) + 6) / 12 * 100}%"></b></div><span class="mono">${L.mean ?? '—'}</span></div>
+          <span class="k">${p.status === 'open' ? 'heading for' : 'result'}</span><b>${esc(String(L.verdict || '').replace(/_/g, ' '))}</b>
+          ${p.body?.amount ? `<span class="k">amount</span><span>${gl(p.body.amount)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">paid</span>' : ''}</span>` : ''}
+          ${p.body?.holding && p.body?.units ? `<span class="k">pool vouchers</span><span>${p.body.units} × ${shortHash(p.body.holding)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">handed over</span>' : ''}</span>` : ''}
+          ${p.kind === 'rule_change' ? `<span class="k">rule</span><span><code>${esc(p.body?.path)}</code> → ${esc(JSON.stringify(p.body?.value))}</span>` : ''}
+          ${p.kind === 'monthly_package' ? `<span class="k">package / person</span><span>${(p.body?.items || []).map(i => `${esc(defName(i.def?.id || i.def))} ×${i.units}${i.obligation ? ' <span class="flag yellow">obligation</span>' : ''}`).join(' · ')}</span>` : ''}
+          ${p.body?.role ? `<span class="k">role</span><span>${esc(p.body.role.replace(/_/g, ' '))} · ${who(p.body.person)}</span>` : ''}
+          ${p.body?.days ? `<span class="k">mandate</span><span>${p.body.days} days</span>` : ''}
+          ${p.body?.text ? `<span class="k">text</span><span>${esc(p.body.text)}</span>` : ''}
+        </div>
+        <div>${voteSpread(votes)}</div>
+      </div>
+      <details class="small"><summary class="muted">${votes.length} votes${minus.length ? ` · ${minus.length} minus, with comments` : ''}</summary>
+        ${votes.map(v => `<div><span class="mono ${v.value < 0 ? 'err' : 'ok'}">${v.value > 0 ? '+' : ''}${v.value}</span> ${who(v.who)} <span class="muted">power ${Math.round((v.power || 1) * 100) / 100} · ${day(v.at)}</span>${v.comment ? ` — ${esc(v.comment)}` : ''}</div>`).join('')}</details>
+      ${p.status === 'open' ? `<div class="row voteform" data-prop="${esc(p.id)}">
+        <label>my vote <input type="range" min="${G.vote_min ?? -6}" max="${G.vote_max ?? 6}" step="1" value="${mine ? mine.value : 3}"> <b class="mono vval">${mine ? mine.value : 3}</b></label>
+        <input class="vcomment" placeholder="comment (needed for a minus vote)" size="34" value="${esc(mine?.comment || '')}">
+        <button class="small vbtn">${mine ? 'change vote' : 'vote'}</button> <span class="vout small"></span>
+        ${p.author === S.me.id ? '<span class="muted small">(your own proposal: you cannot vote on it)</span>' : ''}</div>` : ''}
     </div>`;
-  }).join('') : '<div class="empty">no proposals</div>';
-  onData('vote', b => prefill('vote', { proposal: b.dataset.vote }));
+  }).join('') : '<div class="empty">no proposals yet — make one with “New proposal”</div>';
+  for (const f of $$('#proposals .voteform')) {
+    const r = f.querySelector('input[type=range]'), out = f.querySelector('.vout');
+    r.oninput = () => { f.querySelector('.vval').textContent = (r.value > 0 ? '+' : '') + r.value; };
+    f.querySelector('.vbtn').onclick = async () => {
+      const value = Number(r.value), comment = f.querySelector('.vcomment').value.trim();
+      if (value < 0 && !comment) { out.className = 'vout small err'; out.textContent = 'a minus vote needs a comment'; return; }
+      await submitAct('vote', { proposal: f.dataset.prop, value, ...(comment ? { comment } : {}) }, f.dataset.prop, out);
+    };
+  }
 
   const offList = Array.isArray(st.officers) ? st.officers : [];
   const mand = Array.isArray(st.mandates) ? st.mandates : [];
@@ -1216,7 +1323,8 @@ function renderGovernance(st, props) {
       [...genesisOff.map(p => ({ role: 'dispute_officer', person: p, region: 'global', genesis: true })), ...offList])
     : '<div class="empty">no elected officers</div>')
     + `<h3>Militia mandates</h3>${mand.length ? mand.map(m => `<div class="small"><span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span> ${esc(m.region || '')} ${day(m.from)} → ${day(m.until)} ${esc(m.purpose || '')}</div>`).join('') : '<div class="empty">no militia mandate — they are voted, temporary (1..30 days) and expire by themselves</div>'}`;
-
+}
+function renderRejected(st) {
   $('#rejected').innerHTML = table([
     { h: 'at', f: r => day(r.at) }, { h: 'type', f: r => esc(r.type) }, { h: 'author', f: r => who(r.author) }, { h: 'why', f: r => esc(r.why) },
   ], [...(st.rejected || [])].reverse(), 'nothing rejected');

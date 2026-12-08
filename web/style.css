@@ -89,6 +89,12 @@ a { color: var(--accent); }
 .axis line, .axis path { stroke: var(--line); }
 .grid line { stroke: var(--line); stroke-dasharray: 2 3; }
 .vote-row { display: grid; grid-template-columns: 1fr 120px; gap: 8px; align-items: center; }
+.gov { display: grid; grid-template-columns: 1fr 270px; gap: 12px; align-items: start; }
+.bar.pass, .bar.mean { position: relative; overflow: visible; }
+.bar.pass > b, .bar.mean > b { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--ink); }
+.bar.mean { background: linear-gradient(90deg, #d9592655, #88888833 50%, #3fae6a55); }
+.voteform input[type=range] { vertical-align: middle; width: 180px; }
+dialog.tree h4 { margin: 12px 0 4px; }
 .prop { border-top: 1px solid var(--line); padding: 8px 0; }
 .prop:first-child { border-top: 0; }
 .prop .title { font-weight: 600; }

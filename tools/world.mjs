@@ -1,16 +1,18 @@
 // A tiny test/simulation driver: persons with keys, a clock, and helpers that append signed events to each person's
 // chain. Used by the oracles (tools/*-check.mjs) and tools/simulate.mjs. Not used by the running platform.
-import { generateIdentity } from '../src/identity.mjs';
+import crypto from 'node:crypto';
+import { generateIdentity, identityFromSeed } from '../src/identity.mjs';
 import { makeEvent, eventHash } from '../src/events.mjs';
 
-export function createWorld({ start = '2027-01-04T09:00:00.000Z' } = {}) {
+// keySeed: people get stable keys (sha256 of keySeed:name) — the published demo keeps its branches across re-runs
+export function createWorld({ start = '2027-01-04T09:00:00.000Z', keySeed = null } = {}) {
   let now = Date.parse(start);
   const events = [];
   const heads = new Map();      // author → last event
   const people = new Map();     // name → identity
 
   const person = (name) => {
-    if (!people.has(name)) people.set(name, generateIdentity());
+    if (!people.has(name)) people.set(name, keySeed === null ? generateIdentity() : identityFromSeed(crypto.createHash('sha256').update(`${keySeed}:${name}`).digest()));
     return people.get(name);
   };
   const tick = (ms = 60_000) => { now += ms; return new Date(now).toISOString(); };

@@ -15,7 +15,8 @@
     <a href="#barter">Barter rings</a>
     <a href="#map">Map</a>
     <a href="#histogram">Histogram</a>
-    <a href="#pools">Pools &amp; governance</a>
+    <a href="#pools">Pools</a>
+    <a href="#governance">Governance</a>
     <a href="#network">Network</a>
   </nav>
   <div class="who"><span id="badge" class="badge hidden">demo · read-only</span> <span id="asof" class="muted"></span> <code id="myid" title="my identity"></code></div>
@@ -69,6 +70,7 @@
   <dialog id="treeDialog" class="tree">
     <div class="row"><h3 id="treeTitle" style="margin:0"></h3> <span id="treeInfo" class="small muted"></span> <button id="treeClose" style="margin-left:auto">Close</button></div>
     <div id="treeMap"></div>
+    <div id="treeChain"></div>
     <div id="treeBody"></div>
   </dialog>
 
@@ -131,11 +133,13 @@
       <div class="panel"><h3 id="poolsTitle">Pools</h3><div id="poolsList"></div></div>
       <div class="panel"><h3 id="invTitle">Invariant <span class="muted small">supply − pool debt = start packs + backing − exited</span></h3><div id="invariant"></div></div>
     </div>
-    <div class="panel"><h3>Proposals</h3><div id="proposals"></div></div>
-    <div class="grid2">
-      <div class="panel"><h3>Officers &amp; mandates</h3><div id="officers"></div></div>
-      <div class="panel"><h3>Rejected events <span class="muted small">(last 50)</span></h3><div id="rejected" class="scroll short"></div></div>
-    </div>
+    <div class="panel"><h3>Rejected events <span class="muted small">(last 50)</span></h3><div id="rejected" class="scroll short"></div></div>
+  </section>
+
+  <section id="tab-governance" class="tab">
+    <div id="govCards" class="cards"></div>
+    <div class="panel"><div class="row"><h3 style="margin:0">Proposals <span class="muted small">vote −6..+6, weighted by voting power; a minus vote needs a comment; open ones first</span></h3> <button id="govNew" style="margin-left:auto">New proposal</button></div><div id="proposals"></div></div>
+    <div class="panel"><h3>Officers &amp; mandates</h3><div id="officers"></div></div>
   </section>
 
   <section id="tab-network" class="tab">

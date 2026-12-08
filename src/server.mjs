@@ -39,8 +39,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree } from './economy.mjs';
-import { branchFor, eventPath } from './hashgraph-store.mjs';
+import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain } from './economy.mjs';
+import { eventPath } from './hashgraph-store.mjs';
+import { radicleLinks, authorBranch, DATA_REPOS, repoKind } from './radicle-links.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
@@ -78,7 +79,7 @@ export function views(node) {
       const { S, profiles } = st();
       const name = (id) => profiles.get(id)?.handle || profiles.get(id)?.name || id.slice(0, 12);
       return plain({
-        offers: [...S.offers.values()].filter(o => o.open && o.expires_at >= S.as_of).map(o => ({ ...o, seller_name: name(o.seller), title: S.holdings.get(o.holding)?.title, value: S.market.get(o.def)?.value })),
+        offers: [...S.offers.values()].filter(o => o.open && o.expires_at >= S.as_of).map(o => ({ ...o, seller_name: name(o.seller), title: S.holdings.get(o.holding)?.title, value: S.market.get(o.def)?.value, made_of: S.holdings.get(o.holding)?.made_from?.length || 0 })),
         values: [...S.market.values()].map(m => ({ id: m.id, gsp: m.gsp, value: m.value })),
         wishes: [...S.wishes].flatMap(([who, wl]) => [...wl.values()].map(w => ({ ...w, who, who_name: name(who) }))),
       });
@@ -133,17 +134,21 @@ export function views(node) {
       const byHash = new Map(events.map(e => [e._hash, e]));
       const name = (id) => (id ? profiles.get(id)?.handle || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
       const rid = RIDS['cryptoAnarchy-HashGraph'] || null;
-      const deco = (n) => ({ ...n, issuer_name: name(n.issuer),
-        steps: n.steps.map(s => { const e = s.event && byHash.get(s.event);
-          return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid) } : {}) }; }),
-        inputs: n.inputs.map(deco) });
-      return plain({ ...deco(t), radicle_repo: rid, explorer: rid ? `https://radicle.network/nodes/${SEED_HOST}/${rid}` : null });
+      const deco = (n) => { const h = S.holdings.get(n.holding), kind = h && repoKind(h);
+        return { ...n, issuer_name: name(n.issuer),
+          // the voucher file on its issuer's branch in its data repo (Goods, Services, …)
+          voucher_radicle: kind ? radicleLinks({ rid: RIDS[DATA_REPOS[kind]], branch: authorBranch(n.issuer, { demo: node.demo, handle: profiles.get(n.issuer)?.handle }), path: `vouchers/${n.holding}.json` }) : null,
+          steps: n.steps.map(s => { const e = s.event && byHash.get(s.event);
+            return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid, profiles, node.demo) } : {}) }; }),
+          inputs: n.inputs.map(deco) }; };
+      const top = deco(t);
+      return plain({ ...top, chain: supplyChain(top), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }) })?.branch_url : null) });
     },
     event(hash) {
       const e = st().events.find(x => x._hash === hash);
       if (!e) throw Object.assign(new Error(`no such event ${hash}`), { status: 404 });
       const { _hash, ...signed } = e;
-      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null) };
+      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null, st().profiles, node.demo) };
     },
     trace(holding) {
       const { S, profiles } = st();
@@ -226,8 +231,9 @@ export function views(node) {
 }
 
 // Where an event lives in Radicle: the HashGraph repo, its author's ledger branch, the one file it was written to.
-const radicleRef = (e, rid) => ({ rid, branch: branchFor(e.author), path: eventPath(e, e._hash) });
-const SEED_HOST = process.env.CA_SEED_HOST || '92-5-138-121.sslip.io';
+// the event file on its author's own branch (demo-<name> in the demo), with explorer and single-branch clone links
+const radicleRef = (e, rid, profiles, demo) => radicleLinks({ rid, branch: authorBranch(e.author, { demo, handle: profiles?.get(e.author)?.handle }), path: eventPath(e, e._hash) })
+  || { rid, branch: authorBranch(e.author), path: eventPath(e, e._hash) };
 let RIDS = {};
 try { RIDS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
 const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days', 'take', 'deliver', 'delivery_days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
