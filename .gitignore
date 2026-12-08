@@ -1,0 +1,7 @@
+node_modules/
+demo/
+*.tmj
+!godot/sample/*.tmj
+identity.pem
+inbox/
+gun-data/

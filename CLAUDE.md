@@ -1,0 +1,20 @@
+# cryptoAnarchy: notes for Claude
+
+- **Barter first.** Nothing is traded in any currency. Holdings are vouchers (good, service, project effort, industry
+  effort, infrastructure participation). The golden Lion is only a measure, shown in small brackets.
+  `rules.trade.settlement = "barter"` is the default; `"lions"` is the paper money layer, kept for its oracles.
+- **"8B"** = the Qwen3-8B LLM (chaosD6 setup), local `http://127.0.0.1:8096` first, else the OCI gate `/llm-big`. It
+  only *proposes*; `src/assistant.mjs validate()` checks every proposal against the ledger. The 8B is optional
+  everywhere: fall back to the matcher.
+- Ignore the Prezi's Holochain part (only the first 15 slides count). The stack is Radicle + libp2p gossipsub + Nostr (kind 29517) + GunDB + HashGraph events + TMJ maps.
+- The fold (`src/economy.mjs foldLedger`) is pure and deterministic. Every peer must compute the same state, so
+  never read the wall clock, randomness or the network inside it. Keep `invariant(S).drift === 0`.
+- Changing `src/{canonical,identity,events,gitstore,hashgraph-store,profiles}.mjs` or `tools/repos/*`: run
+  `node tools/repo-sync.mjs`. Changing `tools/defs/*`: run `node tools/defs-sync.mjs`. Both are pinned byte-for-byte.
+- Tests: `node tools/check-all.mjs` (plain `ok(cond, msg)` oracles, no framework). Add an oracle for every rule.
+- Windows node 24 runs against the UNC path `//wsl.localhost/Ubuntu/home/galt/crypto-anarchy/...`. Run Radicle and
+  WSL commands through a script file: `MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- bash /home/galt/crypto-anarchy/_wsl.sh`.
+  Every `rad sync` takes `--seed z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT --replicas 1`; pushes need
+  `SSH_AUTH_SOCK=$HOME/.ssh/agent.sock`.
+- Branch names on Radicle are permanent. Never publish demo or simulated person branches.
+- Files use LF. Some tools on Windows write CRLF; normalise before string-replace edits.

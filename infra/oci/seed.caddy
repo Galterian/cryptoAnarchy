@@ -1,0 +1,37 @@
+# Reference copy of /etc/caddy/sites/seed.caddy on a cryptoAnarchy OCI peer (imported by /etc/caddy/Caddyfile).
+# seed-provision.sh writes the first two blocks with <HOST> filled in; llm-setup.sh, llm-gate-setup.sh and
+# bus-relay-deploy.sh add theirs (shown here in their final form) before the catch-all `handle {`.
+<HOST> {
+  # Nostr fast lane (bus-relay-deploy.sh): kind 29517, d-tags chaosd6: + cryptoanarchy:
+  # cryptoanarchy-bus-relay
+  handle /nostr* {
+    reverse_proxy 127.0.0.1:7447
+  }
+  @downloads path /downloads/*
+  handle @downloads {
+    root * /var/www
+    header /downloads/* >Access-Control-Allow-Origin "*"
+    file_server browse
+  }
+  # cryptoAnarchy LLM gate (llm-gate-setup.sh): /llm (1.7B :8095), /llm-big (8B :8096) — the master key or a
+  # person's device signature — and /ca (the always-on peer's read API, `ca serve` :7457, GET only).
+  @cagate path /llm /llm/* /llm-big /llm-big/* /ca /ca/*
+  handle @cagate {
+    request_body {
+      max_size 512KB
+    }
+    reverse_proxy 127.0.0.1:8098 {
+      flush_interval -1
+      transport http {
+        read_timeout 65m
+      }
+    }
+  }
+  # radicle-httpd (read-only API of the seeded repos)
+  handle {
+    reverse_proxy 127.0.0.1:8080
+    header >Access-Control-Allow-Origin "*"
+    header >Access-Control-Allow-Methods "GET, POST, OPTIONS"
+    header >Access-Control-Allow-Headers "content-type"
+  }
+}

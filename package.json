@@ -1,0 +1,26 @@
+{
+ "name": "cryptoanarchy",
+ "version": "0.1.0",
+ "description": "golden Lion economy on a decentralised HashGraph: Radicle + libp2p gossip + Nostr + GunDB, TMJ map export",
+ "type": "module",
+ "private": true,
+ "engines": { "node": ">=18" },
+ "bin": { "ca": "bin/ca.mjs" },
+ "scripts": {
+  "test": "node tools/check-all.mjs",
+  "serve": "node bin/ca.mjs serve",
+  "demo": "node bin/ca.mjs simulate --out demo/demo-events.json && node bin/ca.mjs serve --demo demo/demo-events.json"
+ },
+ "optionalDependencies": {
+  "libp2p": "^3.5.1",
+  "@libp2p/tcp": "*",
+  "@libp2p/identify": "*",
+  "@libp2p/gossipsub": "*",
+  "@chainsafe/libp2p-noise": "*",
+  "@chainsafe/libp2p-yamux": "*",
+  "@multiformats/multiaddr": "*",
+  "@noble/curves": "*",
+  "@noble/hashes": "*",
+  "gun": "0.2020.1240"
+ }
+}

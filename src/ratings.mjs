@@ -1,0 +1,66 @@
+// Profile rating Params (essay §3.3, paper §6: "each person rating as a set of numbers … like a hotels booking rate").
+//   promise      kept / broken promises           ("Promissing rating Param")
+//   social       services given away              ("Social service Param")
+//   common_good  pool gifts, votes, pool projects ("Common good rating Param")
+//   trade        counterparty stars 1..5 (Bayesian, prior trade_prior_stars × trade_prior_weight)
+//   greedy       expired hoards, large raw-material holdings (paper §6 "greedy Param") — counts against you
+//   honesty      forks, upheld disputes, fake attests/vouches — counts against you
+//   aggression   upheld violence disputes (Prezi criterion "aggression") — counts against you
+//   disputes     activity in dispute resolution (Prezi criterion)
+// Positive social / common_good gains are damped for the rich (essay §3.6: "Profile Params should gain slower").
+// Rich = wealth over rich_multiple × start_pack.amount: Lions held under 'lions', the gL measure of the vouchers held
+// under 'barter' (where nobody holds money).
+// score() is 0..100; votingPower() is bounded (governance.voting_power) so no rating buys a majority alone.
+
+export function createRatings(R, S) {
+  const raw = new Map();
+  const get = (id) => raw.get(id) || raw.set(id, { promise_kept: 0, promise_broken: 0, social: 0, common_good: 0, stars: 0, rated: 0, greedy: 0, honesty: 0, aggression: 0, disputes: 0, log: [] }).get(id);
+  const richness = (id) => {
+    let bal = 0;
+    if ((R.trade?.settlement || 'lions') === 'barter') {
+      for (const h of S.holdings.values()) { const u = h.owners.get(id); if (u && !h.revoked && (h.gsp !== 'good' || h.minted)) bal += (S.market.get(h.def.id)?.value || 0) * u; }
+    } else for (const l of S.lots.values()) if (l.owner === id) bal += l.amount;
+    return bal / Math.max(1, R.expiry.rich_multiple * R.start_pack.amount);
+  };
+
+  function bump(id, param, delta, reason) {
+    if (!id || String(id).startsWith('pool:')) return;
+    const r = get(id);
+    let d = delta;
+    if ((param === 'social' || param === 'common_good') && d > 0) d = d / (1 + richness(id));
+    if (param === 'promise') { if (d > 0) r.promise_kept += d; else r.promise_broken += -d; }
+    else r[param] = (r[param] || 0) + d;
+    r.log.push({ param, delta: Math.round(d * 1000) / 1000, reason });
+    if (r.log.length > 100) r.log.shift();
+  }
+
+  function trade(id, stars) { const r = get(id); r.stars += stars; r.rated += 1; }
+
+  function parts(id) {
+    const r = get(id);
+    const P = R.ratings;
+    const tradeStars = (P.trade_prior_stars * P.trade_prior_weight + r.stars) / (P.trade_prior_weight + r.rated);
+    return {
+      trade: Math.round(((tradeStars - 1) / 4) * 100),
+      promise: Math.round(((r.promise_kept + 1) / (r.promise_kept + r.promise_broken + 2)) * 100),
+      social: Math.round(100 * (1 - Math.exp(-r.social / 10))),
+      common_good: Math.round(100 * (1 - Math.exp(-r.common_good / 10))),
+      disputes: Math.round(100 * (1 - Math.exp(-r.disputes / 5))),
+      greedy: r.greedy, honesty: r.honesty, aggression: r.aggression,
+    };
+  }
+
+  function score(id) {
+    const p = parts(id);
+    const base = 0.3 * p.trade + 0.25 * p.promise + 0.15 * p.social + 0.2 * p.common_good + 0.1 * p.disputes;
+    return Math.max(0, Math.min(100, Math.round(base - 3 * p.greedy - 10 * p.aggression + 8 * Math.min(0, p.honesty))));
+  }
+
+  function votingPower(id) {
+    const { min, max } = R.governance.voting_power;
+    return Math.round((min + (max - min) * (score(id) / 100)) * 1000) / 1000;
+  }
+
+  const view = (id) => ({ ...parts(id), score: score(id), voting_power: votingPower(id), log: get(id).log.slice(-20) });
+  return { bump, trade, score, votingPower, view, raw };
+}

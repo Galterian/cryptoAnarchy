@@ -1,0 +1,930 @@
+// cryptoAnarchy web UI — vanilla JS over the local node's /api (src/server.mjs). No build step.
+// Tabs: wallet (+ act forms), market, barter rings, map (Leaflet/OSM, SVG fallback offline), histogram, pools &
+// governance, network.
+// Barter economy (rules.trade.settlement 'barter', the default): nothing is paid. Every holding is a VOUCHER (a Good,
+// a Service, project effort, industry effort, infrastructure participation); trades swap vouchers or give them away.
+// The golden Lion only MEASURES — it is shown small, in brackets, after the item. Under 'lions' the paper money layer
+// (balances, lots, expiry, prices) is shown as before. Values from the API are minor units: 100 = 1 gL.
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const gl = (minor) => (minor === null || minor === undefined ? '—' : `${nf.format(minor / 100)} gL`);
+/** The measure, secondary: "(≈ 24.00 gL)" small and muted. */
+const glb = (minor) => (minor === null || minor === undefined || Number.isNaN(minor) ? '' : `<small class="gl">(≈ ${nf.format(minor / 100)} gL)</small>`);
+const isBarter = () => (S.state?.invariant?.settlement || S.me?.rules?.trade?.settlement || 'lions') === 'barter';
+const defName = (id) => S.catalog.find(d => d.id === id)?.name || id;
+const VOUCHER_LABEL = { good: 'good', service: 'service', promise: 'project promise', project_effort: 'project effort', industry_effort: 'industry effort', infrastructure_participation: 'infrastructure participation' };
+const voucherKind = (h) => { const d = S.catalog.find(x => x.id === h.def); return VOUCHER_LABEL[d?.raw?.voucher || h.gsp] || h.gsp; };
+const valueOf = (id) => S.marketValue?.get(id) ?? S.catalog.find(d => d.id === id)?.ref_value ?? null;
+const day = (iso) => (iso ? String(iso).slice(0, 10) : '—');
+const DAY = 86_400_000;
+
+async function api(path) {
+  const r = await fetch(`/api/${path}`);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function post(path, body) {
+  const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ---- event kinds → 7 colour groups (fixed order, dark-surface steps of the reference categorical palette) ----
+const GROUPS = [
+  { key: 'trade', label: 'barter (offer, accept, ring)', color: '#3987e5', types: ['offer', 'accept', 'ring', 'ring_sign'] },
+  { key: 'produce', label: 'production (register, attest, fulfil)', color: '#d95926', types: ['gsp_register', 'attest', 'promise_fulfil'] },
+  { key: 'member', label: 'membership (join, vouch, leave)', color: '#199e70', types: ['person_join', 'vouch', 'person_leave'] },
+  { key: 'wish', label: 'wish', color: '#c98500', types: ['wish'] },
+  { key: 'rate', label: 'rating', color: '#d55181', types: ['rate'] },
+  { key: 'pool', label: 'giving (give, burn; transfer, exit in lions)', color: '#008300', types: ['give', 'transfer', 'burn', 'exit'] },
+  { key: 'gov', label: 'governance (proposal, vote, dispute)', color: '#9085e9', types: ['proposal', 'vote', 'dispute', 'resolve'] },
+];
+const GROUP_OF = Object.fromEntries(GROUPS.flatMap(g => g.types.map(t => [t, g])));
+const groupOf = (type) => GROUP_OF[type] || GROUPS[0];
+const legendHtml = () => GROUPS.map(g => `<span><i style="background:${g.color}"></i>${esc(g.label)}</span>`).join('');
+
+// ---- shared state ----
+const S = { me: null, state: null, map: null, names: new Map(), demo: false, catalog: [], viewAs: null, marketValue: new Map() };
+const nameOf = (id) => (id ? S.names.get(id) || (String(id).startsWith('pool:') ? id : String(id).slice(0, 10) + '…') : '—');
+const who = (id) => `<span title="${esc(id)}">${esc(nameOf(id))}</span>`;
+const shortHash = (h) => `<code title="${esc(h)}">${esc(String(h || '').slice(0, 10))}</code>`;
+const table = (cols, rows, empty = 'nothing yet') => rows.length
+  ? `<table><thead><tr>${cols.map(c => `<th class="${c.n ? 'n' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+  : `<div class="empty">${esc(empty)}</div>`;
+
+// ---- tabs ----
+const loaded = {};
+const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, network: renderNetwork };
+function showTab() {
+  const t = (location.hash || '#wallet').slice(1);
+  const name = RENDER[t] ? t : 'wallet';
+  $$('#tabs a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#${name}`));
+  $$('.tab').forEach(s => s.classList.toggle('active', s.id === `tab-${name}`));
+  if (!loaded[name]) { loaded[name] = true; RENDER[name]().catch(e => console.error(e)); }
+  else if (name === 'map') mapView?.resize?.();
+}
+window.addEventListener('hashchange', showTab);
+
+async function boot() {
+  const [me, state, map, catalog] = await Promise.all([api('me'), api('state'), api('map'), api('catalog').catch(() => [])]);
+  S.me = me; S.state = state; S.map = map; S.catalog = catalog;
+  S.marketValue = new Map((state.market || []).map(m => [m.id, m.value]));
+  for (const p of map.persons) S.names.set(p.id, p.name);
+  if (me.profile?.handle) S.names.set(me.id, me.profile.handle);
+  S.demo = me.demo ?? (await api('network').catch(() => ({ sources: [] }))).sources.some(s => s.branch === 'demo');
+  document.body.classList.toggle('barter', isBarter());
+  $('#footerNote').innerHTML = isBarter()
+    ? 'Nothing is paid in any currency: vouchers are bartered or given away. The golden Lion <small class="gl">(≈ gL)</small> only measures what each side is worth. Every event is signed by its author and checked by every peer.'
+    : 'Settlement “lions”: amounts in golden Lions (gL, 100 minor units = 1 gL) are paid. Every event is signed by its author and checked by every peer.';
+  $('#badge').classList.toggle('hidden', !S.demo);
+  $('#asof').textContent = `as of ${String(state.as_of).replace('T', ' ').slice(0, 16)}`;
+  $('#myid').textContent = `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
+  $('#myid').title = me.id;
+  showTab();
+}
+
+// =============================================================================================== wallet
+async function renderWallet() {
+  const sel = $('#viewAs');
+  const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
+  sel.innerHTML = `<option value="">me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
+  // In the demo "me" is a stranger with an empty wallet: start on the first genesis member instead.
+  if (S.demo && !S.me.wallet.joined_at && persons.length) sel.value = S.me.rules.start_pack.genesis?.find(g => S.names.has(g)) || persons[0].id;
+  sel.onchange = async () => { await drawWallet(sel.value || null); drawFields($('#actType').value); };
+  await drawWallet(sel.value || null);
+  setupActForm();
+  if (S.pendingPrefill) { const [t, v] = S.pendingPrefill; S.pendingPrefill = null; prefill(t, v); }
+}
+
+async function drawWallet(id) {
+  const w = id ? await api(`person/${encodeURIComponent(id)}`) : (await api('me')).wallet;
+  S.viewWallet = w;
+  const R = S.me.rules;
+  const asOf = Date.parse(S.state.as_of);
+  const expireMs = (R.expiry?.expire_days || 60) * DAY;
+  const yellowSum = w.lots.filter(l => l.flagged_at).reduce((a, l) => a + l.amount, 0);
+  const B = isBarter();
+  const vouchers = w.holdings.filter(h => h.units > 0);
+  const measured = w.measured_value ?? vouchers.reduce((a, h) => a + (h.value || 0) * h.units, 0);
+  const common = [
+    ['Score · voting power', `<span class="v">${w.ratings?.score ?? '—'} · ${w.ratings?.voting_power ?? '—'}</span>`],
+    ['Member', `<span class="v">${w.start_paid ? 'yes' : w.joined_at ? 'awaiting vouches' : 'not joined'}</span>`],
+    ['Region', `<span class="v">${esc(w.region || '—')}</span>`],
+  ];
+  $('#walletCards').innerHTML = (B ? [
+    ['Vouchers', `<span class="v big">${vouchers.length}</span> <span class="muted small">${vouchers.reduce((a, h) => a + h.units, 0)} units</span>`],
+    ['Measured value', `<span class="v">${glb(measured) || '—'}</span>`],
+    ['Barter rings', `<span class="v">${(w.rings || []).filter(r => r.status === 'done').length} done · ${(w.rings || []).filter(r => r.status === 'open').length} open</span>`],
+    ...common,
+  ] : [
+    ['Balance', `<span class="v big">${gl(w.balance)}</span>`],
+    ['Lots', `<span class="v">${w.lots.length}</span>`],
+    ['Yellow-flagged', `<span class="v">${gl(yellowSum)}</span>`],
+    ['Holdings', `<span class="v">${w.holdings.length}</span>`],
+    ...common,
+  ]).map(([k, v]) => `<div class="card"><div class="k">${k}</div>${v}</div>`).join('') + (!B && w.rich ? '<div class="card"><div class="k">Note</div><span class="v small">rich: receiving does not reset lot clocks</span></div>' : '');
+  $('#lotsPanel').classList.toggle('hidden', B);
+  $('#vouchersTitle').innerHTML = B ? 'Vouchers <span class="muted small">(what I can barter or give; the gL in brackets only measures)</span>' : 'Holdings';
+
+  $('#lots').innerHTML = `<div class="scroll short">${table([
+    { h: 'serial', f: l => `<code>${esc(l.serial.slice(0, 10))}</code>` },
+    { h: 'amount', n: 1, f: l => gl(l.amount) },
+    { h: 'since', f: l => day(l.since) },
+    { h: 'state', f: l => {
+      const left = Math.ceil((Date.parse(l.since) + expireMs - asOf) / DAY);
+      return l.flagged_at ? `<span class="flag ${left <= 7 ? 'red' : 'yellow'}">yellow · expires in ${left} d</span>` : `<span class="flag fresh">${left} d left</span>`;
+    } },
+  ], w.lots, 'no golden Lions')}</div>`;
+
+  $('#holdings').innerHTML = `<div class="scroll short">${table(B ? [
+    { h: 'voucher', f: h => `${esc(h.name || h.def)} ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
+    { h: 'state', f: h => (h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
+    { h: 'id', f: h => shortHash(h.id) },
+    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button>` },
+  ] : [
+    { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
+    { h: 'units', n: 1, f: h => h.units },
+    { h: 'value/unit', n: 1, f: h => gl(h.value) },
+    { h: 'minted', f: h => (h.minted ? day(h.minted) : h.gsp === 'good' ? '<span class="flag yellow">awaiting attests</span>' : '—') },
+    { h: 'id', f: h => shortHash(h.id) },
+    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">sell</button>` },
+  ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings')}</div>`;
+  $$('[data-sell]').forEach(b => b.onclick = () => prefill('offer', { holding: b.dataset.sell }));
+  $$('[data-give]').forEach(b => b.onclick = () => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
+
+  const r = w.ratings || {};
+  const params = ['trade', 'promise', 'social', 'common_good', 'disputes', 'greedy', 'honesty', 'aggression'];
+  const NEG = new Set(['greedy', 'aggression']);
+  $('#ratings').innerHTML = `<div class="kv">${params.map(p => {
+    const v = Number(r[p] || 0);
+    const pct = Math.max(0, Math.min(100, Math.abs(v)));
+    return `<span class="k">${p.replace('_', ' ')}</span><div class="vote-row"><div class="bar ${NEG.has(p) || v < 0 ? 'neg' : ''}"><i style="width:${pct}%"></i></div><span class="mono">${Math.round(v * 10) / 10}</span></div>`;
+  }).join('')}<span class="k">score</span><b>${r.score ?? '—'}</b><span class="k">voting power</span><b>${r.voting_power ?? '—'}</b></div>
+  ${(r.log || []).length ? `<details class="small"><summary class="muted">last changes (${r.log.length})</summary>${r.log.slice(-15).reverse().map(x => `<div>${esc(x.param)} ${x.delta > 0 ? '+' : ''}${x.delta} — ${esc(x.reason)}</div>`).join('')}</details>` : ''}`;
+
+  const notices = [...(w.notices || [])].reverse();
+  $('#notices').innerHTML = `<div class="scroll short">${notices.length ? notices.slice(0, 60).map(n => `<div class="small">${day(n.at)} <span class="flag ${n.kind === 'yellow_flag' ? 'yellow' : 'fresh'}">${esc(n.kind.replace(/_/g, ' '))}</span> ${n.amount !== undefined ? gl(n.amount) : ''} ${n.expires_at ? `<span class="muted">expires ${day(n.expires_at)}</span>` : ''} ${n.text ? esc(n.text) : ''}</div>`).join('') : '<div class="empty">no notices</div>'}${(w.debts || []).length ? `<h3>Debts</h3>${w.debts.map(d => `<div class="err small">${d.amount !== undefined ? gl(d.amount) : `${d.units} units`} to ${who(d.pool || d.to)} (${shortHash(d.holding)})</div>`).join('')}` : ''}</div>`;
+
+  $('#myOffers').innerHTML = `<div class="scroll short">${table([
+    { h: 'item', f: o => `${esc(defName(o.def))} ${B ? glb(o.price) : ''}` },
+    { h: 'left', n: 1, f: o => `${o.units_left}/${o.units}` },
+    B ? { h: 'in exchange', f: o => (o.want ? o.want.map(x => `${x.units}× ${esc(defName(x.def))} ${glb(valueOf(x.def) * x.units)}`).join(' + ') : '<span class="flag passed">gift</span>') }
+      : { h: 'price', n: 1, f: o => gl(o.price) },
+    { h: 'expires', f: o => day(o.expires_at) },
+  ], (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of), 'no open offers')}</div>`;
+
+  const sug = id ? [] : (S.me.suggestions || []);
+  $('#suggestions').innerHTML = sug.length ? table([
+    { h: 'wish', f: s => `${esc(defName(s.wish))} ×${s.units} ${glb((s.value ?? s.price) * s.units)}` },
+    { h: 'from', f: s => who(s.seller) },
+    B ? { h: 'I give', f: s => (s.pay_with === 'gift' ? '<span class="flag passed">gift</span>' : (s.give || []).map(g => `${g.units}× ${esc(defName(g.def))} ${glb(valueOf(g.def) * g.units)}`).join(' + ')) }
+      : { h: 'price', n: 1, f: s => `${gl(s.price)}${s.pay_with === 'barter' ? ' + barter' : ''}` },
+    { h: 'km', n: 1, f: s => (s.distance_km === null || s.distance_km === undefined ? '—' : Math.round(s.distance_km)) },
+    { h: '', f: (s, i) => (s.affordable ? `<button class="small" data-sug="${sug.indexOf(s)}">take</button>` : `<span class="muted small">${B ? 'I lack what it wants' : 'cannot afford'}</span>`) },
+  ], sug) : `<div class="empty">${id ? 'suggestions are shown for my own wallet' : 'no suggestions — add wishes to get matches (see also the Barter tab for rings)'}</div>`;
+  $$('[data-sug]', $('#suggestions')).forEach(b => b.onclick = () => {
+    const s = sug[Number(b.dataset.sug)];
+    // give rows: take the units each want needs from my holdings of that def, oldest first
+    const give = [];
+    for (const g of s.give || []) { let need = g.units; for (const f of g.from || []) { if (need <= 0) break; const n = Math.min(need, f.units); give.push({ holding: f.holding, units: n }); need -= n; } }
+    prefill('accept', { offer: s.offer, units: s.units, give });
+  });
+}
+
+// ---- act forms: one spec per event type. Kinds: text, int, gl (gL → minor units), def, select:…, textarea,
+// check, wants (rows of catalog item + units), gives (rows of my holding + units). `only: 'barter'|'lions'` hides a
+// form in the other settlement.
+const defOptions = () => S.catalog.map(d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} · ${esc(d.repo)} (≈ ${nf.format(d.ref_value / 100)} gL)</option>`).join('');
+// my vouchers; in the read-only demo the viewed wallet stands in, so the forms show something real
+const actWallet = () => (S.demo && S.viewWallet ? S.viewWallet : S.me.wallet);
+const myHoldingOptions = () => (actWallet().holdings || []).filter(h => h.units > 0).map(h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL) · ${esc(h.id.slice(0, 8))}</option>`).join('');
+const ACTS = {
+  offer: { help: () => (isBarter()
+      ? 'Offer units of one of my vouchers in exchange for what I want (per unit), or give them away. The gL in brackets only measures.'
+      : 'Offer units of one of my holdings for a price in gL; optional barter items.'),
+    fields: () => (isBarter()
+      ? [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['want', 'I want in exchange (per unit)', 'wants'], ['giveaway', 'give away (price 0) — no want', 'check'], ['days', 'open for days', 'int', 30]]
+      : [['holding', 'holding (hash)'], ['units', 'units', 'int', 1], ['price', 'price per unit (gL)', 'gl'], ['days', 'open for days', 'int', 30], ['want', 'barter: want (optional)', 'wants']]),
+    body: f => (isBarter()
+      ? { holding: f.holding, units: f.units, days: f.days, ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
+      : { holding: f.holding, units: f.units, price: f.price, days: f.days, ...(f.want.length ? { want: f.want } : {}) }) },
+  accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
+    fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives']],
+    body: f => ({ offer: f.offer, units: f.units, ...(f.give.length ? { give: f.give } : {}) }), other: f => f.offer },
+  give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours.',
+    fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
+    body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
+  wish: { help: 'Put an item on my wish list (0 units removes it). Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
+    body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
+  ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring (hash)']],
+    body: f => ({ ring: f.ring }), other: f => f.ring },
+  transfer: { only: 'lions', help: 'Pay a person or give to a common pool (pool:<region> or pool:global).', fields: () => [['to', 'to (person id or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`], ['amount', 'amount (gL)', 'gl'], ['memo', 'memo', 'text']],
+    body: f => ({ to: f.to, amount: f.amount, ...(f.memo ? { memo: f.memo } : {}) }) },
+  vouch: { help: () => (isBarter() ? 'Vouch that a newcomer is a real, single person (2 vouches make a member).' : 'Vouch that a newcomer is a real, single person (2 vouches pay the start pack).'), fields: () => [['person', 'person id']], body: f => ({ person: f.person }) },
+  attest: { help: () => (isBarter() ? 'Attest that a newly registered Good really exists (only then can it change hands).' : 'Attest that a newly registered Good really exists (mints its value into the pool).'), fields: () => [['holding', 'holding (hash)']], body: f => ({ holding: f.holding }) },
+  gsp_register: { help: 'Register vouchers from the catalog: Goods, Services, project promises, industry effort, infrastructure participation.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['title', 'title (optional)', 'text']],
+    body: f => ({ def: f.def, units: f.units, ...(f.title ? { title: f.title } : {}) }) },
+  rate: { help: 'Rate the other side of a trade, 1..5 stars.', fields: () => [['trade', 'trade (accept event hash)'], ['stars', 'stars', 'int', 5]], body: f => ({ trade: f.trade, stars: f.stars }) },
+  vote: { help: 'Vote −6..+6. A minus vote needs a comment.', fields: () => [['proposal', 'proposal (hash)'], ['value', 'value', 'int', 3], ['comment', 'comment', 'text']],
+    body: f => ({ proposal: f.proposal, value: f.value, ...(f.comment ? { comment: f.comment } : {}) }) },
+  proposal: { help: () => (isBarter()
+      ? 'pool_spend / project_funding hand vouchers the pool holds (holding + units) to someone (to); officer_election needs role + person; militia_mandate needs days.'
+      : 'pool_spend / project_funding need amount + to; officer_election needs role + person; militia_mandate needs days (1..30).'),
+    fields: () => [['kind', 'kind', 'select:pool_spend,project_funding,rule_change,officer_election,militia_mandate,text'], ['title', 'title', 'text'],
+      ...(isBarter() ? [['holding', 'pool voucher (hash)', 'text'], ['units', 'units', 'int?']] : [['amount', 'amount (gL)', 'gl?']]),
+      ['to', 'to (person/group/holding)', 'text'], ['role', 'role', 'select:,dispute_officer,district_officer'], ['person', 'person id', 'text'], ['days', 'mandate days', 'int?'],
+      ['path', 'rule_change: path', 'text'], ['value', 'rule_change: value (number)', 'text'], ['vote_days', 'voting days', 'int', 14], ['text', 'text', 'textarea']],
+    body: f => Object.fromEntries(Object.entries({ kind: f.kind, title: f.title, amount: f.amount, holding: f.holding, units: f.units, to: f.to, role: f.role, person: f.person, days: f.days,
+      path: f.path, value: f.value === '' || f.value === undefined ? undefined : (f.value === 'true' ? true : f.value === 'false' ? false : Number(f.value)), vote_days: f.vote_days, text: f.text })
+      .filter(([, v]) => v !== '' && v !== undefined && v !== null)) },
+  json: { help: 'Any event type with a raw JSON body (e.g. ring, dispute, resolve).', fields: () => [['type', 'type', 'text', 'ring'], ['body', 'body (JSON)', 'textarea', '{}'], ['other_parent', 'other parent (optional)', 'text']],
+    body: f => JSON.parse(f.body || '{}'), type: f => f.type, other: f => f.other_parent || undefined },
+};
+const need = (rows, msg) => { if (!rows.length) throw new Error(msg); return rows; };
+const textOf = (x) => (typeof x === 'function' ? x() : x);
+const actsForMode = () => Object.keys(ACTS).filter(k => !ACTS[k].only || ACTS[k].only === (isBarter() ? 'barter' : 'lions'));
+
+function setupActForm() {
+  const sel = $('#actType');
+  sel.innerHTML = actsForMode().map(k => `<option>${k}</option>`).join('');
+  sel.onchange = () => drawFields(sel.value);
+  drawFields(sel.value);
+  $('#actForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const out = $('#actResult');
+    const spec = ACTS[sel.value];
+    let f, body;
+    try { f = readFields(spec); body = spec.body(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
+    await submitAct(spec.type ? spec.type(f) : sel.value, body, spec.other?.(f), out);
+  };
+}
+
+async function submitAct(type, body, other_parent, out) {
+  out.className = 'small muted'; out.textContent = 'signing…';
+  try {
+    const r = await post('act', { type, body, other_parent });
+    const h = String(r.event?._hash || '').slice(0, 12);
+    out.className = r.applied === false ? 'small err' : 'small ok';
+    out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
+    refresh();
+  } catch (e) {
+    out.className = 'small err';
+    out.textContent = /read-only/.test(e.message) ? 'This node runs a read-only demo (ca serve --demo): browse freely; acts need a real node (ca serve).' : e.message;
+  }
+}
+
+const rowHtml = (kind, v = {}) => kind === 'wants'
+  ? `<div class="rowpair"><select data-r="def"><option value=""></option>${defOptions()}</select><input data-r="units" value="${esc(v.units ?? 1)}" size="4" inputmode="decimal"><button type="button" class="small" data-del>×</button></div>`
+  : `<div class="rowpair"><select data-r="holding"><option value=""></option>${myHoldingOptions()}${v.holding && !(actWallet().holdings || []).some(h => h.id === v.holding) ? `<option value="${esc(v.holding)}">${esc(v.holding.slice(0, 12))}…</option>` : ''}</select><input data-r="units" value="${esc(v.units ?? 1)}" size="4" inputmode="decimal"><button type="button" class="small" data-del>×</button></div>`;
+
+function addRow(box, kind, v) {
+  box.insertAdjacentHTML('beforeend', rowHtml(kind, v));
+  const row = box.lastElementChild;
+  if (v?.def) row.querySelector('[data-r=def]').value = typeof v.def === 'string' ? v.def : `${v.def.repo}/${v.def.id}`;
+  if (v?.holding) row.querySelector('[data-r=holding]').value = v.holding;
+  row.querySelector('[data-del]').onclick = () => row.remove();
+}
+
+function drawFields(type) {
+  const spec = ACTS[type];
+  $('#actHelp').textContent = textOf(spec.help);
+  $('#actFields').innerHTML = spec.fields().map(([name, label, kind = 'text', dflt]) => {
+    const v = typeof dflt === 'function' ? dflt() : dflt ?? '';
+    const k = kind.replace('?', '');
+    let input;
+    if (k === 'def') input = `<select name="${name}">${kind.endsWith('?') ? '<option value=""></option>' : ''}${defOptions()}</select>`;
+    else if (k === 'holding') input = `<select name="${name}">${myHoldingOptions() || '<option value="">(no vouchers)</option>'}</select>`;
+    else if (k === 'wants' || k === 'gives') return `<div class="wide rows" data-rows="${name}" data-kind="${k}"><span class="lbl">${esc(label)}</span><div class="rowbox"></div><button type="button" class="small" data-add>+ ${k === 'wants' ? 'item' : 'voucher'}</button></div>`;
+    else if (k === 'check') return `<label class="check"><input type="checkbox" name="${name}"> ${esc(label)}</label>`;
+    else if (k.startsWith('select:')) input = `<select name="${name}">${k.slice(7).split(',').map(o => `<option>${esc(o)}</option>`).join('')}</select>`;
+    else if (k === 'textarea') input = `<textarea name="${name}" rows="3">${esc(v)}</textarea>`;
+    else input = `<input name="${name}" value="${esc(v)}" ${k === 'int' || k === 'gl' ? 'inputmode="decimal"' : ''}>`;
+    return `<label class="${k === 'textarea' ? 'wide' : ''}">${esc(label)}${input}</label>`;
+  }).join('');
+  $$('#actFields [data-rows]').forEach(box => {
+    const kind = box.dataset.kind;
+    if (kind === 'wants' && isBarter() && type === 'offer') addRow($('.rowbox', box), kind);
+    $('[data-add]', box).onclick = () => addRow($('.rowbox', box), kind);
+  });
+  const ga = $('#actFields [name=giveaway]');
+  if (ga) ga.onchange = () => $('#actFields [data-rows=want]').classList.toggle('dim', ga.checked);
+}
+
+function readFields(spec) {
+  const f = {};
+  for (const [name, label, kind = 'text'] of spec.fields()) {
+    const optional = kind.endsWith('?');
+    const k = kind.replace('?', '');
+    if (k === 'wants' || k === 'gives') {
+      f[name] = $$(`#actFields [data-rows="${name}"] .rowpair`).map(r => {
+        const key = r.querySelector('[data-r=def]')?.value ?? r.querySelector('[data-r=holding]').value;
+        const units = Math.trunc(Number(r.querySelector('[data-r=units]').value));
+        if (!key) return null;
+        if (!(units >= 1)) throw new Error(`${label}: units must be ≥ 1`);
+        if (k === 'wants') { const [repo, ...id] = key.split('/'); return { def: { repo, id: id.join('/') }, units }; }
+        return { holding: key, units };
+      }).filter(Boolean);
+      continue;
+    }
+    const el = $(`#actFields [name="${name}"]`);
+    if (k === 'check') { f[name] = !!el?.checked; continue; }
+    const raw = (el?.value || '').trim();
+    if (k === 'int' || k === 'gl') {
+      if (!raw) { if (optional) { f[name] = undefined; continue; } throw new Error(`${label}: required`); }
+      const n = Number(raw.replace(',', '.'));
+      if (!Number.isFinite(n)) throw new Error(`${label}: not a number`);
+      f[name] = k === 'gl' ? Math.round(n * 100) : Math.trunc(n);
+    } else if (k === 'def') {
+      if (!raw) { f[name] = undefined; continue; }
+      const [repo, ...id] = raw.split('/');
+      f[name] = { repo, id: id.join('/') };
+    } else {
+      if (k === 'holding' && !raw) throw new Error(`${label}: register a voucher first`);
+      f[name] = raw;
+    }
+  }
+  return f;
+}
+
+function prefill(type, values) {
+  // the wallet tab builds the form on its first visit: remember the prefill until then
+  if (!loaded.wallet || !$('#actType').options.length) { S.pendingPrefill = [type, values]; location.hash = '#wallet'; return; }
+  location.hash = '#wallet';
+  const sel = $('#actType');
+  if (![...sel.options].some(o => o.value === type)) sel.insertAdjacentHTML('beforeend', `<option>${type}</option>`);
+  sel.value = type;
+  drawFields(type);
+  for (const [k, v] of Object.entries(values)) {
+    const box = $(`#actFields [data-rows="${k}"]`);
+    if (box && Array.isArray(v)) { $('.rowbox', box).innerHTML = ''; v.forEach(x => addRow($('.rowbox', box), box.dataset.kind, x)); continue; }
+    const el = $(`#actFields [name="${k}"]`);
+    if (!el) continue;
+    if (el.tagName === 'SELECT' && v && ![...el.options].some(o => o.value === v)) el.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(String(v).slice(0, 14))}…</option>`);
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+  $('#actForm').scrollIntoView({ behavior: 'smooth' });
+}
+
+async function refresh() {
+  [S.me, S.state] = await Promise.all([api('me'), api('state')]);
+  S.marketValue = new Map((S.state.market || []).map(m => [m.id, m.value]));
+  for (const k of Object.keys(loaded)) loaded[k] = false;
+  loaded.wallet = true;
+  drawWallet($('#viewAs').value || null);
+}
+
+// =============================================================================================== market
+async function renderMarket() {
+  const m = await api('market');
+  const values = new Map(m.values.map(v => [v.id, v]));
+  for (const v of m.values) S.marketValue.set(v.id, v.value);
+  const hist = new Map((S.state.market || []).map(x => [x.id, x.history]));
+  const B = isBarter();
+  // barter measure per unit taken: what the offer gives vs what it wants, both in gL
+  const takeV = (o) => o.value ?? valueOf(o.def) ?? o.price;
+  const wantV = (o) => (o.want || []).reduce((a, x) => a + (valueOf(x.def) || 0) * x.units, 0);
+  const isGift = (o) => o.gift || (!o.want && o.price === 0);
+  const greedy = (o) => !!o.want && wantV(o) > 1.15 * takeV(o);
+  $('#onlySpecLabel').lastChild.textContent = B ? ' only lopsided barters (wants > 115 % of what it gives)' : ' only above value +10 %';
+  const draw = () => {
+    const q = $('#offerFilter').value.trim().toLowerCase();
+    const spec = $('#onlySpec').checked;
+    let rows = m.offers.filter(o => !q || `${o.title} ${o.def} ${o.seller_name} ${o.loc?.region || ''} ${(o.want || []).map(x => x.def).join(' ')}`.toLowerCase().includes(q));
+    if (spec) rows = rows.filter(o => (B ? greedy(o) : o.value && o.price > o.value * 1.1));
+    rows.sort((a, b) => (a.at < b.at ? 1 : -1));
+    $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
+    if (B) {
+      $('#offers').innerHTML = table([
+        { h: 'offer', f: o => `${esc(o.title || defName(o.def))} ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>` },
+        { h: 'in exchange', f: o => (isGift(o) ? '<span class="flag passed">gift</span>'
+          : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
+        { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
+        { h: 'expires', f: o => day(o.expires_at) },
+        { h: '', f: o => `<button class="small" data-take="${esc(o.id)}">take</button>` },
+      ], rows.slice(0, 400), 'no open offers');
+      $$('[data-take]', $('#offers')).forEach(b => b.onclick = () => {
+        const o = m.offers.find(x => x.id === b.dataset.take);
+        const mine = (actWallet().holdings || []).filter(h => h.units > 0);
+        const give = [];
+        for (const x of o.want || []) { let n = x.units; for (const h of mine.filter(h => h.def === x.def)) { if (n <= 0) break; const u = Math.min(n, h.units); give.push({ holding: h.id, units: u }); n -= u; } if (n > 0) give.push({ holding: '', units: n }); }
+        prefill('accept', { offer: o.id, units: 1, give });
+      });
+      return;
+    }
+    $('#offers').innerHTML = table([
+      { h: 'item', f: o => `${esc(o.title || o.def)}${o.want ? ` <span class="flag fresh" title="barter">+ ${o.want.map(x => `${x.units}× ${esc(defName(x.def))}`).join(', ')}</span>` : ''}` },
+      { h: 'seller', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
+      { h: 'units', n: 1, f: o => o.units_left },
+      { h: 'price', n: 1, f: o => gl(o.price) },
+      { h: 'vs value', n: 1, f: o => {
+        if (!o.value) return '—';
+        const pct = Math.round((o.price / o.value - 1) * 100);
+        return `<span class="${pct > 10 ? 'err' : 'muted'}" title="${pct > 10 ? 'speculation: the seller pays 50 % of the excess to the pool' : 'within tolerance'}">${pct > 0 ? '+' : ''}${pct} %</span>`;
+      } },
+      { h: 'expires', f: o => day(o.expires_at) },
+      { h: '', f: o => `<button class="small" data-buy="${esc(o.id)}">buy</button>` },
+    ], rows.slice(0, 400), 'no open offers');
+    $$('[data-buy]', $('#offers')).forEach(b => b.onclick = () => prefill('accept', { offer: b.dataset.buy, units: 1 }));
+  };
+  $('#offerFilter').oninput = draw;
+  $('#onlySpec').onchange = draw;
+  draw();
+  const catName = new Map(S.catalog.map(d => [d.id, d]));
+  $('#values').innerHTML = table([
+    { h: 'item', f: v => `${esc(catName.get(v.id)?.name || v.id)} <span class="muted small">${esc(v.gsp)}</span>` },
+    { h: B ? 'measure' : 'value', n: 1, f: v => (B ? glb(v.value) : gl(v.value)) },
+    { h: 'ref', n: 1, f: v => (B ? glb(catName.get(v.id)?.ref_value) : gl(catName.get(v.id)?.ref_value)) },
+    { h: 'trend', f: v => spark((hist.get(v.id) || []).map(h => h.value).concat(v.value)) },
+  ], [...values.values()].sort((a, b) => a.id.localeCompare(b.id)), 'no market values');
+  $('#wishes').innerHTML = table([
+    { h: 'who', f: w => esc(w.who_name) },
+    { h: 'wants', f: w => esc(catName.get(w.def)?.name || w.def) },
+    { h: 'units', n: 1, f: w => w.units },
+    { h: B ? 'worth at most' : 'max price', n: 1, f: w => (w.max_price ? (B ? glb(w.max_price) : gl(w.max_price)) : '—') },
+    { h: 'since', f: w => day(w.at) },
+  ], m.wishes.sort((a, b) => (a.at < b.at ? 1 : -1)), 'no wishes');
+}
+
+function spark(vals) {
+  if (vals.length < 2) return '';
+  const w = 90, h = 20, lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1)) * (w - 4) + 2},${h - 3 - ((v - lo) / span) * (h - 6)}`).join(' ');
+  const up = vals.at(-1) >= vals[0];
+  return `<svg width="${w}" height="${h}" role="img" aria-label="value from ${gl(vals[0])} to ${gl(vals.at(-1))}"><title>${vals.map(gl).join(' → ')}</title><polyline points="${pts}" fill="none" stroke="${up ? '#3987e5' : '#d95926'}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+
+// =============================================================================================== barter rings
+async function renderBarter() {
+  const sel = $('#ringFor');
+  const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
+  if (!sel.options.length) {
+    sel.innerHTML = `<option value="">everyone</option><option value="${esc(S.me.id)}">me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
+    const viewed = $('#viewAs')?.value;
+    if (viewed) sel.value = viewed;
+    sel.onchange = drawBarter; $('#ringFair').onchange = drawBarter; $('#ringKm').onchange = drawBarter;
+  }
+  await drawBarter();
+}
+
+async function drawBarter() {
+  const forId = $('#ringFor').value;
+  const maxKm = Number($('#ringKm').value) || '';
+  const d = await api(`barter?limit=20${forId ? `&for=${encodeURIComponent(forId)}` : ''}${maxKm ? `&maxKm=${maxKm}` : ''}`);
+  const onlyFair = $('#ringFair').checked;
+  const rings = d.rings.filter(r => !onlyFair || r.fair);
+  $('#ringCount').textContent = `${rings.length} of ${d.rings.length} suggested rings · ${d.open.length} open · settlement ${d.settlement}`;
+  $('#rings').innerHTML = rings.length ? rings.map((r, i) => ringCard(r, i)).join('') : `<div class="empty">no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for</div>`;
+  $$('[data-propose]', $('#rings')).forEach(b => b.onclick = () => submitAct('ring', rings[Number(b.dataset.propose)].body, undefined, b.nextElementSibling));
+  $('#openRings').innerHTML = d.open.length ? d.open.map(r => {
+    const names = r.parties.map(p => nameOf(p));
+    return `<div class="ringcard">${ringSvg({ legs: r.legs, parties: r.parties, names })}<div>
+      <div class="row"><span class="flag open">open</span> <span class="small">${r.signed.length}/${r.parties.length} signed · expires ${day(r.expires_at)}</span></div>
+      ${legsList(r.legs)}
+      <div class="small muted">waiting for ${r.parties.filter(p => !r.signed.includes(p)).map(p => esc(nameOf(p))).join(', ') || '—'}</div>
+      ${r.parties.includes(S.me.id) && !r.signed.includes(S.me.id) ? `<button class="small" data-sign="${esc(r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">${r.parties.includes(S.me.id) ? 'signed by me' : 'I am not a party'}</span>`}
+    </div></div>`;
+  }).join('') : '<div class="empty">no open rings</div>';
+  $$('[data-sign]', $('#openRings')).forEach(b => b.onclick = () => submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling));
+}
+
+const legsList = (legs) => `<div class="small">${legs.map((l, i) => `<div><span class="legno">${i + 1}</span> ${esc(nameOf(l.from))} → ${esc(nameOf(l.to))}: ${esc(defName(l.def))} ×${l.units} ${glb(l.value)}</div>`).join('')}</div>`;
+
+function ringCard(r, i) {
+  const pct = Math.round(r.imbalance * 1000) / 10;
+  return `<div class="ringcard">${ringSvg(r)}<div>
+    <div class="row"><span class="flag ${r.fair ? 'passed' : 'yellow'}" title="worst party: |gives − gets| / max">${r.fair ? 'fair' : 'uneven'} · ${pct} %</span>
+      <span class="small muted">${r.legs.length} parties${r.km !== null && r.km !== undefined ? ` · ${r.km} km in total` : ''}</span></div>
+    ${legsList(r.legs)}
+    <div class="small">${r.balance.map(b => `<div>${esc(nameOf(b.party))}: gives <small class="gl">(≈ ${nf.format(b.gives / 100)} gL)</small> · gets <small class="gl">(≈ ${nf.format(b.gets / 100)} gL)</small></div>`).join('')}</div>
+    <div class="row"><button class="small" data-propose="${i}">propose ring</button> <span class="small"></span></div>
+  </div></div>`;
+}
+
+/** A ring as a circle: parties around it, an arrow per leg with a number badge (= the numbered legs list); hover an arrow for "item ×units (≈ gL)". */
+function ringSvg(r) {
+  const W = 270, H = 200, cx = W / 2, cy = H / 2, R = 66;
+  const parties = r.parties;
+  const pos = new Map(parties.map((p, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / parties.length; return [p, { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a), a }]; }));
+  const names = r.names || parties.map(nameOf);
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="barter ring among ${esc(names.join(', '))}"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3987e5"/></marker></defs>`;
+  s += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#383835" stroke-dasharray="2 4"/>`;
+  r.legs.forEach((l, i) => {
+    const a = pos.get(l.from), b = pos.get(l.to);
+    if (!a || !b) return;
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+    const x1 = a.x + ux * 14, y1 = a.y + uy * 14, x2 = b.x - ux * 16, y2 = b.y - uy * 16;
+    // bend the arrow outwards so A→B and B→A of a two-party swap don't overlap
+    const mx = (x1 + x2) / 2 - uy * 18, my = (y1 + y2) / 2 + ux * 18;
+    s += `<path d="M${x1.toFixed(1)},${y1.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}" fill="none" stroke="#3987e5" stroke-width="1.6" marker-end="url(#ah)"><title>${esc(defName(l.def))} ×${l.units} (≈ ${nf.format((l.value || 0) / 100)} gL)</title></path>`;
+    // badge on the curve's midpoint (quadratic Bézier at t = ½)
+    const bx = 0.25 * x1 + 0.5 * mx + 0.25 * x2, by = 0.25 * y1 + 0.5 * my + 0.25 * y2;
+    s += `<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="8" fill="#232321" stroke="#3987e5"><title>${esc(defName(l.def))} ×${l.units} (≈ ${nf.format((l.value || 0) / 100)} gL)</title></circle><text x="${bx.toFixed(1)}" y="${(by + 3.5).toFixed(1)}" text-anchor="middle" font-size="10" fill="#ffffff" pointer-events="none">${i + 1}</text>`;
+  });
+  parties.forEach((p, i) => {
+    const q = pos.get(p);
+    const c = Math.cos(q.a), anchor = c > 0.3 ? 'start' : c < -0.3 ? 'end' : 'middle';
+    const tx = cx + (R + (anchor === 'middle' ? 0 : 13)) * c, ty = cy + (R + (anchor === 'middle' ? 20 : 0)) * Math.sin(q.a);
+    s += `<circle cx="${q.x.toFixed(1)}" cy="${q.y.toFixed(1)}" r="9" fill="#ffffff" stroke="#1a1a19" stroke-width="2"/><text x="${tx.toFixed(1)}" y="${(ty + 4).toFixed(1)}" text-anchor="${anchor}" font-size="11" fill="#ffffff" font-weight="600">${esc(String(names[i]).slice(0, 12))}</text>`;
+  });
+  return s + '</svg>';
+}
+
+// =============================================================================================== map
+let mapView = null;
+const FLOW_KINDS = [
+  { key: 'barter', label: 'flow: barter (accept ⇄ want)', color: '#3987e5' },
+  { key: 'ring', label: 'flow: ring leg', color: '#9085e9' },
+  { key: 'gift', label: 'flow: gift', color: '#199e70' },
+  { key: 'trade', label: 'flow: paid trade (lions)', color: '#c98500' },
+  { key: 'transfer', label: 'flow: transfer (lions)', color: '#d95926' },
+];
+const flowColor = (k) => (FLOW_KINDS.find(f => f.key === k) || FLOW_KINDS[0]).color;
+const HEAT_RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95'];
+
+function loadLeaflet(timeoutMs = 4000) {
+  if (window.L) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    const t = setTimeout(() => resolve(false), timeoutMs);
+    s.onload = () => { clearTimeout(t); resolve(!!window.L); };
+    s.onerror = () => { clearTimeout(t); resolve(false); };
+    document.head.appendChild(s);
+  });
+}
+
+async function renderMap() {
+  const m = S.map;
+  $('#legendMap').innerHTML = legendHtml() + FLOW_KINDS.filter(k => isBarter() ? !['trade', 'transfer'].includes(k.key) : true).map(k => `<span><i style="background:${k.color};height:3px;border-radius:0"></i>${esc(k.label)}</span>`).join('') + (isBarter() ? '<span><i style="background:#fff;border-radius:50%"></i>person</span>' : '<span><i style="background:#fff;border-radius:50%"></i>person (size = balance)</span>')+'<span><i style="background:transparent;border:2px solid #e0b44c;border-radius:50%"></i>regional pool</span><span><i style="background:#3987e5;opacity:.5"></i>heat (events per cell)</span>';
+  const times = m.points.map(p => Date.parse(p.at)).filter(Number.isFinite);
+  const t0 = Math.min(...times), t1 = Math.max(...times);
+  const slider = $('#timeSlider');
+  const cut = () => t0 + (t1 - t0) * (Number(slider.value) / 1000);
+  const label = () => { $('#timeLabel').textContent = new Date(cut()).toISOString().slice(0, 10); };
+  label();
+
+  // pool markers at the mean location of the persons in each region
+  const centre = new Map();
+  for (const p of m.persons) if (p.region) { const c = centre.get(p.region) || centre.set(p.region, { lat: 0, lon: 0, n: 0 }).get(p.region); c.lat += p.lat; c.lon += p.lon; c.n++; }
+  const pools = Object.entries(S.state.pools || {}).map(([id, balance]) => { const c = centre.get(id.slice(5)); return c ? { id, balance, lat: c.lat / c.n, lon: c.lon / c.n } : null; }).filter(Boolean);
+
+  const layersOn = () => Object.fromEntries($$('[data-layer]').map(c => [c.dataset.layer, c.checked]));
+  const data = () => {
+    const tc = cut();
+    const pts = m.points.filter(p => Date.parse(p.at) <= tc);
+    const fl = m.flows.filter(f => Date.parse(f.at) <= tc);
+    return { pts, fl, grid: heatGrid(pts), persons: m.persons, pools };
+  };
+
+  const useLeaflet = await loadLeaflet();
+  let mode = useLeaflet ? 'leaflet' : 'svg';
+  const leaf = useLeaflet ? createLeafletView() : null;
+  const svg = createSvgView();
+  const btn = $('#mapMode');
+  btn.textContent = mode === 'leaflet' ? 'SVG map' : 'OSM map';
+  btn.disabled = !useLeaflet;
+  if (!useLeaflet) btn.title = 'Leaflet could not be loaded (offline?) — showing the offline SVG map';
+  const draw = () => {
+    $('#leaflet').classList.toggle('hidden', mode !== 'leaflet');
+    $('#svgmap').classList.toggle('hidden', mode !== 'svg');
+    (mode === 'leaflet' ? leaf : svg).draw(data(), layersOn());
+  };
+  btn.onclick = () => { mode = mode === 'leaflet' ? 'svg' : 'leaflet'; btn.textContent = mode === 'leaflet' ? 'SVG map' : 'OSM map'; draw(); if (mode === 'leaflet') leaf.resize(); };
+  let pending = 0;
+  slider.oninput = () => { label(); cancelAnimationFrame(pending); pending = requestAnimationFrame(draw); };
+  $$('[data-layer]').forEach(c => c.onchange = draw);
+  mapView = { resize: () => { if (mode === 'leaflet') leaf.resize(); else draw(); } };
+  window.addEventListener('resize', () => mode === 'svg' && draw());
+  draw();
+  if (leaf) leaf.fit([...m.persons, ...m.points.slice(0, 2000)]);
+}
+
+function heatGrid(pts, cell = 0.05) {
+  const cells = new Map();
+  for (const p of pts) {
+    const k = `${Math.floor(p.lat / cell)}:${Math.floor(p.lon / cell)}`;
+    const c = cells.get(k) || cells.set(k, { lat0: Math.floor(p.lat / cell) * cell, lon0: Math.floor(p.lon / cell) * cell, cell, events: 0, volume: 0 }).get(k);
+    c.events++; c.volume += p.amount || 0;
+  }
+  return [...cells.values()];
+}
+const heatColor = (n, max) => HEAT_RAMP[Math.min(HEAT_RAMP.length - 1, Math.floor((Math.log1p(n) / Math.log1p(max || 1)) * (HEAT_RAMP.length - 1) + 0.0001))];
+const personRadius = (bal, max) => (isBarter() ? 6 : 4 + 10 * Math.sqrt(Math.max(0, bal) / (max || 1)));
+const pointTip = (p) => `<b>${esc(p.type)}</b> · ${esc(nameOf(p.author))}<br>${esc(p.label)}${p.amount ? `<br>${isBarter() ? glb(p.amount) : gl(p.amount)}` : ''}<br><span class="muted">${esc(String(p.at).replace('T', ' ').slice(0, 16))} · ${esc(p.region || '')}</span>`;
+const flowTip = (f) => `<b>${esc(defName(f.def || f.kind))}</b> <span class="muted">${esc(f.kind)}</span><br>${esc(nameOf(f.from))} → ${esc(nameOf(f.to))}<br>${isBarter() ? glb(f.amount) : gl(f.amount)} · ${day(f.at)}`;
+const personTip = (p) => `<b>${esc(p.name)}</b> · ${esc(p.region || '')}<br>${isBarter() ? '' : `balance ${gl(p.balance)}<br>`}<span class="muted">seen ${day(p.at)}</span>`;
+const poolTip = (p) => `<b>${esc(p.id)}</b><br>${gl(p.balance)}`;
+
+function createLeafletView() {
+  const L = window.L;
+  const map = L.map('leaflet', { preferCanvas: true, zoomControl: true }).setView([42.7, 25.3], 7);
+  window.__caMap = map;     // handy from the console
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+  const groups = { heat: L.layerGroup().addTo(map), flows: L.layerGroup().addTo(map), events: L.layerGroup().addTo(map), pools: L.layerGroup().addTo(map), persons: L.layerGroup().addTo(map) };
+  const renderer = L.canvas({ padding: 0.3 });
+  return {
+    resize: () => setTimeout(() => map.invalidateSize(), 30),
+    fit(pts) {
+      if (!pts.length) return;
+      const b = L.latLngBounds(pts.map(p => [p.lat, p.lon])).pad(0.1);
+      requestAnimationFrame(() => { map.invalidateSize(); map.fitBounds(b); });
+    },
+    draw(d, on) {
+      Object.values(groups).forEach(g => g.clearLayers());
+      if (on.heat) {
+        const max = Math.max(1, ...d.grid.map(c => c.events));
+        for (const c of d.grid) L.rectangle([[c.lat0, c.lon0], [c.lat0 + c.cell, c.lon0 + c.cell]], { renderer, stroke: false, fillColor: heatColor(c.events, max), fillOpacity: 0.45 }).bindTooltip(`${c.events} events · ${isBarter() ? glb(c.volume) : gl(c.volume)}`).addTo(groups.heat);
+      }
+      if (on.flows) {
+        const max = Math.max(1, ...d.fl.map(f => f.amount || 0));
+        for (const f of d.fl) L.polyline([f.a, f.b], { renderer, color: flowColor(f.kind), weight: 0.6 + 2.4 * Math.sqrt((f.amount || 0) / max), opacity: f.kind === 'ring' ? 0.7 : 0.35 }).bindTooltip(flowTip(f)).addTo(groups.flows);
+      }
+      if (on.events) for (const p of d.pts) L.circleMarker([p.lat, p.lon], { renderer, radius: 3, color: '#1a1a19', weight: 1, fillColor: groupOf(p.type).color, fillOpacity: 0.9 }).bindTooltip(pointTip(p)).addTo(groups.events);
+      if (on.pools) for (const p of d.pools) L.circleMarker([p.lat, p.lon], { radius: 14, color: '#e0b44c', weight: 3, fill: false }).bindTooltip(poolTip(p), { permanent: false }).addTo(groups.pools);
+      if (on.persons) {
+        const max = Math.max(1, ...d.persons.map(p => p.balance));
+        for (const p of d.persons) L.circleMarker([p.lat, p.lon], { radius: personRadius(p.balance, max), color: '#1a1a19', weight: 2, fillColor: '#ffffff', fillOpacity: 0.85 }).bindTooltip(personTip(p)).addTo(groups.persons);
+      }
+    },
+  };
+}
+
+// Offline map: equirectangular SVG, scaled by cos(mid-latitude) so shapes are not squashed.
+function createSvgView() {
+  const box = $('#svgmap');
+  const tip = $('#tip');
+  let bounds = null;
+  return {
+    draw(d, on) {
+      const all = [...d.persons, ...d.pts];
+      if (!all.length) { box.innerHTML = '<div class="empty">nothing located yet</div>'; return; }
+      if (!bounds) {
+        const lats = all.map(p => p.lat), lons = all.map(p => p.lon);
+        bounds = { lat0: Math.max(...lats) + 0.15, lat1: Math.min(...lats) - 0.15, lon0: Math.min(...lons) - 0.15, lon1: Math.max(...lons) + 0.15 };
+      }
+      const W = box.clientWidth || 900, H = box.clientHeight || 500;
+      const k = Math.cos(((bounds.lat0 + bounds.lat1) / 2) * Math.PI / 180);
+      const sx = W / ((bounds.lon1 - bounds.lon0) * k), sy = H / (bounds.lat0 - bounds.lat1), s = Math.min(sx, sy);
+      const ox = (W - (bounds.lon1 - bounds.lon0) * k * s) / 2, oy = (H - (bounds.lat0 - bounds.lat1) * s) / 2;
+      const X = (lon) => (ox + (lon - bounds.lon0) * k * s).toFixed(1), Y = (lat) => (oy + (bounds.lat0 - lat) * s).toFixed(1);
+      const parts = [];
+      // graticule
+      for (let lat = Math.ceil(bounds.lat1); lat <= bounds.lat0; lat++) parts.push(`<line x1="0" x2="${W}" y1="${Y(lat)}" y2="${Y(lat)}" stroke="#383835" stroke-dasharray="2 4"/><text x="4" y="${Number(Y(lat)) - 3}" fill="#8f8e86" font-size="10">${lat}°N</text>`);
+      for (let lon = Math.ceil(bounds.lon0); lon <= bounds.lon1; lon++) parts.push(`<line y1="0" y2="${H}" x1="${X(lon)}" x2="${X(lon)}" stroke="#383835" stroke-dasharray="2 4"/><text y="${H - 4}" x="${Number(X(lon)) + 3}" fill="#8f8e86" font-size="10">${lon}°E</text>`);
+      const items = [];
+      const add = (html, t) => { items.push(t); return html.replace('<', `<`).replace(/^<(\w+)/, `<$1 data-i="${items.length - 1}"`); };
+      if (on.heat) {
+        const max = Math.max(1, ...d.grid.map(c => c.events));
+        for (const c of d.grid) parts.push(add(`<rect x="${X(c.lon0)}" y="${Y(c.lat0 + c.cell)}" width="${(c.cell * k * s).toFixed(1)}" height="${(c.cell * s).toFixed(1)}" fill="${heatColor(c.events, max)}" fill-opacity="0.45"/>`, `${c.events} events · ${isBarter() ? glb(c.volume) : gl(c.volume)}`));
+      }
+      if (on.flows) {
+        const max = Math.max(1, ...d.fl.map(f => f.amount || 0));
+        for (const f of d.fl) parts.push(add(`<line x1="${X(f.a[1])}" y1="${Y(f.a[0])}" x2="${X(f.b[1])}" y2="${Y(f.b[0])}" stroke="${flowColor(f.kind)}" stroke-opacity="${f.kind === 'ring' ? 0.7 : 0.35}" stroke-width="${(0.6 + 2.4 * Math.sqrt((f.amount || 0) / max)).toFixed(1)}"/>`, flowTip(f)));
+      }
+      if (on.events) for (const p of d.pts) parts.push(add(`<circle cx="${X(p.lon)}" cy="${Y(p.lat)}" r="3" fill="${groupOf(p.type).color}" stroke="#1a1a19" stroke-width="1"/>`, pointTip(p)));
+      if (on.pools) for (const p of d.pools) parts.push(add(`<circle cx="${X(p.lon)}" cy="${Y(p.lat)}" r="14" fill="none" stroke="#e0b44c" stroke-width="3"/>`, poolTip(p)), `<text x="${Number(X(p.lon)) + 17}" y="${Number(Y(p.lat)) + 4}" fill="#c3c2b7" font-size="11">${esc(p.id.slice(5))}</text>`);
+      if (on.persons) {
+        const max = Math.max(1, ...d.persons.map(p => p.balance));
+        for (const p of d.persons) parts.push(add(`<circle cx="${X(p.lon)}" cy="${Y(p.lat)}" r="${personRadius(p.balance, max).toFixed(1)}" fill="#ffffff" fill-opacity="0.85" stroke="#1a1a19" stroke-width="2"/>`, personTip(p)));
+      }
+      box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="map of located events">${parts.join('')}</svg>`;
+      const svgEl = box.firstChild;
+      svgEl.onmousemove = (ev) => {
+        const i = ev.target.dataset?.i;
+        if (i === undefined) { tip.classList.add('hidden'); return; }
+        tip.innerHTML = items[i];
+        tip.classList.remove('hidden');
+        const r = $('#mapBox').getBoundingClientRect();
+        tip.style.left = `${Math.min(ev.clientX - r.left + 12, r.width - 330)}px`;
+        tip.style.top = `${ev.clientY - r.top + 12}px`;
+      };
+      svgEl.onmouseleave = () => tip.classList.add('hidden');
+    },
+  };
+}
+
+// =============================================================================================== histogram
+async function renderHistogram() {
+  $('#legendHist').innerHTML = legendHtml();
+  $('#volTitle').innerHTML = isBarter() ? 'Measured volume (gL) <span class="muted small">(the gL value of what changed hands in barters, gifts and rings — nothing is paid)</span>' : 'Measured volume (gL) <span class="muted small">(golden Lions moved by accepts, transfers, exits)</span>';
+  const sel = $('#histAuthor');
+  sel.innerHTML = '<option value="">everyone</option>' + [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const draw = async () => {
+    const h = await api(`histogram?by=${$('#histBy').value}${sel.value ? `&author=${encodeURIComponent(sel.value)}` : ''}`);
+    const rows = h.buckets.map(b => {
+      const g = Object.fromEntries(GROUPS.map(x => [x.key, 0]));
+      for (const [t, n] of Object.entries(b.types)) g[groupOf(t).key] += n;
+      return { ...b, g };
+    });
+    stackedBars($('#histChart'), rows);
+    volumeBars($('#volChart'), rows);
+    const tb = $('#histTableBox');
+    tb.classList.toggle('hidden', !$('#histTable').checked);
+    tb.innerHTML = `<div class="scroll">${table([{ h: 'bucket', f: r => r.bucket }, { h: 'events', n: 1, f: r => r.total }, ...GROUPS.map(g => ({ h: g.key, n: 1, f: r => r.g[g.key] || '' })), { h: 'measured volume (gL)', n: 1, f: r => gl(r.volume) }], rows)}</div>`;
+  };
+  $('#histBy').onchange = draw; sel.onchange = draw; $('#histTable').onchange = draw;
+  await draw();
+}
+
+function niceMax(v) { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)); return Math.ceil(v / p / (v / p > 5 ? 2 : 1)) * p * (v / p > 5 ? 2 : 1); }
+function axisLeft(H, M, max, fmt) {
+  let out = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = (max * i) / 4, y = H - M.b - ((H - M.t - M.b) * i) / 4;
+    out += `<g class="grid"><line x1="${M.l}" x2="100%" y1="${y}" y2="${y}"/></g><g class="axis"><text x="${M.l - 6}" y="${y + 4}" text-anchor="end">${fmt(v)}</text></g>`;
+  }
+  return out;
+}
+function xLabels(rows, X, bw, H, M) {
+  const every = Math.max(1, Math.ceil(rows.length / 12));
+  return rows.map((r, i) => (i % every ? '' : `<g class="axis"><text x="${X(i) + bw / 2}" y="${H - M.b + 14}" text-anchor="middle">${esc(r.bucket.length > 7 ? r.bucket.slice(5) : r.bucket)}</text></g>`)).join('');
+}
+function chartTip(el, svgEl, items) {
+  let tip = el.querySelector('.tip');
+  if (!tip) { tip = document.createElement('div'); tip.className = 'tip hidden'; el.appendChild(tip); }
+  svgEl.onmousemove = (ev) => {
+    const i = ev.target.dataset?.i;
+    if (i === undefined) { tip.classList.add('hidden'); return; }
+    tip.innerHTML = items[i];
+    tip.classList.remove('hidden');
+    const r = el.getBoundingClientRect();
+    tip.style.left = `${Math.min(ev.clientX - r.left + 12, r.width - 240)}px`;
+    tip.style.top = `${Math.max(0, ev.clientY - r.top - 10)}px`;
+  };
+  svgEl.onmouseleave = () => tip.classList.add('hidden');
+}
+
+function stackedBars(el, rows) {
+  const W = el.clientWidth || 900, H = el.clientHeight || 340, M = { l: 70, r: 8, t: 10, b: 22 };   // same left margin as the volume chart: buckets line up
+  if (!rows.length) { el.innerHTML = '<div class="empty">no events</div>'; return; }
+  const max = niceMax(Math.max(...rows.map(r => r.total)));
+  const slot = (W - M.l - M.r) / rows.length, bw = Math.max(1, slot - 2);
+  const X = (i) => M.l + i * slot + 1, Yh = (v) => ((H - M.t - M.b) * v) / max;
+  const items = [];
+  let bars = '';
+  rows.forEach((r, i) => {
+    let y = H - M.b;
+    const segs = GROUPS.filter(g => r.g[g.key]);
+    segs.forEach((g, si) => {
+      const h = Yh(r.g[g.key]);
+      const gap = si < segs.length - 1 && h > 3 ? 2 : 0;    // 2px surface gap between stacked fills
+      y -= h;
+      bars += `<rect x="${X(i)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h - gap).toFixed(1)}" fill="${g.color}" ${si === segs.length - 1 && bw > 6 ? 'rx="2"' : ''}/>`;
+    });
+    items.push(`<b>${esc(r.bucket)}</b> · ${r.total} events<br>${GROUPS.filter(g => r.g[g.key]).map(g => `<span style="color:${g.color}">■</span> ${esc(g.key)} ${r.g[g.key]}`).join('<br>')}`);
+    bars += `<rect data-i="${i}" x="${X(i) - 1}" y="${M.t}" width="${slot.toFixed(1)}" height="${H - M.t - M.b}" fill="transparent"/>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="events per bucket, stacked by kind">${axisLeft(H, M, max, v => Math.round(v))}${bars}${xLabels(rows, X, bw, H, M)}</svg>`;
+  chartTip(el, el.firstChild, items);
+}
+
+function volumeBars(el, rows) {
+  const W = el.clientWidth || 900, H = el.clientHeight || 200, M = { l: 70, r: 8, t: 10, b: 22 };
+  if (!rows.length) { el.innerHTML = '<div class="empty">no volume</div>'; return; }
+  const max = niceMax(Math.max(...rows.map(r => r.volume / 100)));
+  const slot = (W - M.l - M.r) / rows.length, bw = Math.max(1, slot - 2);
+  const X = (i) => M.l + i * slot + 1;
+  const items = [];
+  let bars = '';
+  rows.forEach((r, i) => {
+    const h = ((H - M.t - M.b) * (r.volume / 100)) / max;
+    if (h > 0) bars += `<rect x="${X(i)}" y="${(H - M.b - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="#3987e5" ${bw > 6 ? 'rx="2"' : ''}/>`;
+    items.push(`<b>${esc(r.bucket)}</b><br>${isBarter() ? `measured ${gl(r.volume)} changed hands — nothing paid` : `${gl(r.volume)} moved`}`);
+    bars += `<rect data-i="${i}" x="${X(i) - 1}" y="${M.t}" width="${slot.toFixed(1)}" height="${H - M.t - M.b}" fill="transparent"/>`;
+  });
+  const fmt = (v) => (v >= 1000 ? `${Math.round(v / 100) / 10}k` : Math.round(v)) + '';
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="measured volume in golden Lions per bucket">${axisLeft(H, M, max, v => `${fmt(v)} gL`)}${bars}${xLabels(rows, X, bw, H, M)}</svg>`;
+  chartTip(el, el.firstChild, items);
+}
+
+// =============================================================================================== pools & governance
+async function renderPools() {
+  const [st, props] = await Promise.all([api('state'), api('proposals')]);
+  S.state = st;
+  const t = st.totals || {};
+  const B = isBarter();
+  if (B) return renderPoolsBarter(st, props);
+  $('#stateCards').innerHTML = [
+    ['Members', `${st.members} / ${st.persons}`], ['Events', st.events], ['Trades', st.trades], ['Open offers', st.open_offers],
+    ['Start packs', gl(t.start_packs)], ['Goods minted', gl(t.goods_minted)], ['Speculation fees', gl(t.speculation_fees)], ['Expired to pools', gl(t.expired_to_pool)],
+    ['Reprice ± ', `${gl(t.reprice_minted)} / −${gl(t.reprice_burned)}`], ['Burned · exited', `${gl(t.goods_burned)} · ${gl(t.exited)}`],
+  ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+
+  const pools = Object.entries(st.pools || {}).sort((a, b) => b[1] - a[1]);
+  const maxP = Math.max(1, ...pools.map(p => p[1]));
+  $('#poolsList').innerHTML = pools.length ? `<div class="kv">${pools.map(([id, v]) => `<span class="k">${esc(id)}</span><div class="vote-row"><div class="bar"><i style="width:${(100 * v) / maxP}%"></i></div><span class="mono">${gl(v)}</span></div>`).join('')}</div>` : '<div class="empty">no pools yet</div>';
+
+  const inv = st.invariant || {};
+  $('#invariant').innerHTML = `<div class="kv">
+    <span class="k">supply</span><span class="mono">${gl(inv.supply)}</span>
+    <span class="k">pool debt</span><span class="mono">${gl(inv.pool_debt)}</span>
+    <span class="k">start packs</span><span class="mono">${gl(inv.start_packs)}</span>
+    <span class="k">backing (Goods at value)</span><span class="mono">${gl(inv.backing)}</span>
+    <span class="k">exited</span><span class="mono">${gl(inv.exited)}</span>
+    <span class="k">expected</span><span class="mono">${gl(inv.expected)}</span>
+    <span class="k">drift</span><b class="${inv.drift === 0 ? 'ok' : 'err'}">${inv.drift === 0 ? '✓ 0 — every golden Lion is backed' : `✗ ${gl(inv.drift)}`}</b></div>
+    ${(st.forks || []).length ? `<p class="err small">forks (equivocation): ${st.forks.length}</p>` : ''}${(st.gaps || []).length ? `<p class="muted small">gaps (missing events): ${st.gaps.length}</p>` : ''}`;
+
+  renderGovernance(st, props);
+}
+
+// In the barter economy no money exists: the pools hold donated vouchers (infrastructure participation …), the
+// invariant is trivially 0 = 0, and the gL figures are measures of the vouchers that exist.
+async function renderPoolsBarter(st, props) {
+  const t = st.totals || {};
+  const inv = st.invariant || {};
+  $('#stateCards').innerHTML = [
+    ['Members', `${st.members} / ${st.persons}`], ['Events', st.events], ['Trades (barter + gifts)', st.trades], ['Open offers', st.open_offers],
+    ['Vouchers measured', glb(inv.measured_value) || '—'], ['Goods attested', glb(t.goods_minted) || '—'], ['Lopsided barters flagged', t.barter_greedy || 0], ['Burned (measured)', glb(t.goods_burned) || '—'],
+  ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  $('#poolsTitle').innerHTML = 'Common pools <span class="muted small">(vouchers given to the pool: road work, clinic hours …; spent by pool_spend votes)</span>';
+  const pools = new Map();
+  for (const e of (await api('events?limit=2000')).filter(e => e.type === 'give' && String(e.body?.to).startsWith('pool:'))) {
+    const p = pools.get(e.body.to) || pools.set(e.body.to, { gifts: 0, units: 0, givers: new Set() }).get(e.body.to);
+    p.gifts++; p.units += e.body.units || 0; p.givers.add(e.author);
+  }
+  $('#poolsList').innerHTML = pools.size ? table([
+    { h: 'pool', f: ([id]) => esc(id) }, { h: 'gifts', n: 1, f: ([, p]) => p.gifts }, { h: 'units given', n: 1, f: ([, p]) => p.units }, { h: 'givers', n: 1, f: ([, p]) => p.givers.size },
+  ], [...pools].sort((a, b) => b[1].units - a[1].units)) + '<div class="muted small">(from the newest 2000 events)</div>' : '<div class="empty">nothing given to a pool yet — give vouchers with the Give act</div>';
+  $('#invTitle').innerHTML = 'Measure <span class="muted small">no money exists — the golden Lion only measures</span>';
+  $('#invariant').innerHTML = `<div class="kv">
+    <span class="k">settlement</span><b>barter</b>
+    <span class="k">money in existence</span><span class="mono">${gl(inv.supply)}</span>
+    <span class="k">vouchers measured</span><span>${glb(inv.measured_value)}</span>
+    <span class="k">drift</span><b class="${inv.drift === 0 ? 'ok' : 'err'}">${inv.drift === 0 ? '✓ 0 — nothing is paid, nothing can be inflated' : `✗ ${gl(inv.drift)}`}</b></div>
+    ${(st.forks || []).length ? `<p class="err small">forks (equivocation): ${st.forks.length}</p>` : ''}${(st.gaps || []).length ? `<p class="muted small">gaps (missing events): ${st.gaps.length}</p>` : ''}`;
+  renderGovernance(st, props);
+}
+
+function renderGovernance(st, props) {
+  $('#proposals').innerHTML = props.length ? props.sort((a, b) => (a.at < b.at ? 1 : -1)).map(p => {
+    const L = p.live || p.tally || {};
+    const status = p.status === 'open' ? 'open' : p.status;
+    const votes = [...(p.votes || [])].sort((a, b) => a.value - b.value);
+    const minus = votes.filter(v => v.value < 0);
+    return `<div class="prop">
+      <div class="row"><span class="flag ${esc(status)}">${esc(String(status).replace(/_/g, ' '))}</span><span class="title">${esc(p.body?.title || p.kind)}</span><span class="muted small">${esc(p.kind)} · ${esc(p.region || '')} · by ${who(p.author)} · ${day(p.at)} → ${day(p.closes_at)}</span></div>
+      <div class="kv"><span class="k">votes</span><span>${L.n ?? 0} (mean ${L.mean ?? '—'}, weighted positive ${L.positive_pct ?? '—'} %) → <b>${esc(String(L.verdict || '').replace(/_/g, ' '))}</b></span>
+      ${p.body?.amount ? `<span class="k">amount</span><span>${gl(p.body.amount)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">paid</span>' : ''}</span>` : ''}
+      ${p.body?.holding && p.body?.units ? `<span class="k">pool vouchers</span><span>${p.body.units} × ${shortHash(p.body.holding)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">handed over</span>' : ''}</span>` : ''}
+      ${p.kind === 'rule_change' ? `<span class="k">rule</span><span><code>${esc(p.body?.path)}</code> → ${esc(JSON.stringify(p.body?.value))}</span>` : ''}
+      ${p.body?.role ? `<span class="k">role</span><span>${esc(p.body.role)} · ${who(p.body.person)}</span>` : ''}
+      ${p.body?.days ? `<span class="k">mandate</span><span>${p.body.days} days</span>` : ''}
+      <span class="k">positive share</span><div class="bar" title="pass needs > ${S.me.rules.governance?.pass_pct ?? 60} % weighted positive"><i style="width:${L.positive_pct || 0}%"></i></div></div>
+      ${minus.length ? `<details class="small"><summary class="muted">${minus.length} minus votes with comments</summary>${minus.map(v => `<div>${v.value} · ${who(v.who)}: ${esc(v.comment)}</div>`).join('')}</details>` : ''}
+      ${p.status === 'open' ? `<button class="small" data-vote="${esc(p.id)}">vote</button>` : ''}
+    </div>`;
+  }).join('') : '<div class="empty">no proposals</div>';
+  $$('[data-vote]').forEach(b => b.onclick = () => prefill('vote', { proposal: b.dataset.vote }));
+
+  const offList = Array.isArray(st.officers) ? st.officers : [];
+  const mand = Array.isArray(st.mandates) ? st.mandates : [];
+  const genesisOff = S.me.rules.governance?.genesis_officers || [];
+  const active = (x) => x.from <= st.as_of && st.as_of <= x.until;
+  $('#officers').innerHTML = (offList.length || genesisOff.length
+    ? table([{ h: 'role', f: o => esc(o.role.replace('_', ' ')) }, { h: 'person', f: o => who(o.person) }, { h: 'region', f: o => esc(o.region || '') }, { h: 'term', f: o => (o.genesis ? 'genesis' : `${day(o.from)} → ${day(o.until)}${active(o) ? '' : ' <span class="muted">(ended)</span>'}`) }],
+      [...genesisOff.map(p => ({ role: 'dispute_officer', person: p, region: 'global', genesis: true })), ...offList])
+    : '<div class="empty">no elected officers</div>')
+    + `<h3>Militia mandates</h3>${mand.length ? mand.map(m => `<div class="small"><span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span> ${esc(m.region || '')} ${day(m.from)} → ${day(m.until)} ${esc(m.purpose || '')}</div>`).join('') : '<div class="empty">no militia mandate — they are voted, temporary (1..30 days) and expire by themselves</div>'}`;
+
+  $('#rejected').innerHTML = table([
+    { h: 'at', f: r => day(r.at) }, { h: 'type', f: r => esc(r.type) }, { h: 'author', f: r => who(r.author) }, { h: 'why', f: r => esc(r.why) },
+  ], [...(st.rejected || [])].reverse(), 'nothing rejected');
+}
+
+// =============================================================================================== network
+async function renderNetwork() {
+  const n = await api('network');
+  const live = n.live;
+  $('#live').innerHTML = live ? `<div class="kv">${Object.entries(live.tiers || {}).map(([k, v]) => `<span class="k">${esc(k)}</span><span class="${String(v).startsWith('on') ? 'ok' : 'muted'}">${esc(v)}</span>`).join('')}
+    <span class="k">received · accepted · rejected</span><span>${live.received} · ${live.accepted} · ${live.rejected}</span>
+    <span class="k">published</span><span>${live.published}</span><span class="k">events in digest</span><span>${live.events}</span>
+    <span class="k">digest root</span><code>${esc(String(live.root || '').slice(0, 24))}</code>
+    ${live.sync ? `<span class="k">set-sync</span><code>${esc(JSON.stringify(live.sync))}</code>` : ''}</div>`
+    : `<div class="empty">live tiers are off${S.demo ? ' in demo mode' : ' (ca serve --no-live)'} — libp2p gossip, Nostr bus and Gun start with ca serve</div>`;
+  $('#sources').innerHTML = table([
+    { h: 'branch', f: s => `<code>${esc(s.branch)}</code>` }, { h: 'namespace', f: s => (s.namespace ? `<code title="${esc(s.namespace)}">${esc(String(s.namespace).slice(0, 14))}…</code>` : '—') }, { h: 'events', n: 1, f: s => s.new_events ?? s.events ?? '' },
+  ], n.sources || [], 'no ledger branches read yet');
+  $('#repos').innerHTML = `<div class="kv">${Object.entries(n.repos || {}).map(([k, v]) => `<span class="k">${esc(k)}</span><code>${esc(v)}</code>`).join('')}</div>`;
+  $('#profileProblems').innerHTML = (n.profile_problems || []).length ? n.profile_problems.map(p => `<div class="err small">${esc(typeof p === 'string' ? p : JSON.stringify(p))}</div>`).join('') : '<div class="empty">none</div>';
+  $('#activity').innerHTML = table([
+    { h: 'who', f: a => `${who(a.id)}${a.group ? ' <span class="muted small">group</span>' : ''}` }, { h: 'events', n: 1, f: a => a.events }, { h: 'first', f: a => day(a.first) }, { h: 'last', f: a => day(a.last) },
+  ], n.activity || []);
+  $('#syncBtn').disabled = S.demo;
+  if (S.demo) $('#syncResult').textContent = 'demo mode: nothing to sync';
+  $('#syncBtn').onclick = async () => {
+    $('#syncResult').className = 'small muted'; $('#syncResult').textContent = 'syncing with the Radicle seed…';
+    try { const r = await post('sync', { push: true }); $('#syncResult').className = 'small ok'; $('#syncResult').textContent = JSON.stringify(r).slice(0, 300); }
+    catch (e) { $('#syncResult').className = 'small err'; $('#syncResult').textContent = e.message; }
+  };
+}
+
+boot().catch(e => { document.querySelector('main').innerHTML = `<div class="panel err">Cannot reach the node API: ${esc(e.message)}. Start it with <code>node bin/ca.mjs serve</code>.</div>`; });

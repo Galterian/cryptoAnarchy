@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cryptoAnarchy — barter of vouchers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="lion">gL</span> cryptoAnarchy</div>
+  <nav id="tabs">
+    <a href="#wallet">Wallet</a>
+    <a href="#market">Market</a>
+    <a href="#barter">Barter rings</a>
+    <a href="#map">Map</a>
+    <a href="#histogram">Histogram</a>
+    <a href="#pools">Pools &amp; governance</a>
+    <a href="#network">Network</a>
+  </nav>
+  <div class="who"><span id="badge" class="badge hidden">demo · read-only</span> <span id="asof" class="muted"></span> <code id="myid" title="my identity"></code></div>
+</header>
+
+<main>
+  <section id="tab-wallet" class="tab">
+    <div class="row">
+      <label>View <select id="viewAs"></select></label>
+      <span class="muted small">Acts are always signed with this node's own key.</span>
+    </div>
+    <div id="walletCards" class="cards"></div>
+    <div class="grid2">
+      <div class="panel"><h3 id="vouchersTitle">Holdings</h3><div id="holdings"></div></div>
+      <div class="panel"><h3>Suggestions <span class="muted small">(offers that meet my wishes)</span></h3><div id="suggestions"></div></div>
+      <div class="panel" id="lotsPanel"><h3>Lots <span class="muted small">(oldest first; spent first)</span></h3><div id="lots"></div></div>
+      <div class="panel"><h3>Ratings</h3><div id="ratings"></div></div>
+      <div class="panel"><h3>Notices</h3><div id="notices"></div></div>
+      <div class="panel"><h3>My open offers</h3><div id="myOffers"></div></div>
+    </div>
+    <div class="panel">
+      <h3>Act</h3>
+      <form id="actForm" autocomplete="off">
+        <div class="row">
+          <label>Type <select id="actType"></select></label>
+          <span id="actHelp" class="muted small"></span>
+        </div>
+        <div id="actFields" class="fields"></div>
+        <div class="row"><button type="submit">Sign &amp; append</button> <span id="actResult" class="small"></span></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="tab-market" class="tab">
+    <div class="row">
+      <input id="offerFilter" placeholder="filter offers (item, seller, region)" size="34">
+      <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
+      <span id="offerCount" class="muted small"></span>
+    </div>
+    <div class="grid2 wide-left">
+      <div class="panel"><h3>Open offers</h3><div id="offers" class="scroll"></div></div>
+      <div class="panel"><h3>Market values <span class="muted small">(monthly reprice)</span></h3><div id="values" class="scroll"></div></div>
+    </div>
+    <div class="panel"><h3>Wishes</h3><div id="wishes" class="scroll short"></div></div>
+  </section>
+
+  <section id="tab-barter" class="tab">
+    <p class="explain">The golden Lion only measures; nothing is paid. A ring closes wishes no single offer can meet: A gives B, B gives C, C gives A. Anyone may propose a ring, every giver signs, and the last signature swaps every voucher at once — or nothing moves.</p>
+    <div class="row">
+      <label>Rings with <select id="ringFor"></select></label>
+      <label>within <input id="ringKm" size="5" placeholder="any" inputmode="decimal"> km</label>
+      <label><input type="checkbox" id="ringFair"> only fair (within the barter tolerance)</label>
+      <span id="ringCount" class="muted small"></span>
+    </div>
+    <div class="panel"><h3>Suggested rings <span class="muted small">(matcher: wishes × vouchers; units chosen so each side is worth about the same)</span></h3><div id="rings" class="ringgrid"></div></div>
+    <div class="panel"><h3>Open rings <span class="muted small">(proposed, waiting for signatures)</span></h3><div id="openRings" class="ringgrid"></div></div>
+  </section>
+
+  <section id="tab-map" class="tab">
+    <div class="row">
+      <label><input type="checkbox" data-layer="heat" checked> heat</label>
+      <label><input type="checkbox" data-layer="flows" checked> flows</label>
+      <label><input type="checkbox" data-layer="events" checked> events</label>
+      <label><input type="checkbox" data-layer="pools" checked> pools</label>
+      <label><input type="checkbox" data-layer="persons" checked> persons</label>
+      <label class="grow">until <input type="range" id="timeSlider" min="0" max="1000" value="1000"> <span id="timeLabel" class="mono small"></span></label>
+      <button id="mapMode" type="button" title="switch between the OSM map and the offline SVG map">SVG map</button>
+      <a id="tmjLink" href="/api/map.tmj" download="hashgraph-map.tmj">Download TMJ</a>
+    </div>
+    <div id="legendMap" class="legend"></div>
+    <div id="mapBox"><div id="leaflet"></div><div id="svgmap" class="hidden"></div><div id="tip" class="tip hidden"></div></div>
+  </section>
+
+  <section id="tab-histogram" class="tab">
+    <div class="row">
+      <label>By <select id="histBy"><option>day</option><option selected>week</option><option>month</option></select></label>
+      <label>Person <select id="histAuthor"><option value="">everyone</option></select></label>
+      <label><input type="checkbox" id="histTable"> table</label>
+    </div>
+    <div id="legendHist" class="legend"></div>
+    <div class="panel"><h3>Events per bucket <span class="muted small">(stacked by kind)</span></h3><div id="histChart" class="chart"></div></div>
+    <div class="panel"><h3 id="volTitle">Measured volume (gL)</h3><div id="volChart" class="chart short"></div></div>
+    <div id="histTableBox" class="panel hidden"></div>
+  </section>
+
+  <section id="tab-pools" class="tab">
+    <div id="stateCards" class="cards"></div>
+    <div class="grid2">
+      <div class="panel"><h3 id="poolsTitle">Pools</h3><div id="poolsList"></div></div>
+      <div class="panel"><h3 id="invTitle">Invariant <span class="muted small">supply − pool debt = start packs + backing − exited</span></h3><div id="invariant"></div></div>
+    </div>
+    <div class="panel"><h3>Proposals</h3><div id="proposals"></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>Officers &amp; mandates</h3><div id="officers"></div></div>
+      <div class="panel"><h3>Rejected events <span class="muted small">(last 50)</span></h3><div id="rejected" class="scroll short"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-network" class="tab">
+    <div class="grid2">
+      <div class="panel"><h3>Live tiers</h3><div id="live"></div></div>
+      <div class="panel"><h3>Ledger sources <span class="muted small">(Radicle branches / namespaces read)</span></h3><div id="sources"></div></div>
+      <div class="panel"><h3>Repositories</h3><div id="repos"></div></div>
+      <div class="panel"><h3>Profile problems</h3><div id="profileProblems"></div></div>
+    </div>
+    <div class="panel"><h3>Activity</h3><div id="activity" class="scroll"></div></div>
+    <div class="row"><button id="syncBtn" type="button">Radicle sync (fetch + push my branches)</button> <span id="syncResult" class="small"></span></div>
+  </section>
+</main>
+<footer class="muted small" id="footerNote"></footer>
+<script src="app.js" type="module"></script>
+</body>
+</html>

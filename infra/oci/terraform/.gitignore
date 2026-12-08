@@ -1,0 +1,8 @@
+terraform.tfvars
+*.tfstate
+*.tfstate.*
+tfplan
+.terraform/
+.terraform.lock.hcl
+keys/*
+!keys/.gitkeep

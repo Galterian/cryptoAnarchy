@@ -1,0 +1,890 @@
+// The golden Lion ledger: a pure fold over HashGraph events (paper-golden-standard.md). Every peer that holds the
+// same events computes the same balances, pools, market values, flags and ratings — there is no bank and no key
+// for the common pool: the pool is whatever the rules say it is.
+//
+//   foldLedger(events, { rules, catalog, profiles, asOf }) → state
+//
+// Money is integer minor units (1 gL = rules.currency.minor_units). Every golden Lion amount lives in a LOT
+// { serial, owner, amount, since, parent, flagged_at, region }: a lot is "a banknote with a serial number" (§2).
+// Spending splits a lot: the paid part becomes a child lot (new serial, parent kept) owned by the payee.
+// Owners: a person id, 'group:<slug>', or 'pool:<region>' ('pool:global' = the central pool).
+//
+// Settlement (rules.trade.settlement):
+//   'barter' (default) — nothing is traded in any currency. Every holding is a VOUCHER that describes a Good, a
+//            Service, project effort, industry effort or infrastructure participation; trades swap vouchers (offer.want
+//            ↔ accept.give, or a multi-party `ring`), or give them away. The golden Lion is only the MEASURE: market
+//            values in gL tell what a voucher is worth and let the matcher balance one wish against another. No lots
+//            are minted, so start packs, expiry and pool money are idle; membership still needs vouches.
+//   'lions'  — the paper's money layer: start packs, lots with serials, expiry, pools, speculation fee (§1–§6).
+import { verifyEvent, eventHash, compareEvents, GROUP_RE } from './events.mjs';
+import { sha256Hex } from './canonical.mjs';
+import { ID_RE } from './identity.mjs';
+import { createRatings } from './ratings.mjs';
+
+const DAY = 86_400_000;
+const POOL = (region) => `pool:${region || 'global'}`;
+const isPool = (o) => typeof o === 'string' && o.startsWith('pool:');
+const ms = (iso) => Date.parse(iso);
+const iso = (t) => new Date(t).toISOString();
+/** First instant of the month after `t` (UTC). */
+const nextMonth = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
+const monthKey = (t) => iso(t).slice(0, 7);
+const barter = (R) => (R.trade?.settlement || 'lions') === 'barter';
+
+export function rulesData(rules) {
+  if (rules?.versions) return rules.versions.filter(v => v.status === 'canonical').at(-1).data;
+  return rules;
+}
+
+export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf = new Date().toISOString(), maxSkewMs = 5 * 60_000 } = {}) {
+  const R = JSON.parse(JSON.stringify(rulesData(rules)));   // own copy: a passed rule_change edits it mid-fold
+  const S = newState(R);
+  const ratings = createRatings(R, S);
+  S.ratings = ratings;
+
+  // ---- 1. verify, dedupe, detect forks and gaps -------------------------------------------------------------
+  // A group member counts only if the member's own profile (when we have it) names the group: no conscription.
+  const isMember = (group, signer) => (profiles.get(group)?.members || []).some(m => m.id === signer)
+    && (!profiles.has(signer) || (profiles.get(signer).groups || []).includes(group));
+  const isDevice = (person, signer) => (profiles.get(person)?.devices || []).some(d => d.id === signer);
+  const byHash = new Map();
+  for (const e of events) {
+    const h = eventHash(e);
+    if (byHash.has(h)) continue;
+    const why = verifyEvent(e, { isMember, isDevice });
+    if (why) { S.rejected.push({ hash: h, author: e?.author, type: e?.type, why }); continue; }
+    if (ms(e.at) > ms(asOf) + maxSkewMs) { S.rejected.push({ hash: h, author: e.author, type: e.type, why: 'from the future' }); continue; }
+    byHash.set(h, { ...e, _hash: h });
+  }
+  const chains = new Map();
+  for (const e of byHash.values()) (chains.get(e.author) || chains.set(e.author, new Map()).get(e.author)).set(e.seq, [...(chains.get(e.author).get(e.seq) || []), e]);
+  const accepted = [];
+  for (const [author, seqs] of chains) {
+    let prev = null;
+    for (let seq = 1; seqs.has(seq); seq++) {
+      const at = seqs.get(seq);
+      if (at.length > 1) { S.forks.push({ author, seq, hashes: at.map(e => e._hash) }); break; }
+      const e = at[0];
+      if (seq > 1 && (e.self_parent !== prev._hash || e.at < prev.at)) { S.rejected.push({ hash: e._hash, author, type: e.type, why: 'broken self_parent chain' }); break; }
+      accepted.push(e); prev = e;
+    }
+    const held = [...seqs.keys()].filter(s => !accepted.some(e => e.author === author && e.seq === s));
+    if (held.length && !S.forks.some(f => f.author === author)) S.gaps.push({ author, waiting_for: Math.min(...held) - 1 });
+  }
+  accepted.sort(compareEvents);
+  for (const f of S.forks) ratings.bump(f.author, 'honesty', -5, 'equivocation (two events with one seq)');
+
+  // ---- 2. fold ------------------------------------------------------------------------------------------------
+  const ctx = { R, S, catalog, profiles, ratings, byHash };
+  for (const e of accepted) {
+    sweepTo(ctx, ms(e.at));
+    const why = applyEvent(ctx, e);
+    if (why) S.rejected.push({ hash: e._hash, author: e.author, type: e.type, at: e.at, why });
+    else S.applied.push(e._hash);
+  }
+  sweepTo(ctx, ms(asOf));
+  S.as_of = asOf;
+  return S;
+}
+
+function newState(R) {
+  return {
+    rules: R, as_of: null,
+    persons: new Map(), lots: new Map(), holdings: new Map(), offers: new Map(), trades: new Map(),
+    market: new Map(),          // def id → { value, month: { units, total } }
+    proposals: new Map(), disputes: new Map(), officers: [], mandates: [], wishes: new Map(),
+    pending_vouches: new Map(), // person → Set(voucher)
+    pool_debt: new Map(),       // pool owner → minor units the pool owes (it had to burn more than it held)
+    debts: new Map(),           // person → [{ amount, holding, sellers[] }] charge-backs not paid yet
+    notices: [],                // { to, kind: 'yellow_flag'|'expired'|..., at, ... }
+    totals: { start_packs: 0, goods_minted: 0, goods_burned: 0, reprice_minted: 0, reprice_burned: 0, exited: 0, speculation_fees: 0, expired_to_pool: 0, allowance_paid: 0 },
+    rejected: [], applied: [], forks: [], gaps: [],
+    clock: { last: null, next_month: null },
+    serial_n: 0,
+  };
+}
+
+// ---- lots ---------------------------------------------------------------------------------------------------
+export function balanceOf(S, owner) {
+  let b = 0;
+  for (const l of S.lots.values()) if (l.owner === owner) b += l.amount;
+  return b;
+}
+const lotsOf = (S, owner) => [...S.lots.values()].filter(l => l.owner === owner).sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : a.serial < b.serial ? -1 : 1));
+const newSerial = (S, seed) => sha256Hex(`${seed}:${++S.serial_n}`).slice(0, 20);
+
+function mint(ctx, owner, amount, at, seed, region) {
+  if (amount <= 0) return 0;
+  const { S } = ctx;
+  if (isPool(owner)) {            // a pool that owes first pays its debt with new money (the burn it could not make)
+    const debt = S.pool_debt.get(owner) || 0, pay = Math.min(debt, amount);
+    if (pay) { S.pool_debt.set(owner, debt - pay); amount -= pay; }
+    if (!amount) return pay;
+  }
+  const serial = newSerial(S, seed);
+  S.lots.set(serial, { serial, owner, amount, since: iso(at), parent: null, flagged_at: null, region: region || 'global' });
+  return amount;
+}
+
+function richThreshold(ctx) { return ctx.R.expiry.rich_multiple * ctx.R.start_pack.amount; }
+const isRich = (ctx, owner) => !isPool(owner) && balanceOf(ctx.S, owner) > richThreshold(ctx);
+
+/** Move `amount` from `from` to `to`, oldest lots first. false (nothing moved) when `from` has less. */
+function pay(ctx, from, to, amount, at, seed) {
+  const { S } = ctx;
+  if (amount <= 0) return true;
+  if (balanceOf(S, from) < amount) return false;
+  const keepClock = isRich(ctx, to);   // §2: a lot sent to a rich user keeps counting towards expiry
+  let left = amount;
+  for (const lot of lotsOf(S, from)) {
+    if (!left) break;
+    const take = Math.min(lot.amount, left);
+    left -= take;
+    const since = isPool(to) || !keepClock ? iso(at) : lot.since;
+    if (take === lot.amount) {
+      Object.assign(lot, { owner: to, since, flagged_at: keepClock ? lot.flagged_at : null });
+      lot.hops = (lot.hops || 0) + 1;
+    } else {
+      lot.amount -= take;
+      const serial = newSerial(S, `${seed}:${lot.serial}`);
+      S.lots.set(serial, { serial, owner: to, amount: take, since, parent: lot.serial, flagged_at: keepClock ? lot.flagged_at : null, region: lot.region });
+    }
+  }
+  return true;
+}
+
+/** Destroy `amount` held by `owner`. A pool that holds less records the rest as pool debt. → burned now. */
+function burn(ctx, owner, amount) {
+  const { S } = ctx;
+  let left = amount;
+  for (const lot of lotsOf(S, owner)) {
+    if (!left) break;
+    const take = Math.min(lot.amount, left);
+    left -= take;
+    if (take === lot.amount) S.lots.delete(lot.serial); else lot.amount -= take;
+  }
+  if (left && isPool(owner)) S.pool_debt.set(owner, (S.pool_debt.get(owner) || 0) + left);
+  return amount - left;
+}
+
+// ---- regions, values ----------------------------------------------------------------------------------------
+function regionOf(ctx, e, person = e?.author) {
+  const R = ctx.R;
+  if (!R.pools.regional) return 'global';
+  return e?.loc?.region || ctx.S.persons.get(person)?.region || ctx.profiles.get(person)?.region || 'global';
+}
+/** Money for the pool of `region`: central_share_pct of it goes to the central pool. */
+function mintToPools(ctx, amount, at, seed, region) {
+  if (amount <= 0) return;
+  const central = region === 'global' ? amount : Math.floor(amount * ctx.R.pools.central_share_pct / 100);
+  mint(ctx, POOL('global'), central, at, `${seed}:central`, 'global');
+  mint(ctx, POOL(region), amount - central, at, `${seed}:regional`, region);
+}
+function burnFromPools(ctx, amount, region) {
+  if (amount <= 0) return;
+  const own = Math.min(amount, balanceOf(ctx.S, POOL(region)));
+  burn(ctx, POOL(region), own);
+  if (amount > own) burn(ctx, POOL('global'), amount - own);   // the central pool guards the local ones (§5)
+}
+function marketOf(ctx, def) {
+  let m = ctx.S.market.get(def.id);
+  if (!m) { m = { id: def.id, gsp: def.gsp, value: def.ref_value, history: [], month: { units: 0, total: 0 } }; ctx.S.market.set(def.id, m); }
+  return m;
+}
+const unitsOf = (h, owner) => h.owners.get(owner) || 0;
+function moveUnits(h, from, to, units) {
+  h.owners.set(from, unitsOf(h, from) - units);
+  if (!h.owners.get(from)) h.owners.delete(from);
+  if (to) h.owners.set(to, unitsOf(h, to) + units);
+}
+const reserved = (S, holding, seller) => [...S.offers.values()].filter(o => o.open && o.holding === holding && o.seller === seller).reduce((a, o) => a + o.units_left, 0);
+const outstanding = (h) => [...h.owners.values()].reduce((a, b) => a + b, 0);
+
+// ---- time: expiry, month close, proposals, promise deadlines -------------------------------------------------
+function sweepTo(ctx, t) {
+  const { S, R } = ctx;
+  if (S.clock.last === null) { S.clock.last = t; S.clock.next_month = nextMonth(t); return; }
+  for (let guard = 0; guard < 1_000_000; guard++) {
+    const timers = [];
+    timers.push({ at: S.clock.next_month, kind: 0 });
+    for (const p of S.proposals.values()) if (p.status === 'open') timers.push({ at: ms(p.closes_at), kind: 1, p });
+    for (const h of S.holdings.values()) if (h.gsp === 'promise' && !h.fulfilled && !h.defaulted) timers.push({ at: ms(h.deliver_by), kind: 2, h });
+    let lotNext = Infinity;
+    for (const l of S.lots.values()) {
+      if (isPool(l.owner)) continue;
+      const s = ms(l.since);
+      const due = l.flagged_at ? s + R.expiry.expire_days * DAY : s + R.expiry.yellow_days * DAY;
+      if (due < lotNext) lotNext = due;
+    }
+    if (lotNext !== Infinity) timers.push({ at: lotNext, kind: 3 });
+    timers.sort((a, b) => a.at - b.at || a.kind - b.kind);
+    const next = timers[0];
+    if (!next || next.at > t) break;
+    if (next.kind === 0) closeMonth(ctx, next.at);
+    else if (next.kind === 1) closeProposal(ctx, next.p, next.at);
+    else if (next.kind === 2) defaultPromise(ctx, next.h, next.at);
+    else expireLots(ctx, next.at);
+  }
+  S.clock.last = Math.max(S.clock.last, t);
+}
+
+function expireLots(ctx, at) {
+  const { S, R } = ctx;
+  for (const l of [...S.lots.values()]) {
+    if (isPool(l.owner)) continue;
+    const s = ms(l.since);
+    if (!l.flagged_at && s + R.expiry.yellow_days * DAY <= at) {
+      l.flagged_at = iso(s + R.expiry.yellow_days * DAY);
+      S.notices.push({ to: l.owner, kind: 'yellow_flag', serial: l.serial, amount: l.amount, at: l.flagged_at, expires_at: iso(s + R.expiry.expire_days * DAY) });
+    }
+    if (l.flagged_at && s + R.expiry.expire_days * DAY <= at) {
+      const owner = l.owner, when = s + R.expiry.expire_days * DAY;
+      const serial = newSerial(S, `expire:${l.serial}`);
+      S.lots.delete(l.serial);
+      S.lots.set(serial, { serial, owner: POOL(l.region), amount: l.amount, since: iso(when), parent: l.serial, flagged_at: null, region: l.region, expired_from: owner });
+      S.totals.expired_to_pool += l.amount;
+      S.notices.push({ to: owner, kind: 'expired', serial: l.serial, new_serial: serial, amount: l.amount, at: iso(when) });
+      if (ID_RE.test(owner)) ctx.ratings.bump(owner, 'greedy', 1, 'hoarded lot expired');
+    }
+  }
+}
+
+function closeMonth(ctx, at) {
+  const { S, R } = ctx;
+  const month = monthKey(at - 1);
+  for (const m of S.market.values()) {
+    const old = m.value;
+    if (m.month.units > 0) {
+      const avg = m.month.total / m.month.units;
+      m.value = Math.max(1, Math.round(old + R.reprice.weight * (avg - old)));
+    }
+    m.history.push({ month, value: old, traded_units: m.month.units, avg_price: m.month.units ? Math.round(m.month.total / m.month.units) : null, next_value: m.value });
+    m.month = { units: 0, total: 0 };
+    if (m.value === old || m.gsp !== 'good' || barter(R)) continue;
+    // §4: the money stays equal to the goods it stands for — a repriced Good mints or burns the difference in its pool.
+    for (const h of S.holdings.values()) {
+      if (h.def.id !== m.id || !h.minted) continue;
+      const delta = (m.value - old) * outstanding(h);
+      if (delta > 0) { mintToPools(ctx, delta, at, `reprice:${month}:${h.id}`, h.region); S.totals.reprice_minted += delta; }
+      else if (delta < 0) { burnFromPools(ctx, -delta, h.region); S.totals.reprice_burned += -delta; }
+    }
+  }
+  const allowance = barter(R) ? 0 : R.allowance?.monthly_per_person || 0;
+  if (allowance > 0) {
+    for (const p of [...S.persons.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      if (!p.start_paid || p.left || isRich(ctx, p.id)) continue;          // essay 3.2: the rich get no SS coupons
+      if (pay(ctx, POOL(p.region), p.id, allowance, at, `allow:${month}:${p.id}`)) S.totals.allowance_paid += allowance;
+    }
+  }
+  // §6 "greedy Param": holding raw materials (gold …) worth more than the threshold marks the holder each month.
+  const limit = R.ratings?.greedy_raw_material_value || 0;
+  if (limit > 0) {
+    const raw = new Map();
+    for (const h of S.holdings.values()) {
+      if (!h.def.raw_material || !h.minted || h.revoked) continue;
+      const v = S.market.get(h.def.id)?.value || 0;
+      for (const [o, u] of h.owners) if (ID_RE.test(o)) raw.set(o, (raw.get(o) || 0) + v * u);
+    }
+    for (const [o, v] of [...raw].sort((a, b) => (a[0] < b[0] ? -1 : 1))) if (v > limit) ctx.ratings.bump(o, 'greedy', 1, `raw materials worth ${v} > ${limit} (${month})`);
+  }
+  S.clock.next_month = nextMonth(at);
+}
+
+// ---- events -------------------------------------------------------------------------------------------------
+function member(ctx, id) {
+  const p = ctx.S.persons.get(id);
+  return p && p.start_paid && !p.left ? p : null;
+}
+const owner = (ctx, id) => (GROUP_RE.test(id) ? (ctx.profiles.get(id) ? { id, group: true } : null) : member(ctx, id));
+
+function payStartPack(ctx, p, at, seed) {
+  if (p.start_paid) return;
+  p.start_paid = iso(at);
+  const amount = barter(ctx.R) ? 0 : ctx.R.start_pack.amount;   // barter: the vouches make a member, no money
+  mint(ctx, p.id, amount, at, `start:${seed}`, p.region);
+  p.start_amount = amount;
+  ctx.S.totals.start_packs += amount;
+}
+
+function splitToGroup(ctx, group, amount, at, seed) {
+  const g = ctx.profiles.get(group);
+  const members = (g?.members || []).filter(m => member(ctx, m.id));
+  if (!ctx.R.groups.auto_split || !members.length) return;
+  // §6: the bigger the member's rating, the bigger its share of what comes into the group pool.
+  const w = members.map(m => (Number(m.weight) > 0 ? Number(m.weight) : 1) * (0.5 + ctx.ratings.score(m.id) / 100));
+  const sum = w.reduce((a, b) => a + b, 0);
+  let left = amount;
+  members.forEach((m, i) => {
+    const part = i === members.length - 1 ? left : Math.floor(amount * w[i] / sum);
+    left -= part;
+    pay(ctx, group, m.id, part, at, `${seed}:split:${m.id}`);
+  });
+}
+
+function applyEvent(ctx, e) {
+  const { S, R, catalog, ratings } = ctx;
+  const at = ms(e.at), b = e.body;
+  const me = e.author;
+  if (S.persons.get(me)?.left) return 'author has left';
+  if (e.type !== 'person_join' && !GROUP_RE.test(me) && !S.persons.has(me)) return 'author has not joined';
+
+  switch (e.type) {
+    case 'person_join': {
+      if (!ID_RE.test(me)) return 'only a person joins';
+      if (S.persons.has(me)) return 'already joined';
+      const p = { id: me, joined_at: e.at, region: regionOf(ctx, e), start_paid: null, left: null, vouchers: new Set(S.pending_vouches.get(me) || []) };
+      S.persons.set(me, p);
+      if (R.start_pack.genesis.includes(me) || p.vouchers.size >= R.start_pack.vouches_required) payStartPack(ctx, p, at, e._hash);
+      return '';
+    }
+    case 'vouch': {
+      if (!member(ctx, me)) return 'only a member with a start pack vouches';
+      if (b.person === me || !ID_RE.test(b.person)) return 'bad person';
+      const target = S.persons.get(b.person);
+      const set = target ? target.vouchers : (S.pending_vouches.get(b.person) || S.pending_vouches.set(b.person, new Set()).get(b.person));
+      if (set.has(me)) return 'already vouched';
+      set.add(me);
+      (S.vouches || (S.vouches = [])).push({ voucher: me, person: b.person, at: e.at, event: e._hash });
+      if (target && !target.start_paid && target.vouchers.size >= R.start_pack.vouches_required) payStartPack(ctx, target, at, e._hash);
+      return '';
+    }
+    case 'gsp_register': {
+      if (!owner(ctx, me)) return 'author is not a member';
+      const def = catalog.resolve(b.def);
+      if (!def) return `unknown GSP def ${JSON.stringify(b.def)}`;
+      if (!Number.isInteger(b.units) || b.units < 1 || b.units > (def.max_units || 1e6)) return 'bad units';
+      const h = {
+        id: e._hash, def, gsp: def.gsp, kind: def.kind, author: me, at: e.at, region: regionOf(ctx, e),
+        owners: new Map([[me, b.units]]), units: b.units, attests: new Set(), minted: false, title: String(b.title || def.name).slice(0, 120),
+        lifespan: def.lifespan || 'short', loc: e.loc || null,
+      };
+      if (def.gsp === 'promise') {
+        h.deliver_by = b.deliver_by && !Number.isNaN(ms(b.deliver_by)) ? new Date(ms(b.deliver_by)).toISOString() : iso(at + (def.deliver_days || R.promises.default_deliver_days) * DAY);
+        if (ms(h.deliver_by) <= at) return 'deliver_by must be in the future';
+        h.delivers = b.delivers || def.delivers || null;
+        h.paid = new Map();       // holder → minor units paid to the promiser (refunded on default)
+      }
+      S.holdings.set(h.id, h);
+      marketOf(ctx, def);
+      if (def.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+      return '';
+    }
+    case 'attest': {
+      if (!member(ctx, me)) return 'only a member attests';
+      const h = S.holdings.get(b.holding);
+      if (!h || h.gsp !== 'good') return 'no such Good';
+      if (h.author === me || (GROUP_RE.test(h.author) && (ctx.profiles.get(h.author)?.members || []).some(m => m.id === me))) return 'cannot attest your own Good';
+      if (h.attests.has(me)) return 'already attested';
+      h.attests.add(me);
+      if (!h.minted && !h.revoked && h.attests.size >= R.goods.attest_required) mintGood(ctx, h, at);
+      return '';
+    }
+    case 'offer': {
+      if (!owner(ctx, me)) return 'author is not a member';
+      const h = S.holdings.get(b.holding);
+      if (!h || h.revoked) return 'no such holding';
+      if (!Number.isInteger(b.units) || b.units < 1) return 'bad units';
+      if (b.price !== undefined && (!Number.isInteger(b.price) || b.price < 0)) return 'bad price';
+      if (!barter(ctx.R) && b.price === undefined) return 'bad price';
+      if (barter(ctx.R) && b.want === undefined && b.price !== 0) return 'barter: name what you want (want), or give it away (price 0)';
+      if (unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
+      if (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) return 'promise is closed';
+      let want = null;
+      if (b.want !== undefined) {
+        if (!Array.isArray(b.want) || !b.want.length || b.want.length > 8) return 'want: 1..8 items';
+        want = [];
+        for (const wnt of b.want) {
+          const d = catalog.resolve(wnt?.def);
+          if (!d || !Number.isInteger(wnt.units) || wnt.units < 1) return 'bad want item';
+          if (h.gsp === 'promise' && d.gsp === 'promise') return 'no promise for a promise';
+          want.push({ def: d.id, units: wnt.units });
+        }
+      }
+      // per: `want` is asked per bundle of `per` units ("4 loaves for 1 jar of honey" = units 4, per 4, want 1 jar)
+      const per = b.per === undefined ? 1 : b.per;
+      if (!Number.isInteger(per) || per < 1 || b.units % per) return 'per must divide units';
+      const days = Number.isFinite(b.days) && b.days > 0 ? b.days : R.offers.default_days;
+      // barter: price is only the reference value in gL (default: the market value), never paid
+      const price = b.price ?? marketOf(ctx, h.def).value;
+      S.offers.set(e._hash, { id: e._hash, seller: me, holding: h.id, def: h.def.id, gsp: h.gsp, units: b.units, units_left: b.units, price, want, per, gift: barter(ctx.R) && !want, to: b.to || null, at: e.at, expires_at: iso(at + days * DAY), open: true, loc: e.loc || null });
+      return '';
+    }
+    case 'accept': {
+      if (!owner(ctx, me)) return 'author is not a member';
+      const o = S.offers.get(b.offer);
+      if (!o || e.other_parent !== b.offer) return 'other_parent must be the offer';
+      if (!o.open || ms(o.expires_at) < at) return 'offer is closed';
+      if (o.seller === me) return 'cannot buy your own offer';
+      if (o.to && o.to !== me) return 'offer is for someone else';
+      if (!Number.isInteger(b.units) || b.units < 1 || b.units > o.units_left) return 'bad units';
+      if (b.units % (o.per || 1)) return `take whole bundles of ${o.per}`;
+      const h = S.holdings.get(o.holding);
+      if (!h || h.revoked || unitsOf(h, o.seller) < b.units) return 'seller no longer holds the units';
+      // Barter (Prezi "atomic swap"): the buyer hands over `want` units per unit bought, in the same event.
+      const legs = [];
+      if (o.want) {
+        const give = Array.isArray(b.give) ? b.give : [];
+        for (const wnt of o.want) {
+          let need = wnt.units * b.units / (o.per || 1);
+          for (const g of give) {
+            const gh = S.holdings.get(g?.holding);
+            if (!gh || gh.revoked || gh.def.id !== wnt.def || !Number.isInteger(g.units) || g.units < 1) continue;
+            const take = Math.min(need, g.units, unitsOf(gh, me) - reserved(S, gh.id, me) - legs.filter(l => l.h === gh).reduce((a, l) => a + l.units, 0));
+            if (take > 0) { legs.push({ h: gh, units: take }); need -= take; }
+          }
+          if (need > 0) return `barter: missing ${need} × ${wnt.def}`;
+        }
+      }
+      const m = marketOf(ctx, h.def);
+      if (barter(R)) return acceptBarter(ctx, e, o, h, m, legs, b.units);
+      const total = o.price * b.units;
+      if (!pay(ctx, me, o.seller, total, at, e._hash)) return 'not enough golden Lions';
+      for (const l of legs) moveUnits(l.h, me, o.seller, l.units);
+      // §2 speculation: more than tolerance over the market value → the seller pays fee_share of the difference.
+      let fee = 0;
+      if (o.price > m.value * (1 + R.speculation.tolerance_pct / 100)) {
+        fee = Math.floor(R.speculation.fee_share * (o.price - m.value) * b.units);
+        pay(ctx, o.seller, POOL(regionOf(ctx, null, o.seller)), fee, at, `${e._hash}:fee`);
+        S.totals.speculation_fees += fee;
+      }
+      if (GROUP_RE.test(o.seller)) splitToGroup(ctx, o.seller, total - fee, at, e._hash);
+      moveUnits(h, o.seller, me, b.units);
+      if (h.gsp === 'promise') h.paid.set(me, (h.paid.get(me) || 0) + total);
+      o.units_left -= b.units;
+      if (!o.units_left) o.open = false;
+      m.month.units += b.units; m.month.total += total;
+      S.trades.set(e._hash, { id: e._hash, offer: o.id, holding: h.id, def: h.def.id, gsp: h.gsp, seller: o.seller, buyer: me, units: b.units, price: o.price, total, fee, value: m.value, at: e.at, loc: e.loc || o.loc || null, rated: {},
+        ...(legs.length ? { barter: legs.map(l => ({ holding: l.h.id, def: l.h.def.id, units: l.units, value: marketOf(ctx, l.h.def).value })) } : {}) });
+      const wl = S.wishes.get(me);
+      if (wl?.has(h.def.id)) { const wsh = wl.get(h.def.id); wsh.units -= b.units; if (wsh.units <= 0) wl.delete(h.def.id); }
+      if (o.price === 0 && h.gsp === 'service') ratings.bump(o.seller, 'social', 1, 'service given away');
+      return '';
+    }
+    case 'wish': {
+      const d = catalog.resolve(b.def);
+      if (!d) return 'unknown GSP def';
+      if (!Number.isInteger(b.units) || b.units < 0) return 'bad units';
+      const wl = S.wishes.get(me) || S.wishes.set(me, new Map()).get(me);
+      if (!b.units) { wl.delete(d.id); return ''; }
+      wl.set(d.id, { def: d.id, gsp: d.gsp, units: b.units, max_price: Number.isInteger(b.max_price) ? b.max_price : null, region: b.region || null, at: e.at });
+      return '';
+    }
+    case 'give': {
+      if (!owner(ctx, me)) return 'author is not a member';
+      if (!owner(ctx, b.to) && !isPool(b.to)) return 'unknown recipient';
+      if (b.to === me) return 'cannot give to yourself';
+      const h = S.holdings.get(b.holding);
+      if (!h || h.revoked) return 'no such holding';
+      if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
+      if (h.gsp === 'good' && !h.minted) return 'a new Good is given only after it is attested';
+      moveUnits(h, me, b.to, b.units);
+      const value = marketOf(ctx, h.def).value * b.units;
+      ratings.bump(me, isPool(b.to) ? 'common_good' : 'social', 1, isPool(b.to) ? 'gave vouchers to the common pool' : 'gave vouchers away');
+      (S.gifts || (S.gifts = [])).push({ id: e._hash, from: me, to: b.to, holding: h.id, def: h.def.id, units: b.units, value, at: e.at, loc: e.loc || null });
+      return '';
+    }
+    case 'ring': return applyRing(ctx, e);
+    case 'ring_sign': return signRing(ctx, e);
+    case 'transfer': {
+      if (barter(ctx.R)) return 'barter economy: Lions are only a measure — give a voucher instead (give)';
+      if (!owner(ctx, me)) return 'author is not a member';
+      if (!owner(ctx, b.to) && !isPool(b.to)) return 'unknown recipient';
+      if (!Number.isInteger(b.amount) || b.amount < 1) return 'bad amount';
+      if (!pay(ctx, me, b.to, b.amount, at, e._hash)) return 'not enough golden Lions';
+      if (isPool(b.to)) ratings.bump(me, 'common_good', 1, 'gave to the common pool');
+      (S.transfers || (S.transfers = [])).push({ id: e._hash, from: me, to: b.to, amount: b.amount, at: e.at, loc: e.loc || null, memo: String(b.memo || '').slice(0, 200) });
+      return '';
+    }
+    case 'burn': {
+      const h = S.holdings.get(b.holding);
+      if (!h) return 'no such holding';
+      if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
+      moveUnits(h, me, null, b.units);
+      if (h.gsp === 'good' && h.minted && barter(ctx.R)) {
+        S.totals.goods_burned += marketOf(ctx, h.def).value * b.units;   // measured only
+        if (h.lifespan === 'long') ratings.bump(me, 'common_good', -0.5, 'destroyed a long-lifespan Good');
+      } else if (h.gsp === 'good' && h.minted) {
+        const value = marketOf(ctx, h.def).value * b.units;
+        if (h.lifespan === 'long') {
+          // §3: destroying a long-lifespan Good is charged back to the destroyer, then the pool burns the value.
+          const have = Math.min(value, balanceOf(S, me));
+          pay(ctx, me, POOL(h.region), have, at, `${e._hash}:chargeback`);
+          if (value > have) {
+            const sellers = [...S.trades.values()].filter(t => t.holding === h.id && t.buyer === me).map(t => t.seller);
+            (S.debts.get(me) || S.debts.set(me, []).get(me)).push({ amount: value - have, holding: h.id, pool: POOL(h.region), sellers: [...new Set(sellers)], at: e.at });
+          }
+        }
+        burnFromPools(ctx, value, h.region);
+        S.totals.goods_burned += value;
+      }
+      return '';
+    }
+    case 'exit': {
+      if (barter(ctx.R)) return 'barter economy: there is no money to take out';
+      if (!Number.isInteger(b.amount) || b.amount < 1) return 'bad amount';
+      // §3: value leaving the system counts as burning a long-lifespan GSP.
+      if (balanceOf(S, me) < b.amount) return 'not enough golden Lions';
+      burn(ctx, me, b.amount);
+      S.totals.exited += b.amount;
+      return '';
+    }
+    case 'promise_fulfil': {
+      const h = S.holdings.get(b.holding);
+      if (!h || h.gsp !== 'promise') return 'no such promise';
+      if (h.author !== me) return 'only the promiser fulfils';
+      if (h.fulfilled || h.defaulted) return 'promise is closed';
+      h.fulfilled = e.at;
+      const holders = [...h.owners.entries()].filter(([o]) => o !== me);
+      for (const [o] of holders) ratings.bump(me, 'promise', 1, `promise kept for ${o}`);
+      const def = b.delivered_def ? catalog.resolve(b.delivered_def) : (h.delivers ? catalog.resolve(h.delivers) : null);
+      if (def) {
+        // The backers now hold what was promised; a delivered Good is attested by its holders like any new Good.
+        for (const [o, units] of holders) {
+          const nh = { id: `${e._hash}:${o}`, def, gsp: def.gsp, kind: def.kind, author: me, at: e.at, region: h.region, owners: new Map([[o, units]]), units, attests: new Set(), minted: false, title: def.name, lifespan: def.lifespan || 'short', loc: e.loc || h.loc, from_promise: h.id };
+          S.holdings.set(nh.id, nh);
+          marketOf(ctx, def);
+        }
+      }
+      for (const [o] of holders) h.owners.delete(o);
+      return '';
+    }
+    case 'rate': {
+      const t = S.trades.get(b.trade);
+      if (!t) return 'no such trade';
+      const side = t.buyer === me ? 'buyer' : t.seller === me ? 'seller' : null;
+      if (!side) return 'only the two sides of a trade rate it';
+      if (t.rated[side]) return 'already rated';
+      if (!Number.isInteger(b.stars) || b.stars < 1 || b.stars > 5) return 'stars 1..5';
+      t.rated[side] = b.stars;
+      ratings.trade(side === 'buyer' ? t.seller : t.buyer, b.stars);
+      return '';
+    }
+    case 'proposal': return applyProposal(ctx, e);
+    case 'vote': {
+      if (!member(ctx, me)) return 'only a member votes';
+      const p = S.proposals.get(b.proposal);
+      if (!p || p.status !== 'open') return 'proposal is not open';
+      if (p.author === me) return 'cannot vote on your own proposal';
+      const G = R.governance;
+      if (!Number.isInteger(b.value) || b.value < G.vote_min || b.value > G.vote_max) return `vote ${G.vote_min}..${G.vote_max}`;
+      if (b.value < 0 && !String(b.comment || '').trim()) return 'a minus vote needs a comment';
+      p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at });
+      ratings.bump(me, 'common_good', 0.2, 'voted');
+      return '';
+    }
+    case 'dispute': {
+      if (!member(ctx, me)) return 'only a member opens a dispute';
+      ratings.bump(me, 'disputes', 0.2, 'took part in dispute resolution');
+      if (!ctx.byHash.has(b.about)) return 'unknown event';
+      S.disputes.set(e._hash, { id: e._hash, by: me, about: b.about, claim: String(b.claim), evidence: String(b.evidence || '').slice(0, 2000), region: regionOf(ctx, e), at: e.at, status: 'open' });
+      return '';
+    }
+    case 'resolve': return applyResolve(ctx, e);
+    case 'person_leave': {
+      const p = S.persons.get(me);
+      if (!p) return 'not joined';
+      const bal = balanceOf(S, me);
+      // Debts first: the pool is paid from what is left, then the direct sellers of the destroyed Goods (§3).
+      for (const d of S.debts.get(me) || []) {
+        const fromMe = Math.min(d.amount, balanceOf(S, me));
+        pay(ctx, me, d.pool, fromMe, at, `${e._hash}:debt`);
+        let rest = d.amount - fromMe;
+        for (const s of d.sellers) {
+          if (!rest) break;
+          const take = Math.min(rest, balanceOf(S, s));
+          pay(ctx, s, d.pool, take, at, `${e._hash}:sellerback:${s}`);
+          rest -= take;
+        }
+        d.amount = rest;
+      }
+      if (barter(ctx.R)) for (const h of S.holdings.values()) { const n = unitsOf(h, me); if (n && !h.revoked) moveUnits(h, me, POOL(p.region), n); }   // vouchers left behind go to the pool
+      pay(ctx, me, POOL(p.region), balanceOf(S, me), at, `${e._hash}:leave`);
+      p.left = e.at; p.left_with = bal;
+      for (const o of S.offers.values()) if (o.seller === me) o.open = false;
+      return '';
+    }
+    default: return `unhandled type ${e.type}`;
+  }
+}
+
+function mintGood(ctx, h, at) {
+  const value = marketOf(ctx, h.def).value * outstanding(h);
+  h.minted = iso(at);
+  ctx.S.totals.goods_minted += value;
+  if (barter(ctx.R)) return;                // attested; its value is measured, not minted
+  mintToPools(ctx, value, at, `good:${h.id}`, h.region);
+}
+
+function defaultPromise(ctx, h, at) {
+  const { S, ratings } = ctx;
+  h.defaulted = iso(at);
+  for (const [holder, back] of h.paid_with || []) {         // barter: the backers get their vouchers back
+    if (holder === h.author) continue;
+    ratings.bump(h.author, 'promise', -1, `promise broken for ${holder}`);
+    for (const l of back) { const gh = S.holdings.get(l.holding); const n = gh ? Math.min(l.units, unitsOf(gh, h.author)) : 0; if (n) moveUnits(gh, h.author, holder, n); if (n < l.units) (S.debts.get(h.author) || S.debts.set(h.author, []).get(h.author)).push({ units: l.units - n, holding: l.holding, to: holder, at: iso(at) }); }
+  }
+  for (const [holder, paid] of h.paid) {
+    if (holder === h.author) continue;
+    ratings.bump(h.author, 'promise', -1, `promise broken for ${holder}`);
+    const refund = Math.min(paid, balanceOf(S, h.author));
+    pay(ctx, h.author, holder, refund, at, `default:${h.id}:${holder}`);
+    if (paid > refund) (S.debts.get(h.author) || S.debts.set(h.author, []).get(h.author)).push({ amount: paid - refund, holding: h.id, pool: holder, sellers: [], at: iso(at) });
+  }
+  S.notices.push({ to: h.author, kind: 'promise_defaulted', holding: h.id, at: iso(at) });
+}
+
+// ---- barter (settlement 'barter') ------------------------------------------------------------------------------
+// The value of each side is MEASURED in gL (market values), never paid. A seller who asks clearly more than the
+// value they give is the barter form of §2 speculation: no fee (there is no money), the greedy Param is raised.
+function measure(ctx, legs) { return legs.reduce((a, l) => a + marketOf(ctx, l.h.def).value * l.units, 0); }
+
+function acceptBarter(ctx, e, o, h, m, legs, units) {
+  const { S, R, ratings } = ctx;
+  const me = e.author;
+  if (o.want && !legs.length) return 'barter: give what the offer wants';
+  for (const l of legs) moveUnits(l.h, me, o.seller, l.units);
+  moveUnits(h, o.seller, me, units);
+  const take = m.value * units, give = measure(ctx, legs);
+  const tol = (R.trade?.barter_tolerance_pct ?? R.speculation.tolerance_pct) / 100;
+  const greedy = legs.length > 0 && give > take * (1 + tol);
+  if (greedy) { ratings.bump(o.seller, 'greedy', 0.5, `asked ${give} gL of vouchers for ${take} gL`); S.totals.barter_greedy = (S.totals.barter_greedy || 0) + 1; }
+  if (legs.length) {
+    // both sides are measured by the trade: the bought voucher at what was given, each given voucher at its share
+    m.month.units += units; m.month.total += give;
+    for (const l of legs) { const lm = marketOf(ctx, l.h.def); lm.month.units += l.units; lm.month.total += Math.round(take * (lm.value * l.units) / Math.max(1, give)); }
+  } else if (h.gsp === 'service') ratings.bump(o.seller, 'social', 1, 'service given away');
+  else ratings.bump(o.seller, 'social', 0.5, 'gave a voucher away');
+  if (h.gsp === 'promise') { h.paid_with = h.paid_with || new Map(); h.paid_with.set(me, [...(h.paid_with.get(me) || []), ...legs.map(l => ({ holding: l.h.id, units: l.units }))]); }
+  o.units_left -= units;
+  if (!o.units_left) o.open = false;
+  S.trades.set(e._hash, { id: e._hash, offer: o.id, holding: h.id, def: h.def.id, gsp: h.gsp, seller: o.seller, buyer: me, units, price: o.price, total: 0, fee: 0, value: m.value,
+    measured: { take, give }, greedy, gift: !legs.length, at: e.at, loc: e.loc || o.loc || null, rated: {},
+    barter: legs.map(l => ({ holding: l.h.id, def: l.h.def.id, units: l.units, value: marketOf(ctx, l.h.def).value })) });
+  const wl = S.wishes.get(me);
+  if (wl?.has(h.def.id)) { const wsh = wl.get(h.def.id); wsh.units -= units; if (wsh.units <= 0) wl.delete(h.def.id); }
+  return '';
+}
+
+// A ring is a closed barter among 2..max_legs parties (A gives B, B gives C, C gives A): anyone may post the
+// matcher's suggestion, every giver signs, and the last signature swaps all the vouchers at once — or nothing.
+function applyRing(ctx, e) {
+  const { S, R } = ctx;
+  if (!owner(ctx, e.author)) return 'author is not a member';
+  const legs = e.body.legs;
+  const max = R.trade?.ring_max_legs || 6;
+  if (!Array.isArray(legs) || legs.length < 2 || legs.length > max) return `a ring has 2..${max} legs`;
+  const out = [];
+  for (const l of legs) {
+    const h = S.holdings.get(l?.holding);
+    if (!h || h.revoked || !Number.isInteger(l.units) || l.units < 1) return 'ring: bad leg';
+    if (!owner(ctx, l.from) || !owner(ctx, l.to) || l.from === l.to) return 'ring: bad party';
+    if (unitsOf(h, l.from) < l.units) return 'ring: a giver does not hold the units';
+    if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
+    out.push({ from: l.from, to: l.to, holding: h.id, def: h.def.id, units: l.units, value: marketOf(ctx, h.def).value * l.units });
+  }
+  const givers = new Set(out.map(l => l.from)), takers = new Set(out.map(l => l.to));
+  if (givers.size !== takers.size || [...givers].some(g => !takers.has(g))) return 'ring: every party gives and receives';
+  const parties = [...givers].sort();
+  const balance = parties.map(p => ({ party: p, gives: out.filter(l => l.from === p).reduce((a, l) => a + l.value, 0), gets: out.filter(l => l.to === p).reduce((a, l) => a + l.value, 0) }));
+  const days = Number.isFinite(e.body.days) && e.body.days > 0 ? Math.min(e.body.days, 30) : (R.trade?.ring_days || 3);
+  (S.rings || (S.rings = new Map())).set(e._hash, { id: e._hash, by: e.author, legs: out, parties, balance, signed: [], status: 'open', at: e.at, expires_at: iso(ms(e.at) + days * DAY), loc: e.loc || null });
+  return '';
+}
+
+function signRing(ctx, e) {
+  const { S } = ctx;
+  const r = S.rings?.get(e.body.ring);
+  if (!r || e.other_parent !== r.id) return 'other_parent must be the ring';
+  if (r.status !== 'open') return `ring is ${r.status}`;
+  if (e.at > r.expires_at) { r.status = 'expired'; return 'ring expired'; }
+  if (!r.parties.includes(e.author)) return 'not a party of this ring';
+  if (r.signed.includes(e.author)) return 'already signed';
+  r.signed.push(e.author);
+  if (r.signed.length < r.parties.length) return '';
+  // everyone agreed: check again (units may have moved since), then swap all legs at once
+  const need = new Map();
+  for (const l of r.legs) { const k = `${l.holding}|${l.from}`; need.set(k, (need.get(k) || 0) + l.units); }
+  for (const [k, n] of need) { const [hid, from] = k.split('|'); const h = S.holdings.get(hid); if (!h || h.revoked || unitsOf(h, from) - reserved(S, hid, from) < n) { r.status = 'failed'; r.failed_at = e.at; return ''; } }
+  for (const l of r.legs) moveUnits(S.holdings.get(l.holding), l.from, l.to, l.units);
+  for (const l of r.legs) { const m = S.market.get(l.def); if (m) { m.month.units += l.units; m.month.total += l.value; } }
+  r.status = 'done'; r.done_at = e.at;
+  for (const p of r.parties) {
+    const wl = S.wishes.get(p);
+    for (const l of r.legs.filter(x => x.to === p)) if (wl?.has(l.def)) { const w = wl.get(l.def); w.units -= l.units; if (w.units <= 0) wl.delete(l.def); }
+  }
+  return '';
+}
+
+// ---- governance -----------------------------------------------------------------------------------------------
+const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militia_mandate', 'project_funding', 'text'];
+// rule_change may edit any numeric/boolean leaf of the rules except these (identity of the money, the founders, the
+// vote scale); some leaves are bounded so a vote cannot switch governance off.
+const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
+const RULE_BOUNDS = { 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
+  'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650],
+  'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
+function ruleLeaf(R, p) {
+  if (typeof p !== 'string' || !/^[a-z_]+(\.[a-z_]+)+$/.test(p) || RULE_PROTECTED.some(x => p === x || p.startsWith(x + '.'))) return null;
+  const keys = p.split('.');
+  let o = R;
+  for (const k of keys.slice(0, -1)) { if (!o || typeof o !== 'object' || !Object.prototype.hasOwnProperty.call(o, k)) return null; o = o[k]; }
+  const k = keys.at(-1);
+  return o && typeof o === 'object' && ['number', 'boolean'].includes(typeof o[k]) ? { o, k } : null;
+}
+function ruleValueProblem(R, p, v) {
+  const leaf = ruleLeaf(R, p);
+  if (!leaf) return `rule_change: ${p} is not a changeable rule`;
+  if (typeof v !== typeof leaf.o[leaf.k] || (typeof v === 'number' && !(Number.isFinite(v) && v >= 0))) return 'rule_change: value must be the same type (numbers ≥ 0)';
+  const b = RULE_BOUNDS[p];
+  if (b && (v < b[0] || v > b[1])) return `rule_change: ${p} must stay within ${b[0]}..${b[1]}`;
+  return '';
+}
+
+function applyProposal(ctx, e) {
+  const { S, R } = ctx;
+  const b = e.body;
+  if (!member(ctx, e.author)) return 'only a member proposes';
+  if (!PROPOSAL_KINDS.includes(b.kind)) return `proposal kind must be one of ${PROPOSAL_KINDS.join(', ')}`;
+  if ((b.kind === 'pool_spend' || b.kind === 'project_funding') && barter(R)) {
+    // barter: the pool spends vouchers it was given (infrastructure participation, goods for a project …)
+    const ph = ctx.S.holdings.get(b.holding);
+    if (!ph || !Number.isInteger(b.units) || b.units < 1 || !(owner(ctx, b.to) || ctx.S.holdings.has(b.to))) return 'pool_spend needs holding, units and a member/group recipient';
+  } else if ((b.kind === 'pool_spend' || b.kind === 'project_funding') && !(Number.isInteger(b.amount) && b.amount > 0 && (owner(ctx, b.to) || ctx.S.holdings.has(b.to)))) return 'pool_spend needs amount and a member/group recipient';
+  if (b.kind === 'officer_election' && !(['dispute_officer', 'district_officer'].includes(b.role) && ID_RE.test(b.person))) return 'officer_election needs role and person';
+  // A proposal about a definition (infrastructure …) obeys that definition's own governance when it is stricter.
+  let def = null;
+  if (b.def !== undefined) { def = ctx.catalog.resolve(b.def); if (!def) return 'unknown def'; }
+  else if (b.kind === 'militia_mandate') def = ctx.catalog.list?.('infrastructure').find(d => d.raw?.governance?.proposal === 'militia_mandate') || null;
+  const gov = def?.raw?.governance || {};
+  const maxDays = Math.min(30, Number(gov.max_days) || 30);
+  if (b.kind === 'militia_mandate' && !(Number.isFinite(b.days) && b.days > 0 && b.days <= maxDays)) return `a militia mandate is temporary: 1..${maxDays} days`;
+  if (b.kind === 'rule_change') { const why = ruleValueProblem(R, b.path, b.value); if (why) return why; }
+  const days = Number.isFinite(b.vote_days) && b.vote_days > 0 ? Math.min(b.vote_days, 60) : R.governance.default_days;
+  S.proposals.set(e._hash, { id: e._hash, author: e.author, kind: b.kind, body: b, region: b.region || regionOf(ctx, e), at: e.at, closes_at: iso(ms(e.at) + days * DAY), votes: new Map(), status: 'open',
+    ...(def ? { def: def.id } : {}), ...(gov.min_votes > R.governance.min_votes ? { min_votes: gov.min_votes } : {}) });
+  return '';
+}
+
+export function tally(p, G) {
+  const votes = [...p.votes.values()];
+  const n = votes.length;
+  const wsum = votes.reduce((a, v) => a + v.power, 0);
+  const wpos = votes.filter(v => v.value > 0).reduce((a, v) => a + v.power, 0);
+  const mean = n ? votes.reduce((a, v) => a + v.value, 0) / n : 0;
+  const positive_pct = wsum ? (100 * wpos) / wsum : 0;
+  const verdict = n < Math.max(G.min_votes, p.min_votes || 0) ? 'not_enough_votes' : mean <= G.rework_mean ? 'rework' : positive_pct > G.pass_pct ? 'passed' : 'rejected';
+  return { n, mean: Math.round(mean * 100) / 100, positive_pct: Math.round(positive_pct * 10) / 10, verdict };
+}
+
+function closeProposal(ctx, p, at) {
+  const { S, R } = ctx;
+  p.tally = tally(p, R.governance);
+  p.status = p.tally.verdict;
+  if (p.status !== 'passed') return;
+  const b = p.body;
+  if (b.kind === 'pool_spend' || b.kind === 'project_funding') {
+    const to = S.holdings.has(b.to) ? S.holdings.get(b.to).author : b.to;
+    if (barter(R)) {
+      const ph = S.holdings.get(b.holding);
+      const from = [POOL(p.region), POOL('global')].find(pl => unitsOf(ph, pl) >= b.units);
+      p.paid = !!from;
+      if (from) { moveUnits(ph, from, to, b.units); ctx.ratings.bump(to, 'common_good', 2, 'runs a common-pool project'); }
+      return;
+    }
+    p.paid = pay(ctx, POOL(p.region), to, b.amount, at, `pool:${p.id}`) || pay(ctx, POOL('global'), to, b.amount, at, `pool:${p.id}:central`);
+    if (p.paid) ctx.ratings.bump(to, 'common_good', 2, 'runs a common-pool project');
+  } else if (b.kind === 'officer_election') {
+    S.officers.push({ role: b.role, person: b.person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || 365) * DAY), proposal: p.id });
+  } else if (b.kind === 'militia_mandate') {
+    // §6 / discussion 1.4: a very temporary, voted authorisation — recorded, visible to all, expires by itself.
+    S.mandates.push({ region: p.region, purpose: String(b.purpose || ''), from: iso(at), until: iso(at + b.days * DAY), proposal: p.id });
+  } else if (b.kind === 'rule_change') {
+    // Applied from this moment on, for every peer alike (re-checked: an earlier change may have moved a bound).
+    const why = ruleValueProblem(R, b.path, b.value);
+    const leaf = !why && ruleLeaf(R, b.path);
+    (S.rule_changes || (S.rule_changes = [])).push({ path: b.path, value: b.value, old: leaf ? leaf.o[leaf.k] : null, from: iso(at), proposal: p.id, applied: !why, ...(why ? { why } : {}) });
+    if (leaf) leaf.o[leaf.k] = b.value;
+  }
+}
+
+export function isOfficer(S, person, role, region, atIso) {
+  if (S.rules.governance.genesis_officers.includes(person)) return true;
+  return S.officers.some(o => o.person === person && o.role === role && (o.region === region || o.region === 'global') && o.from <= atIso && atIso <= o.until);
+}
+
+function applyResolve(ctx, e) {
+  const { S, ratings } = ctx;
+  const b = e.body;
+  const d = S.disputes.get(b.dispute);
+  if (!d || d.status !== 'open') return 'dispute is not open';
+  if (!isOfficer(S, e.author, 'dispute_officer', d.region, e.at)) return 'only an elected dispute officer resolves';
+  if (d.by === e.author) return 'an officer cannot judge their own dispute';
+  const v = b.verdict || {};
+  d.status = v.upheld ? 'upheld' : 'dismissed';
+  d.verdict = { ...v, officer: e.author, at: e.at };
+  if (!v.upheld) { ratings.bump(d.by, 'honesty', -0.5, 'dispute dismissed'); return ''; }
+  const about = ctx.byHash.get(d.about);
+  const accused = about?.author;
+  if (accused) ratings.bump(accused, d.claim === 'violence' ? 'aggression' : 'honesty', d.claim === 'violence' ? 1 : -3, `dispute upheld: ${d.claim}`);
+  ratings.bump(e.author, 'disputes', 1, 'resolved a dispute');
+  const at = ms(e.at);
+  if (v.action === 'revoke_good') {
+    const h = S.holdings.get(d.about);
+    if (h && h.gsp === 'good' && !h.revoked) {
+      h.revoked = e.at;
+      if (h.minted) { const value = marketOf(ctx, h.def).value * outstanding(h); burnFromPools(ctx, value, h.region); S.totals.goods_burned += value; }
+      for (const a of h.attests) ratings.bump(a, 'honesty', -2, 'attested a fake Good');
+      h.owners.clear();
+    }
+  } else if (v.action === 'sybil') {
+    const p = S.persons.get(about?.author);
+    if (p?.start_paid) {
+      const got = burn(ctx, p.id, Math.min(p.start_amount || 0, balanceOf(S, p.id)));
+      S.totals.start_packs -= got;
+      p.left = e.at; p.sybil = true;
+      for (const v2 of p.vouchers) ratings.bump(v2, 'honesty', -3, 'vouched for a fake person');
+    }
+  } else if (v.action === 'refund' && Number.isInteger(v.amount) && v.amount > 0 && accused) {
+    pay(ctx, accused, d.by, Math.min(v.amount, balanceOf(S, accused)), at, `refund:${d.id}`);
+  }
+  return '';
+}
+
+// ---- views --------------------------------------------------------------------------------------------------
+/** §4 math model: supply − pool debt = start packs + backed Goods value − exits. Returns the drift (0 = exact). */
+export function invariant(S) {
+  let supply = 0;
+  for (const l of S.lots.values()) supply += l.amount;
+  let debt = 0;
+  for (const v of S.pool_debt.values()) debt += v;
+  let backing = 0;
+  for (const h of S.holdings.values()) if (h.gsp === 'good' && h.minted && !h.revoked) backing += (S.market.get(h.def.id)?.value || 0) * outstanding(h);
+  // barter: no money exists, the Goods are measured but back nothing (supply 0 = 0); 'lions': §4 exactly.
+  const expected = S.totals.start_packs + (barter(S.rules) ? 0 : backing) - S.totals.exited;
+  return { settlement: S.rules.trade?.settlement || 'lions', measured_value: backing, supply, pool_debt: debt, backing, start_packs: S.totals.start_packs, exited: S.totals.exited, expected, drift: supply - debt - expected };
+}
+
+export function personView(S, id) {
+  const p = S.persons.get(id);
+  const lots = lotsOf(S, id);
+  const measured = [...S.holdings.values()].filter(h => h.owners.has(id) && !h.revoked).reduce((a, h) => a + (S.market.get(h.def.id)?.value || 0) * h.owners.get(id), 0);
+  const wealth = barter(S.rules) ? measured : lots.reduce((a, l) => a + l.amount, 0);
+  return {
+    id, joined_at: p?.joined_at || null, region: p?.region || null, start_paid: p?.start_paid || null, left: p?.left || null,
+    vouchers: p ? [...p.vouchers] : [], balance: lots.reduce((a, l) => a + l.amount, 0),
+    lots: lots.map(l => ({ serial: l.serial, amount: l.amount, since: l.since, flagged_at: l.flagged_at, parent: l.parent })),
+    holdings: [...S.holdings.values()].filter(h => h.owners.has(id)).map(h => ({ id: h.id, def: h.def.id, name: h.title, gsp: h.gsp, units: h.owners.get(id), value: S.market.get(h.def.id)?.value, minted: h.minted, deliver_by: h.deliver_by || null })),
+    offers: [...S.offers.values()].filter(o => o.seller === id && o.open && (!S.as_of || o.expires_at >= S.as_of)),
+    measured_value: measured,
+    rings: [...(S.rings?.values() || [])].filter(r => r.parties.includes(id)).slice(-50),
+    ratings: S.ratings.view(id), rich: p ? wealth > S.rules.expiry.rich_multiple * S.rules.start_pack.amount : false,
+    debts: S.debts.get(id) || [], notices: S.notices.filter(n => n.to === id).slice(-50),
+  };
+}
+
+export function poolsView(S) {
+  const out = {};
+  for (const l of S.lots.values()) if (isPool(l.owner)) out[l.owner] = (out[l.owner] || 0) + l.amount;
+  for (const [k, v] of S.pool_debt) out[k] = (out[k] || 0) - v;
+  return out;
+}

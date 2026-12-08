@@ -1,0 +1,42 @@
+{
+  "schema": "ca.rules/1",
+  "id": "rules_economy",
+  "name": "golden Lion economy",
+  "note": "Versions are appended, never edited (chaosD6 rulebook convention). A rule_change proposal that passes adds a new version on the network; this file is the built-in. Sections refer to paper-golden-standard.md.",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "status": "canonical",
+      "source": "paper-golden-standard.md (2026-12-08) + discussions-tree.md solutions (docs/SOLUTIONS.md)",
+      "data": {
+        "currency": { "name": "golden Lion", "symbol": "gL", "minor_units": 100, "base_currency": "Lion", "convertible": false },
+        "trade": { "settlement": "barter", "barter_tolerance_pct": 15, "ring_days": 3, "ring_max_legs": 6, "note": "Nothing is traded in any currency: every holding is a voucher (Good, Service, project effort, industry effort, infrastructure participation) and trades are barters (offer.want/accept.give, multi-party rings) or gifts. The golden Lion is only the measure of value, shown in small brackets, and the matcher uses it to balance wishes. settlement lions = the paper money layer (start packs, lots, expiry, pools)." },
+        "start_pack": {
+          "amount": 230000,
+          "basis": "§1 average monthly salary in Lions, in minor units (2300.00 Lions). Set to the country's published average.",
+          "vouches_required": 2,
+          "genesis": []
+        },
+        "goods": { "attest_required": 2, "note": "§2: a new Good adds its regulated value to the common pool once other members attest it exists (anti-fraud, SOLUTIONS S-10)" },
+        "speculation": { "tolerance_pct": 10, "fee_share": 0.5, "note": "§2: a trade more than tolerance_pct over the market value pays fee_share of (price - value) to the pool" },
+        "reprice": { "weight": 0.5, "note": "§2 monthly: value += weight * (avg traded price - value), so a speculator is still charged next month" },
+        "expiry": {
+          "yellow_days": 30, "expire_days": 60, "rich_multiple": 10,
+          "note": "§2: unmoved for yellow_days → yellow flag; expire_days → the lot goes to the common pool with a new serial (history kept). Moving a lot to someone richer than rich_multiple start packs does not restart its clock"
+        },
+        "pools": { "regional": true, "central_share_pct": 10, "note": "§5: regional pools + a central pool ('global') that guards them" },
+        "offers": { "default_days": 30 },
+        "promises": { "default_deliver_days": 90 },
+        "groups": { "auto_split": true, "note": "§6 syndicate: payments to a group are split by member weight × rating" },
+        "governance": {
+          "vote_min": -6, "vote_max": 6, "min_votes": 10, "pass_pct": 60, "rework_mean": -3, "default_days": 14,
+          "voting_power": { "min": 0.5, "max": 3 },
+          "genesis_officers": [],
+          "note": "chaosD6 PROPOSAL_VOTES rules: n ≥ min_votes, > pass_pct weighted positive; a minus vote needs a comment; no voting on your own proposal"
+        },
+        "ratings": { "trade_prior_stars": 3, "trade_prior_weight": 5, "greedy_raw_material_value": 10000000 },
+        "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" }
+      }
+    }
+  ]
+}
