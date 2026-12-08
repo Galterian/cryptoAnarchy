@@ -210,7 +210,7 @@ async function drawWallet(id) {
     { h: 'id', f: h => shortHash(h.id) },
     { h: '', f: h => (h.obligation
       ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: someone at the site confirms (station_ack)">done</button>`
-      : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use</button>`)
+      : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use</button>${h.gsp === 'good' && h.stocked_at?.length ? ` <button class="small" data-home="${esc(h.id)}" title="take it from the station's shelf and keep it: the voucher stays mine (re-trade it later)">take home</button>` : ''}`)
       + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
   ] : [
     { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
@@ -225,6 +225,17 @@ async function drawWallet(id) {
   onData('qr', b => openQr(b.dataset.qr));
   onData('use', b => { const h = vouchers.find(x => x.id === b.dataset.use); prefill('redeem', { holding: b.dataset.use, units: 1, ...(h && h.gsp !== 'good' && h.author ? { provider: h.author } : {}) }); });
   onData('done', b => prefill('redeem', { holding: b.dataset.done, units: 1, station: 'any' }));
+  onData('home', b => { const h = vouchers.find(x => x.id === b.dataset.home); prefill('pickup', { holding: b.dataset.home, units: Math.min(h?.units || 1, h?.stocked_at?.[0]?.units || 1), station: h?.stocked_at?.[0]?.station || 'any' }); });
+  const now = Date.parse(S.state.as_of);
+  const dflag = (d) => ({ owed: 'yellow', late: 'red', failed: 'red', picked_up: 'open', delivered: 'passed' })[d.status] || 'fresh';
+  $('#deliveries').innerHTML = `<div class="scroll short">${table([
+    { h: 'goods', f: d => `${esc(d.name || defName(d.def))} ×${d.units}` },
+    { h: 'from → to', f: d => `${who(d.from)} → ${d.to ? who(d.to) : 'any station'}` },
+    { h: 'status', f: d => `<span class="flag ${dflag(d)}">${esc(d.status.replace('_', ' '))}${d.late && d.status === 'delivered' ? ' late' : ''}</span>${d.courier ? ` <span class="muted small">courier ${who(d.courier)}</span>` : ''}` },
+    { h: 'due', f: d => (d.status === 'owed' ? `${day(d.due_by)} <span class="muted small">${Math.max(0, Math.round((Date.parse(d.due_by) - now) / 3600000))} h left</span>` : day(d.delivered_at || d.due_by)), s: d => d.due_by },
+    { h: '', f: d => (['owed', 'late', 'picked_up'].includes(d.status) && (d.from === S.me.id || d.to === S.me.id) ? `<button class="small" data-dqr="${esc(d.id)}" title="show it to the courier">QR</button>` : '') },
+  ], [...(w.deliveries || [])].reverse(), 'no deliveries — a swap with “deliver” owes the goods within a day')}</div>`;
+  onData('dqr', b => openDeliveryQr(b.dataset.dqr));
 
   const pk = w.package || {}, cur = pk.current;
   $('#package').innerHTML = (cur ? `<div class="small">${cur.items.map(x => `<div>${x.obligation ? '<span class="flag yellow">owe</span>' : '<span class="flag fresh">get</span>'} ${esc(defName(x.def.id || x.def))} ×${x.units} ${glb(valueOf(x.def.id || x.def) * x.units)}</div>`).join('')}</div>
@@ -303,11 +314,19 @@ const ACTS = {
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
   swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
-    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', 'at a station (id or any; empty = now)', 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
-    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: f.station } : {}) }) },
+    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', 'at a station (id or any; empty = now)', 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`],
+      ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'my goods are at home: I send them (courier or by hand)', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
+    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: f.station } : {}),
+      ...(f.take ? { take: true } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }) },
   redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'pick up / confirm at a station (id or any; empty = at home)', 'text?'], ['provider', 'service received from (its issuer)', 'text?']],
     body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: f.station } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
+  pickup: { only: 'barter', help: 'Take a Good home from a station\'s shelf and keep it: the voucher stays mine, I can re-trade it later (a bicycle). It waits for that station (or any): show the QR there. To eat it, use “redeem” instead (burned).',
+    fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'station (id or any)', 'text', 'any']],
+    body: f => ({ holding: f.holding, units: f.units, station: f.station }) },
+  courier: { only: 'barter', help: 'Courier or receiver: update a delivery owed after an online swap. picked_up = I have the goods (the courier); delivered = they arrived (the receiver, or the courier when the receiver is named). Easier: scan its delivery QR.',
+    fields: () => [['delivery', 'delivery id'], ['status', 'status', 'select:picked_up,delivered'], ['note', 'note', 'text?']],
+    body: f => ({ delivery: f.delivery, status: f.status, ...(f.note ? { note: f.note } : {}) }) },
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'voucher (hash)', 'text'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
@@ -365,7 +384,7 @@ async function submitAct(type, body, other_parent, out) {
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
-    if ((type === 'swap' || type === 'redeem') && body.station && r.applied !== false) openSwapQr(r.event._hash);
+    if (['swap', 'redeem', 'pickup'].includes(type) && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
   } catch (e) {
     out.className = 'small err';
@@ -476,12 +495,12 @@ async function openSwapQr(hash) {
   const d = $('#qrDialog');
   try {
     const v = await api(`swap/${encodeURIComponent(hash)}`);
-    const b = v.event.body, pick = v.event.type === 'redeem';
-    $('#qrTitle').textContent = pick ? 'Pick up at a station' : 'Swap at a station';
+    const b = v.event.body, pick = v.event.type !== 'swap';
+    $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Take home from a station' : pick ? 'Pick up at a station' : 'Swap at a station';
     $('#qrImg').src = `/api/swap/${encodeURIComponent(hash)}/qr.svg?scale=6`;
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `${pick ? 'pickup' : 'swap'}-${hash.slice(0, 8)}.svg`;
     $('#qrInfo').innerHTML = (pick ? `${esc(holdingName(b.holding))} ×${b.units}` : `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}`) +
-      ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap || v.redemption ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
+      ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap || v.redemption || v.pickup ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
     $('#qrUri').value = v.uri;
     $('#qrMsg').textContent = '';
     $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
@@ -490,6 +509,41 @@ async function openSwapQr(hash) {
     $('#qrClose').onclick = () => d.close();
     d.showModal();
   } catch (e) { alert(`swap QR: ${e.message}`); }
+}
+// a delivery I owe (or receive): its signed QR for the courier
+async function openDeliveryQr(id) {
+  const d = $('#qrDialog');
+  try {
+    const v = await api(`delivery/${encodeURIComponent(id)}`);
+    const c = v.card;
+    $('#qrTitle').textContent = `Deliver ${c.name} ×${c.units}`;
+    $('#qrImg').src = `/api/delivery/${encodeURIComponent(id)}/qr.svg?scale=6`;
+    $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `delivery-${id.slice(0, 8)}.svg`;
+    $('#qrInfo').innerHTML = `${who(c.from)} → ${c.to ? who(c.to) : 'any station'} · due ${day(c.due_by)} · <span class="flag yellow">${esc(v.delivery.status.replace('_', ' '))}</span> · QR v${v.qr.version}-${v.qr.ecl}`;
+    $('#qrUri').value = v.uri;
+    $('#qrMsg').textContent = '';
+    $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
+    $('#qrShare').disabled = !navigator.share;
+    $('#qrShare').onclick = () => navigator.share({ title: 'cryptoAnarchy delivery', text: v.uri }).catch(() => {});
+    $('#qrClose').onclick = () => d.close();
+    d.showModal();
+  } catch (e) { alert(`delivery QR: ${e.message}`); }
+}
+// courier / receiver side: a scanned delivery → its state → picked up / delivered (signs courier)
+async function courierScan(text, status) {
+  const out = $('#scanResult');
+  try {
+    const r = await post('courier/scan', { uri: text.trim(), ...(status ? { status } : {}) });
+    const c = r.card;
+    if (!c) { out.innerHTML = `<span class="err">${esc((r.problems || []).join('; '))}</span>`; return; }
+    const st = r.delivery?.status || r.ledger?.status;
+    const head = `${esc(c.name)} ×${c.units} · ${esc(r.names?.from || '?')} → ${esc(r.names?.to || '?')} · due ${day(c.due_by)}`;
+    if (status) { out.innerHTML = r.applied ? `<span class="flag passed">${esc(st.replace('_', ' '))}</span> ${head}` : `<span class="flag red">no</span> ${head}: ${esc(r.why)}`; if (r.applied) refresh(); return; }
+    if (!r.ok) { out.innerHTML = `<span class="flag red">invalid</span> ${head} — ${esc(r.problems.join('; '))}`; return; }
+    const open = ['owed', 'late', 'picked_up'].includes(st);
+    out.innerHTML = `<span class="flag ${st === 'late' ? 'red' : 'yellow'}">${esc(st.replace('_', ' '))}</span> ${head}${open ? ` <button id="cPick"${st === 'picked_up' ? ' disabled' : ''}>Picked up</button> <button id="cDrop">Delivered</button>` : ''}`;
+    if (open) { $('#cPick').onclick = () => courierScan(text, 'picked_up'); $('#cDrop').onclick = () => courierScan(text, 'delivered'); }
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 const holdingName = (id) => (actWallet().holdings || []).find(h => h.id === id)?.name || id.slice(0, 8);
 const legsText = (legs) => (legs || []).map(l => `${esc(l.def)} ×${l.units} ${l.from ? `from ${l.from.startsWith('pool:') ? esc(l.from) : who(l.from)}` : l.to ? `to ${l.to.startsWith('pool:') ? esc(l.to) : who(l.to)}` : ''}`).join(', ');
@@ -501,9 +555,9 @@ async function stationScan(text, ack = false) {
     const by = r.by ? (r.by.name ? esc(r.by.name) : who(r.by.id)) : '?';
     const x = r.preview?.swap || r.swap;
     if (!r.ok) { out.innerHTML = `<span class="flag red">no</span> ${r.kind === 'redeem' ? 'pick-up' : 'swap'} from ${by}: ${esc(r.why)}`; return; }
-    if (r.kind === 'redeem') {
-      const x = r.redemption;
-      out.innerHTML = r.acked ? `<span class="flag fresh">${esc(x?.how || 'handed out')}</span> ${esc(defName(x?.def))} ×${x?.units} to ${by} — burned`
+    if (r.kind !== 'swap') {
+      const x = r.redemption || r.pickup;
+      out.innerHTML = r.acked ? `<span class="flag fresh">${esc(r.pickup ? 'taken home' : x?.how || 'handed out')}</span> ${esc(defName(x?.def))} ×${x?.units} to ${by} — ${r.pickup ? 'the voucher stays theirs' : 'burned'}`
         : `<span class="flag yellow">pick-up</span> ${by} takes ${esc(r.name || '?')} ×${r.units}${r.obligation ? ' (infrastructure hours: confirm the work)' : ` · on my shelf: ${r.in_stock}`} <button id="stationAck">${r.obligation ? 'Confirm' : 'Hand out'}</button>`;
       if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true); else refresh();
       return;
@@ -517,6 +571,7 @@ async function stationScan(text, ack = false) {
 async function checkVoucher(text) {
   const out = $('#scanResult');
   if (/^cryptoanarchy:(swap|pickup):/.test(text.trim())) return stationScan(text);
+  if (text.trim().startsWith('cryptoanarchy:delivery:')) return courierScan(text);
   try {
     const r = await post('voucher/verify', { uri: text.trim() });
     const c = r.card;
@@ -542,7 +597,7 @@ function setupScan() {
       const tick = async () => {
         if (!stream) return;
         const hit = (await det.detect(video).catch(() => []))[0]?.rawValue;
-        if (hit && /^cryptoanarchy:(voucher|swap|pickup)/.test(hit)) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
+        if (hit && /^cryptoanarchy:(voucher|swap|pickup|delivery)/.test(hit)) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
         setTimeout(tick, 250);
       };
       tick();

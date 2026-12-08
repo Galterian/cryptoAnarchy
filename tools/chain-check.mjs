@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foldLedger, invariant, personView, voucherTrace } from '../src/economy.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
-import { decodeSwap, swapUri } from '../src/voucher-card.mjs';
+import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
@@ -21,6 +21,8 @@ catalog.add('goods', { id: 'good_potato_kg', name: 'Potatoes (kg)', gsp: 'good',
 catalog.add('goods', { id: 'good_eggs_dozen', name: 'Eggs', gsp: 'good', ref_value: 600, lifespan: 'short' });
 catalog.add('goods', { id: 'good_bread_loaf', name: 'Bread', gsp: 'good', ref_value: 250, lifespan: 'short' });
 catalog.add('goods', { id: 'good_honey_jar', name: 'Honey', gsp: 'good', ref_value: 1200, lifespan: 'short' });
+catalog.add('goods', { id: 'good_icecream', name: 'Ice cream', gsp: 'good', ref_value: 300, lifespan: 'short', category: 'food' });
+catalog.add('goods', { id: 'good_bicycle', name: 'Bicycle', gsp: 'good', ref_value: 5000, lifespan: 'long' });
 catalog.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
 catalog.add('infrastructure', { id: 'infra_road_work_hour', name: 'Road work (hour)', gsp: 'service', ref_value: 1369, voucher: 'infrastructure_participation' });
 const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : 'goods', id });
@@ -205,6 +207,109 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(findPacks(S).every(x => x.parties.length >= 2), 'packs keep at least two parties');
   // an obligation never goes into a pack
   ok(!findPacks(S).some(x => x.legs.some(l => S.holdings.get(l.holding)?.obligation)), 'obligations never go into a pack');
+}
+
+// 6. goods brought to the station (user 2026-12-08: "Icecream and Bicycle — I'll burn the icecream voucher, eat it —
+//    and the Bicycle will be my good as long as I possess it and I can re-trade it later")
+{
+  const { w, a, b, c, st, fold } = setup();
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const ice = w.emit('cveta', 'gsp_register', { def: G('good_icecream'), units: 10 }, { loc: SOF })._h;
+  const bike = w.emit('cveta', 'gsp_register', { def: G('good_bicycle'), units: 2 }, { loc: SOF })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 5 }, { loc: SOF })._h;
+  w.emit('cveta', 'give', { holding: ice, units: 10, to: POOL });
+  w.emit('cveta', 'give', { holding: bike, units: 2, to: POOL });
+  w.emit('station', 'station_stock', { holding: ice, units: 10 });
+  w.emit('station', 'station_stock', { holding: bike, units: 2 });
+  // Ana brings 6 jars of honey, takes 4 ice creams and a bicycle with her at once (take)
+  const sw = w.emit('ana', 'swap', { give: [{ holding: honey, units: 5 }], want: [{ def: G('good_icecream'), units: 4 }, { def: G('good_bicycle'), units: 1 }], station: st.id, take: true }, { loc: SOF });
+  const noTake = w.emit('ana', 'swap', { give: [{ holding: honey, units: 1 }], want: [{ def: G('good_icecream'), units: 4 }], take: true });
+  w.emit('station', 'station_ack', { swap: sw._h }, { other_parent: sw._h, loc: SOF });
+  let S = fold();
+  ok(/take needs a station/.test(why(S, noTake)), 'take needs a station');
+  ok(units(S, ice, a.id) === 4 && units(S, bike, a.id) === 1 && S.stock.get(honey).get(st.id) === 5, `honey on the shelf, ice cream and bicycle are Ana's (${why(S, sw)})`);
+  ok(S.stock.get(ice).get(st.id) === 6 && S.stock.get(bike).get(st.id) === 1 && S.swaps.get(sw._h).taken.length === 2, 'take: they left the shelf with her');
+  const eat = w.emit('ana', 'redeem', { holding: ice, units: 4 });
+  S = fold();
+  ok(!why(S, eat) && units(S, ice, a.id) === 0, 'the ice cream is eaten: burned');
+  ok(units(S, bike, a.id) === 1 && voucherTrace(S, bike).steps.some(x => /taken home/.test(x.what)), 'the bicycle stays my voucher, taken home');
+  // Boris swaps a haircut for the other bicycle, leaves it on the shelf, then takes it home with a pickup
+  const sw2 = w.emit('boris', 'swap', { give: [{ holding: hair, units: 2 }], want: [{ def: G('good_bicycle'), units: 1 }], station: st.id });
+  w.emit('station', 'station_ack', { swap: sw2._h }, { other_parent: sw2._h });
+  const notThere = w.emit('boris', 'pickup', { holding: bike, units: 1, station: c.id });
+  const pu = w.emit('boris', 'pickup', { holding: bike, units: 1, station: st.id });
+  const asRedeem = w.emit('station', 'station_ack', { redeem: pu._h }, { other_parent: pu._h });
+  const pack = w.emit('station', 'station_ack', { pickup: pu._h }, { other_parent: pu._h });
+  S = fold();
+  ok(/holds only 0/.test(why(S, notThere)), 'a pickup where it is not is refused');
+  ok(why(S, asRedeem) !== '' && !why(S, pack), `a take-home is acked as {pickup} (${why(S, pack)})`);
+  ok(units(S, bike, b.id) === 1 && !S.stock.get(bike).get(st.id), 'the bicycle left the shelf; Boris keeps its voucher');
+  // … and re-trades it later: he hands it in at the station for honey
+  const sw3 = w.emit('boris', 'swap', { give: [{ holding: bike, units: 1 }], want: [{ def: G('good_honey_jar'), units: 4 }], station: st.id });
+  w.emit('station', 'station_ack', { swap: sw3._h }, { other_parent: sw3._h });
+  S = fold();
+  ok(units(S, bike, b.id) === 0 && S.stock.get(bike).get(st.id) === 1 && units(S, honey, b.id) === 4, `re-traded later: the bicycle is on the shelf again (${why(S, sw3)})`);
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 7. bartered online at the station, goods still at home (user 2026-12-08: "I have one day to send the real goods via
+//    Courier service or by myself … the courier service can read [the QR] and update its status … if I don't send in
+//    time … rating penalty")
+{
+  const { w, a, b, c, st, fold } = setup();
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 20 }, { loc: SOF })._h;
+  w.emit('ana', 'give', { holding: eggs, units: 12, to: POOL });
+  w.emit('station', 'station_stock', { holding: eggs, units: 12 });
+  const swap = (n) => { const x = w.emit('boris', 'swap', { give: [{ holding: honey, units: n }], want: [{ def: G('good_eggs_dozen'), units: 2 * n }], station: st.id, deliver: true, take: true }, { loc: SOF });
+    w.emit('station', 'station_ack', { swap: x._h }, { other_parent: x._h, loc: SOF }); return x; };
+  const s1 = swap(2);
+  let S = fold();
+  const d1 = S.deliveries.get(`${s1._h}:d0`);
+  ok(units(S, eggs, b.id) === 4 && S.stock.get(eggs).get(st.id) === 8, `Boris got the eggs for real (${why(S, s1)})`);
+  ok(d1 && d1.status === 'owed' && d1.to === st.id && d1.units === 2 && !S.stock.get(honey)?.get(st.id), 'his honey is owed to the station, not on its shelf yet');
+  ok(Date.parse(d1.due_by) - Date.parse(S.swaps.get(s1._h).at) === 86400000, 'one day of retention (trade.delivery_days)');
+  const q = deliveryQr(S, d1.id, { identity: b });
+  ok(q.uri.startsWith('cryptoanarchy:delivery:') && verifyDelivery(q.uri, S).ok, `the delivery QR verifies (QR v${q.qr.version})`);
+  ok(!verifyDelivery(q.uri.replace('"units":2', '"units":1'), S).ok, 'a tampered delivery QR does not');
+  const self = w.emit('boris', 'courier', { delivery: d1.id, status: 'delivered' });
+  const pick = w.emit('cveta', 'courier', { delivery: d1.id, status: 'picked_up' }, { loc: SOF });
+  const drop = w.emit('cveta', 'courier', { delivery: d1.id, status: 'delivered' }, { loc: SOF });
+  S = fold();
+  ok(/does not confirm their own/.test(why(S, self)), 'the sender does not confirm their own delivery');
+  ok(!why(S, pick) && !why(S, drop) && S.deliveries.get(d1.id).status === 'delivered' && !S.deliveries.get(d1.id).late, `the courier picked it up and delivered it in time (${why(S, drop)})`);
+  ok(S.stock.get(honey).get(st.id) === 2, 'delivered to the station: on its shelf now');
+  const broken = (S) => S.ratings.raw.get(b.id)?.promise_broken || 0;
+  const broken0 = broken(S);
+  // late: nothing handed over within a day; Boris brings it himself two days later, the station confirms
+  const s2 = swap(1);
+  w.days(2);
+  w.emit('ana', 'wish', { def: G('good_bread_loaf'), units: 1 });
+  S = fold();
+  const d2 = S.deliveries.get(`${s2._h}:d0`);
+  ok(d2.status === 'late' && broken(S) === broken0 + 1, 'not sent in time: late, promise penalty');
+  ok(S.notices.some(n => n.to === b.id && n.kind === 'delivery_late') && S.notices.some(n => n.to === st.id && n.kind === 'delivery_late'), 'sender and receiver get a notice');
+  const own = w.emit('station', 'courier', { delivery: d2.id, status: 'delivered' });
+  S = fold();
+  ok(!why(S, own) && S.deliveries.get(d2.id).status === 'delivered' && S.deliveries.get(d2.id).late, 'brought by hand late: the station confirms; it stays marked late');
+  // failed: never delivered
+  const s3 = swap(1);
+  w.days(9);
+  w.emit('ana', 'wish', { def: G('good_bread_loaf'), units: 2 });
+  S = fold();
+  ok(S.deliveries.get(`${s3._h}:d0`).status === 'failed' && broken(S) === broken0 + 3, 'never delivered: failed after delivery_fail_days, penalised again');
+  ok(S.notices.some(n => n.kind === 'delivery_failed' && /dispute/.test(n.text)), 'the failure points to a dispute');
+  // to a person: Ana's offer takes Boris's honey; the swap runs from the app (no station); Ana confirms
+  const off = w.emit('ana', 'offer', { holding: eggs, units: 4, per: 2, want: [{ def: G('good_honey_jar'), units: 1 }] });
+  const s4 = w.emit('boris', 'swap', { give: [{ holding: honey, units: 2 }], want: [{ def: G('good_eggs_dozen'), units: 4 }], deliver: true });
+  S = fold();
+  const d4 = S.deliveries.get(`${s4._h}:d0`);
+  ok(!why(S, off) && d4 && d4.to === a.id, `online, no station: owed to the person (${why(S, s4)})`);
+  const recv = w.emit('ana', 'courier', { delivery: d4.id, status: 'delivered' });
+  S = fold();
+  ok(!why(S, recv) && S.deliveries.get(d4.id).status === 'delivered' && !S.stock.get(honey)?.get(a.id), 'the receiver confirms; a person has no shelf');
+  ok(personView(S, b.id).deliveries.length === 4 && voucherTrace(S, honey).steps.some(x => x.what === 'delivery picked up'), 'deliveries show in my view and in the voucher trace');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

@@ -76,19 +76,68 @@ export function verifyCard(x, S = null) {
 //   cryptoanarchy:swap:<canonical JSON of the signed ca.event/1>    the station verifies it, previews, and acks
 export const SWAP_PREFIX = 'cryptoanarchy:swap:';
 export const PICKUP_PREFIX = 'cryptoanarchy:pickup:';   // a signed redeem with a station: show it, the station hands the good out
-export const swapUri = ({ _hash, ...e }) => (e.type === 'redeem' ? PICKUP_PREFIX : SWAP_PREFIX) + canonicalJson(e);
+export const swapUri = ({ _hash, ...e }) => (e.type === 'redeem' || e.type === 'pickup' ? PICKUP_PREFIX : SWAP_PREFIX) + canonicalJson(e);
 /** A scanned station QR: a swap or a pick-up (redeem) event. */
 export function decodeSwap(x) {
   const s = String(x || '').trim();
   const pre = [SWAP_PREFIX, PICKUP_PREFIX].find(p => s.startsWith(p));
   const e = JSON.parse(pre ? s.slice(pre.length) : s);
-  if (!e || !['swap', 'redeem'].includes(e.type)) throw new Error('not a cryptoAnarchy swap or pick-up');
+  if (!e || !['swap', 'redeem', 'pickup'].includes(e.type)) throw new Error('not a cryptoAnarchy swap or pick-up');
   return e;
 }
 export function swapQr(event, { ecl = 'M', scale = 4 } = {}) {
   const uri = swapUri(event);
   const q = qrEncode(uri, { ecl });
-  return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: event.type === 'redeem' ? 'pick up at a station' : 'swap at a station' }), text: qrText(q) };
+  return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: event.type === 'swap' ? 'swap at a station' : 'pick up at a station' }), text: qrText(q) };
+}
+
+// ---- delivery QR codes: goods bartered online, owed to a station or a person (src/economy.mjs applyCourier) -----------
+//   card  { schema: 'ca.delivery/1', net, delivery, holding, def, name, units, from, to, due_by, by, as_of, sig }
+//   uri   cryptoanarchy:delivery:<canonical JSON>   the sender (or receiver) shows it; the courier scans it, checks the
+//         signature and its own fold, then signs courier {delivery, status: picked_up | delivered}
+export const DELIVERY_SCHEMA = 'ca.delivery/1';
+export const DELIVERY_DOMAIN = 'cryptoanarchy-delivery/1';
+export const DELIVERY_PREFIX = 'cryptoanarchy:delivery:';
+export function deliveryCard(S, id, { by, network = 'global' } = {}) {
+  const d = S.deliveries?.get(id);
+  if (!d) return null;
+  const h = S.holdings.get(d.holding);
+  return { schema: DELIVERY_SCHEMA, net: network, delivery: d.id, holding: d.holding, def: h?.def.repo ? `${h.def.repo}/${h.def.id}` : d.def, name: d.name, units: d.units,
+    from: d.from, to: d.to, due_by: d.due_by, by, as_of: S.as_of };
+}
+export const deliveryUri = (signed) => DELIVERY_PREFIX + canonicalJson(signed);
+export function decodeDelivery(x) {
+  if (x && typeof x === 'object') return x;
+  const s = String(x || '').trim();
+  const c = JSON.parse(s.startsWith(DELIVERY_PREFIX) ? s.slice(DELIVERY_PREFIX.length) : s);
+  if (!c || c.schema !== DELIVERY_SCHEMA) throw new Error('not a cryptoAnarchy delivery');
+  return c;
+}
+/** A scanned delivery: signed by its sender or receiver? and what my fold says now. */
+export function verifyDelivery(x, S = null) {
+  const problems = [];
+  let c;
+  try { c = decodeDelivery(x); } catch (e) { return { ok: false, signature: false, card: null, ledger: null, problems: [e.message] }; }
+  const signature = ID_RE.test(String(c.by)) && (c.by === c.from || c.by === c.to) && verifyRecord(DELIVERY_DOMAIN, c, c.by);
+  if (!signature) problems.push('bad signature (or not signed by its sender or receiver)');
+  let ledger = null;
+  if (S) {
+    const d = S.deliveries?.get(c.delivery);
+    if (!d) { problems.push('this delivery is not in my HashGraph (yet): sync, then scan again'); ledger = { found: false }; }
+    else {
+      ledger = { found: true, status: d.status, courier: d.courier, due_by: d.due_by, late: !!d.late };
+      if (d.holding !== c.holding || d.units !== c.units || d.from !== c.from || d.to !== c.to) problems.push('the card does not match the ledger');
+    }
+  }
+  return { ok: problems.length === 0, signature, card: c, ledger, problems };
+}
+export function deliveryQr(S, id, { identity, network, ecl = 'M', scale = 4 } = {}) {
+  const card = deliveryCard(S, id, { by: identity.id, network });
+  if (!card) return null;
+  const signed = signRecord(DELIVERY_DOMAIN, card, identity.privateKeyPem);
+  const uri = deliveryUri(signed);
+  const q = qrEncode(uri, { ecl });
+  return { card: signed, uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: `deliver ${card.name} ×${card.units}` }), text: qrText(q) };
 }
 
 /** Everything a client shows: the signed card, its uri, the QR code (SVG + terminal text). */

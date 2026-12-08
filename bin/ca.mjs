@@ -13,6 +13,9 @@
 //   ca station "cryptoanarchy:swap:…|pickup:…" [--ack]   be the station: preview a scanned swap / pick-up, --ack exchanges / hands out
 //   ca redeem <holding> [units] [--station <id>|any] [--provider <issuer>]   use a voucher (eaten, picked up, service received): burned
 //   ca trace <holding>                            where a voucher has been, from register to burn
+//   ca pickup <holding> [units] --station <id>|any   take a Good home from a station and keep its voucher (pick-up QR)
+//   ca delivery <id> [--svg f.svg]                a delivery I owe as a QR code (show it to the courier)
+//   ca courier "cryptoanarchy:delivery:…" [--status picked_up|delivered]   be the courier / receiver
 //   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file]   write a demo HashGraph (events.json) for the viewer
@@ -76,6 +79,20 @@ async function main() {
       return out({ applied: r.applied, why: r.why, hash: r.hash, redemption: r.redemption, pending: r.pending });
     }
     case 'trace': return out(V.trace(rest[0] || ''));
+    case 'pickup': {
+      const [holding, units = '1'] = rest.filter(a => !a.startsWith('--') && a !== flag('station'));
+      const r = V.pickup({ holding, units: Number(units), station: flag('station') });
+      if (r.uri) { const { swapQr } = await import('../src/voucher-card.mjs'); console.log(swapQr(node.state().events.find(e => e._hash === r.hash)).text); console.log('show this at the station:', r.uri); }
+      return out({ applied: r.applied, why: r.why, hash: r.hash, pending: r.pending });
+    }
+    case 'delivery': {
+      const v = V.delivery(rest[0] || '');
+      if (flag('svg')) { fs.writeFileSync(flag('svg'), v.svg); console.log(`wrote ${flag('svg')}`); }
+      return console.log(`${v.text}
+${v.card.name} ×${v.card.units} due ${v.card.due_by} (${v.delivery.status})
+${v.uri}`);
+    }
+    case 'courier': return out(V.courierScan({ uri: rest.find(x => !x.startsWith('--') && x !== flag('status')), status: flag('status') }));
     case 'voucher': {   // ca voucher <holding> [--svg file.svg] [--json]   |   ca voucher --verify <uri>
       if (has('verify')) return out(V.verifyVoucher({ uri: flag('verify') }));
       const v = V.voucher(rest[0] || '', { ecl: flag('ecl') });

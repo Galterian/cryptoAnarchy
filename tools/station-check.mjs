@@ -96,7 +96,29 @@ ok(tr.steps?.[0]?.what === 'registered' && tr.steps.some(s => s.what === 'picked
 const bt = await get('ana', 'barter');
 ok(Array.isArray(bt.packs), 'GET /api/barter carries packed deals');
 
-for (const s of Object.values(servers)) s.close();
+// online at the station, honey still at home: Boris gets eggs now (take) and owes 1 jar, due in a day
+await act('ana', 'give', { holding: eggs.event._hash, units: 2, to: 'pool:BG-22' });
+await act('station', 'station_stock', { holding: eggs.event._hash, units: 2 });
+const sw3 = await post('boris', 'swap', { give: [{ holding: hid, units: 1 }], want: [{ def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 2 }], station: ids.station, deliver: true, take: true });
+refresh();
+const ack3 = await post('station', 'station/scan', { uri: sw3.uri, ack: true });
+refresh();
+const did = ack3.swap?.deliveries?.[0];
+ok(ack3.acked && did && ack3.swap.taken?.length === 1, `swap with deliver + take: eggs out, honey owed (${ack3.why})`);
+const dq = await get('boris', `delivery/${encodeURIComponent(did)}`);
+ok(dq.uri?.startsWith('cryptoanarchy:delivery:') && dq.delivery?.status === 'owed', `GET /api/delivery/:id → the QR to show the courier (v${dq.qr?.version})`);
+const r403 = await fetch(url('ana', `delivery/${encodeURIComponent(did)}`)); await r403.text();
+ok(r403.status === 403, 'only its sender or receiver shows a delivery QR');
+const look = await post('ana', 'courier/scan', { uri: dq.uri });
+ok(look.ok && look.ledger?.status === 'owed' && !look.applied, `the courier scans: valid, owed (${look.problems})`);
+const picked = await post('ana', 'courier/scan', { uri: dq.uri, status: 'picked_up' });
+refresh();
+const dropped = await post('station', 'courier/scan', { uri: dq.uri, status: 'delivered' });
+refresh();
+ok(picked.applied && dropped.applied && dropped.delivery?.status === 'delivered', `courier: picked up, the station confirms delivered (${picked.why} ${dropped.why})`);
+ok(nodes.station.state().S.stock.get(hid)?.get(ids.station) === 1, 'the delivered honey is on the station shelf');
+
+for (const s of Object.values(servers)) { s.closeAllConnections?.(); s.close(); }
 fs.rmSync(tmp, { recursive: true, force: true });
 if (fails) { console.log(`${fails}/${checks} station checks FAILED`); process.exit(1); }
 console.log(`all station checks passed (${checks})`);

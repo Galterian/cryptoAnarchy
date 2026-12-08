@@ -220,12 +220,14 @@ function sweepTo(ctx, t) {
       if (due < lotNext) lotNext = due;
     }
     if (lotNext !== Infinity) timers.push({ at: lotNext, kind: 3 });
+    for (const d of S.deliveries?.values() || []) { const due = deliveryDue(R, d); if (due !== Infinity) timers.push({ at: due, kind: 4, d }); }
     timers.sort((a, b) => a.at - b.at || a.kind - b.kind);
     const next = timers[0];
     if (!next || next.at > t) break;
     if (next.kind === 0) closeMonth(ctx, next.at);
     else if (next.kind === 1) closeProposal(ctx, next.p, next.at);
     else if (next.kind === 2) defaultPromise(ctx, next.h, next.at);
+    else if (next.kind === 4) deliveryTimer(ctx, next.d, next.at);
     else expireLots(ctx, next.at);
   }
   S.clock.last = Math.max(S.clock.last, t);
@@ -575,6 +577,8 @@ function applyEvent(ctx, e) {
     case 'swap': return applySwap(ctx, e);
     case 'station_ack': return ackSwap(ctx, e);
     case 'redeem': return applyRedeem(ctx, e);
+    case 'pickup': return applyPickup(ctx, e);
+    case 'courier': return applyCourier(ctx, e);
     case 'station_stock': return applyStock(ctx, e);
     case 'transfer': {
       if (barter(ctx.R)) return 'barter economy: Lions are only a measure — give a voucher instead (give)';
@@ -813,16 +817,17 @@ function applySwap(ctx, e) {
 
 function ackSwap(ctx, e) {
   const { S } = ctx;
-  const ref = e.body.swap ?? e.body.redeem;
+  const kind = ['swap', 'redeem', 'pickup'].find(k => e.body[k] !== undefined) || 'swap';
+  const ref = e.body[kind];
   const p = S.pending_swaps?.get(ref);
-  if (!p || e.other_parent !== ref || (e.body.redeem !== undefined) !== (p.kind === 'redeem')) return `other_parent must be the pending ${e.body.redeem !== undefined ? 'pick-up' : 'swap'}`;
+  if (!p || e.other_parent !== ref || kind !== (p.kind || 'swap')) return `other_parent must be the pending ${kind === 'swap' ? 'swap' : kind === 'pickup' ? 'take-home' : 'pick-up'}`;
   if (p.status !== 'pending') return `swap is ${p.status}`;
   if (e.at > p.expires_at) { p.status = 'expired'; return 'swap expired'; }
   if (e.author === p.by) return 'a station acks someone else\'s swap';
   if (!owner(ctx, e.author)) return 'station is not a member';
   if (p.station !== 'any' && p.station !== e.author) return 'this swap waits for another station';
   p.status = 'running';                       // its own reservation is released while it runs
-  const why = p.kind === 'redeem' ? runRedeem(ctx, p.e, e) : runSwap(ctx, p.e, ms(e.at), e);
+  const why = p.kind === 'redeem' ? runRedeem(ctx, p.e, e) : p.kind === 'pickup' ? runPickup(ctx, p.e, e) : runSwap(ctx, p.e, ms(e.at), e);
   if (why) { p.status = 'pending'; p.last_error = why; return why; }
   p.status = 'done'; p.done_at = e.at; p.station_ack = e._hash; p.acked_by = e.author;
   return '';
@@ -842,6 +847,11 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
   const tolPct = b.tolerance_pct === undefined ? maxTol : b.tolerance_pct;
   if (!Number.isFinite(tolPct) || tolPct < 0 || tolPct > maxTol) return `swap: tolerance_pct 0..${maxTol}`;
   const tol = tolPct / 100;
+  if (b.take !== undefined && typeof b.take !== 'boolean') return 'swap: take is true/false';
+  if (b.deliver !== undefined && typeof b.deliver !== 'boolean') return 'swap: deliver is true/false';
+  if (b.take && b.station === undefined) return 'swap: take needs a station (the goods come off its shelf)';
+  const maxDeliver = R.trade?.delivery_max_days ?? 7;
+  if (b.delivery_days !== undefined && !(Number.isFinite(b.delivery_days) && b.delivery_days > 0 && b.delivery_days <= maxDeliver)) return `swap: delivery_days 0..${maxDeliver}`;
   const within = (x, y) => Math.abs(x - y) <= tol * Math.max(x, y);
   const val = (h, units) => marketOf(ctx, h.def).value * units;
   // planned moves (nothing changes until the whole swap fits)
@@ -917,7 +927,27 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
   partners.forEach((p, i) => { const why = acceptBarter(ctx, { ...e, at: iso(at), _hash: `${e._hash}:${i}` }, p.o, p.h, marketOf(ctx, p.h.def), p.legs, p.units); if (why) S.totals.swap_partner_skipped = (S.totals.swap_partner_skipped || 0) + 1; });   // planned above: cannot fail
   for (const p of fromPool) moveUnits(p.h, pool, me, p.units);
   for (const l of stored) moveUnits(l.h, me, pool, l.units);
-  if (ack) for (const l of stored) if (l.h.gsp === 'good') addStock(S, l.h, ack.author, l.units);   // handed in here, physically
+  // handed in here, physically — unless the goods are still at home (deliver): then they are owed, due in delivery_days
+  if (ack && !b.deliver) for (const l of stored) if (l.h.gsp === 'good') addStock(S, l.h, ack.author, l.units);
+  if (b.deliver) {
+    const due = iso(at + (b.delivery_days ?? R.trade?.delivery_days ?? 1) * DAY);
+    const owed = [...partners.flatMap(p => p.legs.map(l => ({ ...l, to: p.o.seller }))), ...stored.map(l => ({ ...l, to: ack ? ack.author : null }))].filter(l => l.h.gsp === 'good');
+    owed.forEach((l, i) => {
+      const id = `${e._hash}:d${i}`;
+      (S.deliveries || (S.deliveries = new Map())).set(id, { id, swap: e._hash, holding: l.h.id, def: l.h.def.id, name: l.h.title, units: l.units, from: me, to: l.to, pool: l.to === null || l.to === (ack && ack.author) ? pool : null,
+        at: iso(at), due_by: due, status: 'owed', courier: null, history: [{ status: 'owed', at: iso(at), by: me }], loc: (ack || e).loc || null });
+    });
+  }
+  // take: the goods I got that lie on this station's shelf leave with me now (the vouchers stay mine)
+  const taken = [];
+  if (ack && b.take) for (const g of [...partners.map(p => ({ h: p.h, units: p.units })), ...fromPool]) {
+    if (g.h.gsp !== 'good') continue;
+    const n = Math.min(g.units, stockAt(S, g.h.id, ack.author));
+    if (n <= 0) continue;
+    addStock(S, g.h, ack.author, -n);
+    taken.push({ holding: g.h.id, def: g.h.def.id, units: n });
+    (S.pickups || (S.pickups = [])).push({ id: `${e._hash}:take:${g.h.id}`, by: me, holding: g.h.id, def: g.h.def.id, units: n, station: ack.author, at: ack.at, loc: ack.loc || null, with_swap: e._hash });
+  }
   const wl = S.wishes.get(me);
   for (const p of fromPool) if (wl?.has(p.h.def.id)) { const wsh = wl.get(p.h.def.id); wsh.units -= p.units; if (wsh.units <= 0) wl.delete(p.h.def.id); }
   const leg = (h, units) => ({ holding: h.id, def: h.def.id, units, value: marketOf(ctx, h.def).value });
@@ -926,6 +956,7 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
     gave: [...partners.flatMap(p => p.legs.map(l => ({ ...leg(l.h, l.units), to: p.o.seller }))), ...stored.map(l => ({ ...leg(l.h, l.units), to: pool }))],
     got: [...partners.map(p => ({ ...leg(p.h, p.units), from: p.o.seller, offer: p.o.id })), ...fromPool.map(p => ({ ...leg(p.h, p.units), from: pool, stocked_at: stationsOf(S, p.h.id) }))],
     measured: { give: G, take: W }, partners: partners.length, pool_in: poolIn, pool_out: poolOut,
+    ...(b.deliver ? { deliveries: [...(S.deliveries?.values() || [])].filter(d => d.swap === e._hash).map(d => d.id) } : {}), ...(taken.length ? { taken } : {}),
   });
   return '';
 }
@@ -1020,6 +1051,97 @@ function runRedeem(ctx, e, ack) {
   return '';
 }
 
+// ---- take home and keep (user 2026-12-08: "Icecream and Bicycle (I'll burn the icecream voucher - eat it) and the
+// Bicycle will be my good as long as I possess it and I can re-trade it for something later")
+//   pickup {holding, units, station, days?}: waits (units reserved) until that station acks {pickup}; the good leaves its
+//   shelf, the voucher stays mine. redeem burns (eaten); pickup keeps (a bicycle); swap {take: true} does it at once.
+function applyPickup(ctx, e) {
+  const { S } = ctx;
+  const b = e.body, h = S.holdings.get(b.holding);
+  if (!owner(ctx, e.author)) return 'author is not a member';
+  if (!h || h.revoked) return 'no such holding';
+  if (h.gsp !== 'good' || h.obligation) return 'only Goods are taken from a shelf';
+  if (!h.minted) return 'a new Good is taken only after it is attested';
+  if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, e.author) - reserved(S, h.id, e.author) < b.units) return 'not enough free units';
+  if (typeof b.station !== 'string' || !(b.station === 'any' || ID_RE.test(b.station)) || b.station === e.author) return "pickup: station is someone else's id or 'any'";
+  if (b.station !== 'any' && stockAt(S, h.id, b.station) < b.units) return `that station holds only ${stockAt(S, h.id, b.station)}`;
+  const days = b.days === undefined ? 1 : b.days;
+  if (!Number.isFinite(days) || days <= 0 || days > 30) return 'pickup: days 0..30';
+  (S.pending_swaps || (S.pending_swaps = new Map())).set(e._hash, { id: e._hash, kind: 'pickup', e, by: e.author, station: b.station, status: 'pending', at: e.at,
+    expires_at: iso(ms(e.at) + days * DAY), give: [{ holding: h.id, units: b.units }], holding: h.id, def: h.def.id, units: b.units, loc: e.loc || null });
+  return '';
+}
+function runPickup(ctx, e, ack) {
+  const { S } = ctx;
+  const me = e.author, b = e.body, h = S.holdings.get(b.holding);
+  if (!h || h.revoked) return 'no such holding';
+  if (unitsOf(h, me) < b.units) return 'not enough units';
+  if (stockAt(S, h.id, ack.author) < b.units) return `this station holds only ${stockAt(S, h.id, ack.author)} of it`;
+  addStock(S, h, ack.author, -b.units);
+  (S.pickups || (S.pickups = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: b.units, station: ack.author, station_ack: ack._hash, at: ack.at, loc: ack.loc || null });
+  return '';
+}
+
+// ---- deliveries (user 2026-12-08: "barter them online by my side in the Station: I get the goods for real … but I
+// don't have by hand my goods … I have one day to send the real goods via Courier service or by myself … In the courier
+// service I show the QR of the voucher that is no longer in my possession so the courier service can read it and update
+// its status. In case I don't send in time … rating penalty.")
+//   swap {deliver: true, delivery_days?} → S.deliveries: one per Good I gave, owed to the partner or to the acking station
+//   (null: any station of the pool). courier {delivery, status}: picked_up (a courier, not the sender), delivered (the
+//   receiver, or the courier who picked it up when the receiver is named). Delivered to a station → on its shelf.
+//   Not handed over by due_by → late: promise −ratings.late_delivery. Still not delivered delivery_fail_days later →
+//   failed: the one holding it (sender, or the courier) loses promise again; the receiver can open a dispute.
+const DELIVERY_OPEN = new Set(['owed', 'late', 'picked_up']);
+function applyCourier(ctx, e) {
+  const { S } = ctx;
+  const b = e.body, d = S.deliveries?.get(b.delivery);
+  const me = e.author;
+  if (!owner(ctx, me)) return 'author is not a member';
+  if (!d) return 'no such delivery';
+  if (!DELIVERY_OPEN.has(d.status)) return `the delivery is ${d.status}`;
+  if (me === d.from) return 'the sender does not confirm their own delivery: the courier or the receiver does';
+  const at = e.at;
+  if (b.status === 'picked_up') {
+    if (d.status === 'picked_up') return 'already picked up';
+    if (me === d.to) return 'the receiver confirms delivered, not picked_up';
+    d.courier = me; d.picked_at = at; d.on_time = at <= d.due_by || d.on_time === true;
+    d.status = 'picked_up';
+  } else if (b.status === 'delivered') {
+    const ok = d.to ? (me === d.to || me === d.courier) : true;
+    if (!ok) return 'delivered is confirmed by the receiver or by the courier who picked it up';
+    if (d.to === null && me === d.courier) return 'to any station: the station that receives it confirms';
+    const h = S.holdings.get(d.holding);
+    const station = d.to === null ? me : d.pool && d.to ? d.to : null;   // to a station's shelf, or into a person's hands
+    if (station && h) {
+      const room = outstanding(h) - stationsOf(S, h.id).reduce((a, x) => a + x.units, 0);
+      if (room > 0) addStock(S, h, station, Math.min(room, d.units));
+    }
+    d.status = 'delivered'; d.delivered_at = at; d.delivered_to = station || d.to; d.late = d.late || (!d.on_time && at > d.due_by);
+  } else return 'courier: status picked_up | delivered';
+  d.history.push({ status: b.status, at, by: me, ...(b.note ? { note: String(b.note).slice(0, 200) } : {}), loc: e.loc || null });
+  return '';
+}
+function deliveryTimer(ctx, d, at) {
+  const { S, R, ratings } = ctx;
+  const pen = R.ratings?.late_delivery ?? 1;
+  if (d.status === 'owed' && ms(d.due_by) <= at) {
+    d.status = 'late'; d.late = true;
+    ratings.bump(d.from, 'promise', -pen, `late delivery: ${d.name} ×${d.units}`);
+    for (const to of [d.from, d.to].filter(Boolean)) S.notices.push({ to, kind: 'delivery_late', delivery: d.id, holding: d.holding, units: d.units, at: d.due_by });
+    d.history.push({ status: 'late', at: d.due_by });
+    return;
+  }
+  const failAt = ms(d.due_by) + (R.trade?.delivery_fail_days ?? 7) * DAY;
+  if (DELIVERY_OPEN.has(d.status) && failAt <= at) {
+    const who = d.status === 'picked_up' ? d.courier : d.from;
+    d.status = 'failed';
+    ratings.bump(who, 'promise', -pen, `delivery failed: ${d.name} ×${d.units}`);
+    for (const to of [d.from, d.to, d.courier].filter(Boolean)) S.notices.push({ to, kind: 'delivery_failed', delivery: d.id, holding: d.holding, units: d.units, at: iso(failAt), text: 'open a dispute if the goods never came' });
+    d.history.push({ status: 'failed', at: iso(failAt) });
+  }
+}
+const deliveryDue = (R, d) => (d.status === 'owed' ? ms(d.due_by) : DELIVERY_OPEN.has(d.status) ? ms(d.due_by) + (R.trade?.delivery_fail_days ?? 7) * DAY : Infinity);
+
 // A ring is a closed barter among 2..max_legs parties (A gives B, B gives C, C gives A): anyone may post the
 // matcher's suggestion, every giver signs, and the last signature swaps all the vouchers at once — or nothing.
 function applyRing(ctx, e) {
@@ -1077,7 +1199,7 @@ const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militi
 // rule_change may edit any numeric/boolean leaf of the rules except these (identity of the money, the founders, the
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
-const RULE_BOUNDS = { 'ratings.point_value': [100, 1e8], 'ratings.max_points_per_event': [0, 100], 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
+const RULE_BOUNDS = { 'trade.delivery_days': [0.1, 30], 'trade.delivery_max_days': [1, 60], 'trade.delivery_fail_days': [1, 365], 'ratings.late_delivery': [0, 10], 'ratings.point_value': [100, 1e8], 'ratings.max_points_per_event': [0, 100], 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
   'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650],
   'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
 function ruleLeaf(R, p) {
@@ -1245,6 +1367,8 @@ export function voucherTrace(S, hid) {
   for (const r of S.rings?.values() || []) if (r.status === 'done') for (const l of has(r.legs)) out.push({ at: r.done_at, what: 'barter ring', from: l.from, to: l.to, units: l.units, loc: r.loc });
   for (const s of S.stock_log || []) if (s.holding === hid) out.push({ at: s.at, what: s.units > 0 ? 'stocked at a station' : 'taken out of a station', station: s.station, units: Math.abs(s.units), loc: s.loc });
   for (const p of S.package_log || []) for (const g of p.got) if (g.holding === hid && !g.obligation) out.push({ at: p.at, what: `monthly package ${p.month}`, from: g.from, to: p.person, units: g.units });
+  for (const p of S.pickups || []) if (p.holding === hid) out.push({ at: p.at, what: 'taken home from a station (kept)', by: p.by, station: p.station, units: p.units, loc: p.loc });
+  for (const d of S.deliveries?.values() || []) if (d.holding === hid) for (const x of d.history) out.push({ at: x.at, what: `delivery ${x.status.replace('_', ' ')}`, from: d.from, to: d.to || undefined, by: x.by, units: d.units, delivery: d.id, loc: x.loc || null });
   for (const r of S.redemptions || []) if (r.holding === hid) out.push({ at: r.at, what: r.how, by: r.by, station: r.station, provider: r.provider, units: r.units, loc: r.loc, burned: true });
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { holding: hid, def: h.def.id, name: h.title, gsp: h.gsp, issuer: h.author, units: h.units, outstanding: outstanding(h), burned: h.units - outstanding(h),
@@ -1263,6 +1387,8 @@ export function personView(S, id) {
     holdings: [...S.holdings.values()].filter(h => h.owners.has(id)).map(h => ({ id: h.id, def: h.def.id, name: h.title, gsp: h.gsp, units: h.owners.get(id), value: S.market.get(h.def.id)?.value, minted: h.minted, deliver_by: h.deliver_by || h.due_by || null, author: h.author, stocked_at: stationsOf(S, h.id), ...(h.obligation ? { obligation: true, month: h.month } : {}) })),
     package: { current: packageOf(S, S.persons.get(id)?.region), log: (S.package_log || []).filter(x => x.person === id).slice(-12) },
     redemptions: (S.redemptions || []).filter(r => r.by === id || r.provider === id).slice(-50),
+    pickups: (S.pickups || []).filter(p => p.by === id || p.station === id).slice(-50),
+    deliveries: [...(S.deliveries?.values() || [])].filter(d => d.from === id || d.to === id || d.courier === id).slice(-50),
     pending: [...(S.pending_swaps?.values() || [])].filter(p => p.by === id && p.status === 'pending').map(({ e, ...p }) => p),
     offers: [...S.offers.values()].filter(o => o.seller === id && o.open && (!S.as_of || o.expires_at >= S.as_of)),
     measured_value: measured,

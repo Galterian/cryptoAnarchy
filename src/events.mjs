@@ -36,7 +36,9 @@ export const EVENT_TYPES = {
   ring_sign: ['ring'],
   swap: ['give', 'want'],
   station_ack: [],                        // body.swap or body.redeem: a station runs a waiting swap / hands out a pick-up
-  redeem: ['holding', 'units'],            // the good is taken out (pick-up at a station) or consumed, the service received: burned
+  redeem: ['holding', 'units'],
+  pickup: ['holding', 'units', 'station'], // take a Good home from a station's shelf and keep it: the voucher stays mine (re-trade it later)
+  courier: ['delivery', 'status'],         // a courier (or the receiver) updates a delivery owed after an online swap: picked_up | delivered            // the good is taken out (pick-up at a station) or consumed, the service received: burned
   station_stock: ['holding', 'units'],     // a station: units of a Good physically put in (+) or taken out (−) of it                   // a giver of a ring agrees (other_parent = the ring); the last signature executes it
   burn: ['holding', 'units'],            // consume / destroy a GSP
   exit: ['amount'],                      // move value out of the system (counts as burning a long-lifespan GSP)

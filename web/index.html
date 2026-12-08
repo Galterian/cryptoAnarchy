@@ -36,10 +36,11 @@
       <div class="panel"><h3>Notices</h3><div id="notices"></div></div>
       <div class="panel"><h3>My open offers</h3><div id="myOffers"></div></div>
       <div class="panel"><h3>Monthly package <span class="muted small">(voted by governance: goods and services from the common pool, infrastructure hours I owe)</span></h3><div id="package"></div></div>
+      <div class="panel"><h3>Deliveries <span class="muted small">(goods bartered online, sent within the retention period by courier or by hand — show the QR to the courier)</span></h3><div id="deliveries"></div></div>
       <div class="panel"><h3>Used vouchers <span class="muted small">(eaten, picked up, service received, obligation done: burned — the chain completes)</span></h3><div id="redemptions"></div></div>
       <div class="panel">
-        <h3>Scan <span class="muted small">(a voucher QR: check it · a swap or pick-up QR: this node is the station and exchanges / hands it out)</span></h3>
-        <textarea id="scanText" rows="3" placeholder="cryptoanarchy:voucher:{…}  ·  cryptoanarchy:swap:{…}  ·  cryptoanarchy:pickup:{…}" style="width:100%"></textarea>
+        <h3>Scan <span class="muted small">(a voucher QR: check it · a swap or pick-up QR: this node is the station · a delivery QR: this node is the courier or the receiver)</span></h3>
+        <textarea id="scanText" rows="3" placeholder="cryptoanarchy:voucher:{…}  ·  cryptoanarchy:swap:{…}  ·  cryptoanarchy:pickup:{…}  ·  cryptoanarchy:delivery:{…}" style="width:100%"></textarea>
         <div class="row"><button id="scanCheck">Check</button> <button id="scanCam" class="hidden">Scan with camera</button> <span id="scanResult" class="small"></span></div>
         <video id="scanVideo" class="hidden" playsinline muted style="width:100%;max-height:260px"></video>
       </div>
