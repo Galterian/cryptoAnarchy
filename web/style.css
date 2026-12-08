@@ -20,6 +20,11 @@ footer { padding: 10px 16px 18px; }
 .tab { display: none; }
 .tab.active { display: block; }
 .hidden { display: none !important; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--accent); }
+tr.grp td { background: var(--surface-2); font-weight: 600; cursor: pointer; font-size: 12px; padding-top: 6px; }
+.ttools { display: flex; gap: 6px; margin: 0 0 6px; flex-wrap: wrap; }
+.ttools .tsearch { flex: 1; min-width: 120px; }
 .muted { color: var(--ink-3); }
 .small { font-size: 12px; }
 .mono, code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }

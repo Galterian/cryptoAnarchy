@@ -460,7 +460,7 @@ function applyEvent(ctx, e) {
         ...(legs.length ? { barter: legs.map(l => ({ holding: l.h.id, def: l.h.def.id, units: l.units, value: marketOf(ctx, l.h.def).value })) } : {}) });
       const wl = S.wishes.get(me);
       if (wl?.has(h.def.id)) { const wsh = wl.get(h.def.id); wsh.units -= b.units; if (wsh.units <= 0) wl.delete(h.def.id); }
-      if (o.price === 0 && h.gsp === 'service') ratings.bump(o.seller, 'social', 1, 'service given away');
+      if (o.price === 0 && h.gsp === 'service') ratings.bump(o.seller, 'social', valuePoints(R, m.value * b.units, 'service_gift'), `gave away ${h.title} ×${b.units}`);
       return '';
     }
     case 'wish': {
@@ -482,7 +482,9 @@ function applyEvent(ctx, e) {
       if (h.gsp === 'good' && !h.minted) return 'a new Good is given only after it is attested';
       moveUnits(h, me, b.to, b.units);
       const value = marketOf(ctx, h.def).value * b.units;
-      ratings.bump(me, isPool(b.to) ? 'common_good' : 'social', 1, isPool(b.to) ? 'gave vouchers to the common pool' : 'gave vouchers away');
+      const kind = isPool(b.to) ? (isInfraEffort(h.def) ? 'infrastructure' : 'pool_gift') : h.gsp === 'service' ? 'service_gift' : 'gift';
+      ratings.bump(me, kind === 'infrastructure' ? 'infrastructure' : isPool(b.to) ? 'common_good' : 'social', valuePoints(R, value, kind),
+        `${kind === 'infrastructure' ? 'infrastructure effort' : 'gave'} ${h.title} ×${b.units} (≈ ${glText(value)} gL) ${isPool(b.to) ? `to ${b.to}` : 'away'}`);
       (S.gifts || (S.gifts = [])).push({ id: e._hash, from: me, to: b.to, holding: h.id, def: h.def.id, units: b.units, value, at: e.at, loc: e.loc || null });
       return '';
     }
@@ -496,7 +498,7 @@ function applyEvent(ctx, e) {
       if (!owner(ctx, b.to) && !isPool(b.to)) return 'unknown recipient';
       if (!Number.isInteger(b.amount) || b.amount < 1) return 'bad amount';
       if (!pay(ctx, me, b.to, b.amount, at, e._hash)) return 'not enough golden Lions';
-      if (isPool(b.to)) ratings.bump(me, 'common_good', 1, 'gave to the common pool');
+      if (isPool(b.to)) ratings.bump(me, 'common_good', valuePoints(R, b.amount, 'pool_gift'), `gave ${glText(b.amount)} gL to ${b.to}`);
       (S.transfers || (S.transfers = [])).push({ id: e._hash, from: me, to: b.to, amount: b.amount, at: e.at, loc: e.loc || null, memo: String(b.memo || '').slice(0, 200) });
       return '';
     }
@@ -574,7 +576,7 @@ function applyEvent(ctx, e) {
       if (!Number.isInteger(b.value) || b.value < G.vote_min || b.value > G.vote_max) return `vote ${G.vote_min}..${G.vote_max}`;
       if (b.value < 0 && !String(b.comment || '').trim()) return 'a minus vote needs a comment';
       p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at });
-      ratings.bump(me, 'common_good', 0.2, 'voted');
+      ratings.bump(me, 'governance', ratingConfig(R).governance.vote, 'voted');
       return '';
     }
     case 'dispute': {
@@ -641,6 +643,29 @@ function defaultPromise(ctx, h, at) {
 // ---- barter (settlement 'barter') ------------------------------------------------------------------------------
 // The value of each side is MEASURED in gL (market values), never paid. A seller who asks clearly more than the
 // value they give is the barter form of §2 speculation: no fee (there is no money), the greedy Param is raised.
+// Rating points bound to value (user 2026-12-08: "bind the infrastructure effort, gifts and governance activities with
+// rating value"). A gift or infrastructure effort earns value / point_value points (default: one labour hour =
+// start_pack.amount / 168), at most max_points_per_event, times its kind's weight; the rich gain slower (ratings.mjs).
+// Governance acts earn fixed values. All in rules.ratings.
+const RATING_DEFAULTS = {
+  max_points_per_event: 8,
+  weights: { infrastructure: 1.5, pool_gift: 1, gift: 1, service_gift: 1.2 },
+  governance: { vote: 0.2, proposal_passed: 1, officer_elected: 1 },
+};
+export function ratingConfig(R) {
+  const c = R.ratings || {};
+  return {
+    point_value: c.point_value || Math.round(R.start_pack.amount / 168), max_points_per_event: c.max_points_per_event ?? RATING_DEFAULTS.max_points_per_event,
+    weights: { ...RATING_DEFAULTS.weights, ...(c.weights || {}) }, governance: { ...RATING_DEFAULTS.governance, ...(c.governance || {}) },
+  };
+}
+export function valuePoints(R, value, kind) {
+  const c = ratingConfig(R);
+  return Math.round(Math.min(c.max_points_per_event, Math.max(0, value) / c.point_value) * (c.weights[kind] ?? 1) * 1000) / 1000;
+}
+export const isInfraEffort = (def) => def?.repo === 'infrastructure' || def?.raw?.voucher === 'infrastructure_participation';
+const glText = (minor) => (minor / 100).toFixed(2);
+
 function measure(ctx, legs) { return legs.reduce((a, l) => a + marketOf(ctx, l.h.def).value * l.units, 0); }
 
 function acceptBarter(ctx, e, o, h, m, legs, units) {
@@ -657,8 +682,10 @@ function acceptBarter(ctx, e, o, h, m, legs, units) {
     // both sides are measured by the trade: the bought voucher at what was given, each given voucher at its share
     m.month.units += units; m.month.total += give;
     for (const l of legs) { const lm = marketOf(ctx, l.h.def); lm.month.units += l.units; lm.month.total += Math.round(take * (lm.value * l.units) / Math.max(1, give)); }
-  } else if (h.gsp === 'service') ratings.bump(o.seller, 'social', 1, 'service given away');
-  else ratings.bump(o.seller, 'social', 0.5, 'gave a voucher away');
+  } else {
+    const kind = h.gsp === 'service' ? 'service_gift' : 'gift';
+    ratings.bump(o.seller, 'social', valuePoints(R, take, kind), `gave away ${h.title} ×${units} (≈ ${glText(take)} gL)`);
+  }
   if (h.gsp === 'promise') { h.paid_with = h.paid_with || new Map(); h.paid_with.set(me, [...(h.paid_with.get(me) || []), ...legs.map(l => ({ holding: l.h.id, units: l.units }))]); }
   o.units_left -= units;
   if (!o.units_left) o.open = false;
@@ -868,7 +895,7 @@ const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militi
 // rule_change may edit any numeric/boolean leaf of the rules except these (identity of the money, the founders, the
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
-const RULE_BOUNDS = { 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
+const RULE_BOUNDS = { 'ratings.point_value': [100, 1e8], 'ratings.max_points_per_event': [0, 100], 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
   'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650],
   'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
 function ruleLeaf(R, p) {
@@ -930,6 +957,7 @@ function closeProposal(ctx, p, at) {
   p.status = p.tally.verdict;
   if (p.status !== 'passed') return;
   const b = p.body;
+  ctx.ratings.bump(p.author, 'governance', ratingConfig(R).governance.proposal_passed, `proposal passed: ${b.kind.replace(/_/g, ' ')}`);
   if (b.kind === 'pool_spend' || b.kind === 'project_funding') {
     const to = S.holdings.has(b.to) ? S.holdings.get(b.to).author : b.to;
     if (barter(R)) {
@@ -943,6 +971,7 @@ function closeProposal(ctx, p, at) {
     if (p.paid) ctx.ratings.bump(to, 'common_good', 2, 'runs a common-pool project');
   } else if (b.kind === 'officer_election') {
     S.officers.push({ role: b.role, person: b.person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || 365) * DAY), proposal: p.id });
+    ctx.ratings.bump(b.person, 'governance', ratingConfig(R).governance.officer_elected, `elected ${b.role.replace(/_/g, ' ')}`);
   } else if (b.kind === 'militia_mandate') {
     // §6 / discussion 1.4: a very temporary, voted authorisation — recorded, visible to all, expires by itself.
     S.mandates.push({ region: p.region, purpose: String(b.purpose || ''), from: iso(at), until: iso(at + b.days * DAY), proposal: p.id });

@@ -24,7 +24,7 @@ export function cardFor(S, holdingId, { by, network = 'global' } = {}) {
   if (!h) return null;
   const card = {
     schema: CARD_SCHEMA, net: network, holding: h.id, def: h.def.repo ? `${h.def.repo}/${h.def.id}` : h.def.id,
-    name: h.title, voucher: h.def.voucher || h.gsp, units: h.owners.get(by) || 0,
+    name: h.title, voucher: h.def.voucher || h.def.raw?.voucher || h.gsp, units: h.owners.get(by) || 0,
     value: S.market.get(h.def.id)?.value ?? null, by, as_of: S.as_of,
   };
   if (h.loc && Number.isFinite(h.loc.lat) && Number.isFinite(h.loc.lon)) card.loc = { lat: round(h.loc.lat), lon: round(h.loc.lon) };

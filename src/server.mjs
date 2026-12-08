@@ -72,7 +72,7 @@ export function views(node) {
         wishes: [...S.wishes].flatMap(([who, wl]) => [...wl.values()].map(w => ({ ...w, who, who_name: name(who) }))),
       });
     },
-    catalog(repo) { return node.catalog().list(repo || undefined).map(d => ({ ...d, raw: d.raw })); },
+    catalog(repo) { const c = node.catalog(); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d) })); },
     map() {
       const { S, events, profiles } = st();
       const pts = points(events, S);

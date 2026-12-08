@@ -34,7 +34,7 @@
           "genesis_officers": [],
           "note": "chaosD6 PROPOSAL_VOTES rules: n ≥ min_votes, > pass_pct weighted positive; a minus vote needs a comment; no voting on your own proposal"
         },
-        "ratings": { "trade_prior_stars": 3, "trade_prior_weight": 5, "greedy_raw_material_value": 10000000 },
+        "ratings": {"trade_prior_stars":3,"trade_prior_weight":5,"greedy_raw_material_value":10000000,"point_value":1369,"max_points_per_event":8,"weights":{"infrastructure":1.5,"pool_gift":1,"gift":1,"service_gift":1.2},"governance":{"vote":0.2,"proposal_passed":1,"officer_elected":1},"score_weights":{"trade":0.25,"promise":0.2,"social":0.15,"common_good":0.15,"infrastructure":0.1,"governance":0.1,"disputes":0.05},"note":"Gifts and infrastructure effort earn value / point_value rating points (point_value = one labour hour = start_pack.amount / 168), at most max_points_per_event, times the weight of their kind. Governance acts earn fixed values."},
         "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" }
       }
     }

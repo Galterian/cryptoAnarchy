@@ -53,9 +53,69 @@ const S = { me: null, state: null, map: null, names: new Map(), demo: false, cat
 const nameOf = (id) => (id ? S.names.get(id) || (String(id).startsWith('pool:') ? id : String(id).slice(0, 10) + '…') : '—');
 const who = (id) => `<span title="${esc(id)}">${esc(nameOf(id))}</span>`;
 const shortHash = (h) => `<code title="${esc(h)}">${esc(String(h || '').slice(0, 10))}</code>`;
-const table = (cols, rows, empty = 'nothing yet') => rows.length
-  ? `<table><thead><tr>${cols.map(c => `<th class="${c.n ? 'n' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
-  : `<div class="empty">${esc(empty)}</div>`;
+// ---- tables: click a header to sort (again: reverse, a third time: off), search, groups -------------------------------
+// opts: { group: row → "Industry · Electronics" | "Goods · Food" …, searchMin (6: rows before a search box shows), key }
+// Groups come from the definitions (catalog.group): Industry · <industry>, Goods / Services · <category>,
+// Infrastructure · <domain>, Projects · <category>. A group header folds its rows; the select shows one group only.
+const TBL = new Map();   // key → { cols, rows, empty, opts, sort, q, only, closed }
+const strip = (h) => String(h ?? '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+const sortKey = (c, r) => {
+  if (c.s) return c.s(r);
+  const t = strip(c.f(r));
+  if (!c.n) return t.toLowerCase();
+  const m = t.replace(/[\s,]/g, '').match(/-?\d+(\.\d+)?/);
+  return m ? Number(m[0]) : -Infinity;
+};
+function table(cols, rows, empty = 'nothing yet', opts = {}) {
+  const key = opts.key || `${cols.map(c => c.h).join('|')}|${empty}`;
+  const t = TBL.get(key) || { sort: null, q: '', only: '', closed: new Set() };
+  Object.assign(t, { cols, rows, empty, opts });
+  TBL.set(key, t);
+  if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
+  const groups = opts.group ? [...new Set(rows.map(opts.group))].sort() : [];
+  if (t.only && !groups.includes(t.only)) t.only = '';
+  const search = rows.length >= (opts.searchMin ?? 6);
+  const tools = (search || groups.length > 1) ? `<div class="ttools">${search ? `<input class="tsearch" type="search" placeholder="search ${rows.length}…" value="${esc(t.q)}">` : ''}${groups.length > 1
+    ? `<select class="tgroup"><option value="">all groups (${groups.length})</option>${groups.map(g => `<option${g === t.only ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>` : '';
+  return `<div class="tbl" data-tbl="${esc(key)}">${tools}<div class="tbody">${tableBody(t)}</div></div>`;
+}
+function tableBody(t) {
+  const { cols, opts } = t;
+  const terms = t.q.toLowerCase().split(/\s+/).filter(Boolean);
+  let rows = t.rows.map(r => ({ r, g: opts.group ? opts.group(r) : '' }));
+  if (t.only) rows = rows.filter(x => x.g === t.only);
+  if (terms.length) rows = rows.filter(x => { const hay = `${x.g} ${cols.map(c => strip(c.f(x.r))).join(' ')}`.toLowerCase(); return terms.every(q => hay.includes(q)); });
+  if (t.sort && cols[t.sort.i]) { const c = cols[t.sort.i]; rows = rows.map(x => ({ ...x, k: sortKey(c, x.r) })).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0) * t.sort.dir); }
+  if (opts.group) rows.sort((a, b) => (a.g < b.g ? -1 : a.g > b.g ? 1 : 0));   // stable: the column order stays inside a group
+  const count = new Map(); for (const x of rows) count.set(x.g, (count.get(x.g) || 0) + 1);
+  const head = `<thead><tr>${cols.map((c, i) => `<th class="${c.n ? 'n' : ''}${c.h ? ' sortable' : ''}" data-sort="${i}" title="${c.h ? 'sort' : ''}">${esc(c.h)}${t.sort?.i === i ? (t.sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>`;
+  let body = '', last = null;
+  for (const x of rows) {
+    if (opts.group && x.g !== last) { last = x.g; body += `<tr class="grp" data-grp="${esc(x.g)}"><td colspan="${cols.length}">${t.closed.has(x.g) ? '▸' : '▾'} ${esc(x.g)} <span class="muted small">${count.get(x.g)}</span></td></tr>`; }
+    if (opts.group && t.closed.has(x.g)) continue;
+    body += `<tr>${cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(x.r)}</td>`).join('')}</tr>`;
+  }
+  return `<table>${head}<tbody>${body || `<tr><td colspan="${cols.length}" class="empty">no match</td></tr>`}</tbody></table>`;
+}
+const redraw = (box) => { const t = TBL.get(box.dataset.tbl); if (t) box.querySelector('.tbody').innerHTML = tableBody(t); };
+document.addEventListener('click', (ev) => {
+  const box = ev.target.closest?.('.tbl');
+  const t = box && TBL.get(box.dataset.tbl);
+  if (!t) return;
+  const th = ev.target.closest('th[data-sort]'), gr = ev.target.closest('tr.grp');
+  if (th && t.cols[Number(th.dataset.sort)]?.h) { const i = Number(th.dataset.sort); t.sort = t.sort?.i !== i ? { i, dir: 1 } : t.sort.dir > 0 ? { i, dir: -1 } : null; redraw(box); }
+  else if (gr) { const g = gr.dataset.grp; if (t.closed.has(g)) t.closed.delete(g); else t.closed.add(g); redraw(box); }
+});
+document.addEventListener('input', (ev) => { if (!ev.target.matches?.('.tbl .tsearch')) return; const box = ev.target.closest('.tbl'); TBL.get(box.dataset.tbl).q = ev.target.value; redraw(box); });
+document.addEventListener('change', (ev) => { if (!ev.target.matches?.('.tbl .tgroup')) return; const box = ev.target.closest('.tbl'); TBL.get(box.dataset.tbl).only = ev.target.value; redraw(box); });
+// row buttons: one delegated click per data-<name> (tables re-render their rows when sorted or searched)
+const ACTIONS = {};
+const onData = (name, fn) => { ACTIONS[name] = fn; };
+document.addEventListener('click', (ev) => {
+  for (const [name, fn] of Object.entries(ACTIONS)) { const b = ev.target.closest?.(`[data-${name}]`); if (b && !b.disabled) { fn(b); return; } }
+});
+// the group of a definition id (catalog.group on the node: Industry · Electronics, Goods · Food …)
+const groupOfDef = (id) => S.catalogById?.get(id)?.group || 'Other';
 
 // ---- tabs ----
 const loaded = {};
@@ -73,6 +133,7 @@ window.addEventListener('hashchange', showTab);
 async function boot() {
   const [me, state, map, catalog] = await Promise.all([api('me'), api('state'), api('map'), api('catalog').catch(() => [])]);
   S.me = me; S.state = state; S.map = map; S.catalog = catalog;
+  S.catalogById = new Map(catalog.map(d => [d.id, d]));
   setupScan();
   S.marketValue = new Map((state.market || []).map(m => [m.id, m.value]));
   for (const p of map.persons) S.names.set(p.id, p.name);
@@ -154,18 +215,19 @@ async function drawWallet(id) {
     { h: 'minted', f: h => (h.minted ? day(h.minted) : h.gsp === 'good' ? '<span class="flag yellow">awaiting attests</span>' : '—') },
     { h: 'id', f: h => shortHash(h.id) },
     { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">sell</button> <button class="small" data-qr="${esc(h.id)}">QR</button>` },
-  ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings')}</div>`;
-  $$('[data-sell]').forEach(b => b.onclick = () => prefill('offer', { holding: b.dataset.sell }));
-  $$('[data-give]').forEach(b => b.onclick = () => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
-  $$('[data-qr]').forEach(b => b.onclick = () => openQr(b.dataset.qr));
+  ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings', { group: h => groupOfDef(h.def) })}</div>`;
+  onData('sell', b => prefill('offer', { holding: b.dataset.sell }));
+  onData('give', b => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
+  onData('qr', b => openQr(b.dataset.qr));
 
   const r = w.ratings || {};
-  const params = ['trade', 'promise', 'social', 'common_good', 'disputes', 'greedy', 'honesty', 'aggression'];
+  const RATING_HELP = { social: 'gifts to people: points bound to their gL value', common_good: 'gifts to the common pool, pool projects', infrastructure: 'infrastructure effort (road-work hours …) given to the pool: 1.5 points per labour hour of value', governance: 'votes, passed proposals, elected officers' };
+  const params = ['trade', 'promise', 'social', 'common_good', 'infrastructure', 'governance', 'disputes', 'greedy', 'honesty', 'aggression'];
   const NEG = new Set(['greedy', 'aggression']);
   $('#ratings').innerHTML = `<div class="kv">${params.map(p => {
     const v = Number(r[p] || 0);
     const pct = Math.max(0, Math.min(100, Math.abs(v)));
-    return `<span class="k">${p.replace('_', ' ')}</span><div class="vote-row"><div class="bar ${NEG.has(p) || v < 0 ? 'neg' : ''}"><i style="width:${pct}%"></i></div><span class="mono">${Math.round(v * 10) / 10}</span></div>`;
+    return `<span class="k" title="${esc(RATING_HELP[p] || '')}">${p.replace('_', ' ')}</span><div class="vote-row"><div class="bar ${NEG.has(p) || v < 0 ? 'neg' : ''}"><i style="width:${pct}%"></i></div><span class="mono">${Math.round(v * 10) / 10}</span></div>`;
   }).join('')}<span class="k">score</span><b>${r.score ?? '—'}</b><span class="k">voting power</span><b>${r.voting_power ?? '—'}</b></div>
   ${(r.log || []).length ? `<details class="small"><summary class="muted">last changes (${r.log.length})</summary>${r.log.slice(-15).reverse().map(x => `<div>${esc(x.param)} ${x.delta > 0 ? '+' : ''}${x.delta} — ${esc(x.reason)}</div>`).join('')}</details>` : ''}`;
 
@@ -178,7 +240,7 @@ async function drawWallet(id) {
     B ? { h: 'in exchange', f: o => (o.want ? o.want.map(x => `${x.units}× ${esc(defName(x.def))} ${glb(valueOf(x.def) * x.units)}`).join(' + ') : '<span class="flag passed">gift</span>') }
       : { h: 'price', n: 1, f: o => gl(o.price) },
     { h: 'expires', f: o => day(o.expires_at) },
-  ], (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of), 'no open offers')}</div>`;
+  ], (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of), 'no open offers', { group: o => groupOfDef(o.def) })}</div>`;
 
   const sug = id ? [] : (S.me.suggestions || []);
   $('#suggestions').innerHTML = sug.length ? table([
@@ -188,8 +250,8 @@ async function drawWallet(id) {
       : { h: 'price', n: 1, f: s => `${gl(s.price)}${s.pay_with === 'barter' ? ' + barter' : ''}` },
     { h: 'km', n: 1, f: s => (s.distance_km === null || s.distance_km === undefined ? '—' : Math.round(s.distance_km)) },
     { h: '', f: (s, i) => (s.affordable ? `<button class="small" data-sug="${sug.indexOf(s)}">take</button>` : `<span class="muted small">${B ? 'I lack what it wants' : 'cannot afford'}</span>`) },
-  ], sug) : `<div class="empty">${id ? 'suggestions are shown for my own wallet' : 'no suggestions — add wishes to get matches (see also the Barter tab for rings)'}</div>`;
-  $$('[data-sug]', $('#suggestions')).forEach(b => b.onclick = () => {
+  ], sug, 'no suggestions', { group: s => groupOfDef(s.wish) }) : `<div class="empty">${id ? 'suggestions are shown for my own wallet' : 'no suggestions — add wishes to get matches (see also the Barter tab for rings)'}</div>`;
+  onData('sug', b => {
     const s = sug[Number(b.dataset.sug)];
     // give rows: take the units each want needs from my holdings of that def, oldest first
     const give = [];
@@ -201,10 +263,12 @@ async function drawWallet(id) {
 // ---- act forms: one spec per event type. Kinds: text, int, gl (gL → minor units), def, select:…, textarea,
 // check, wants (rows of catalog item + units), gives (rows of my holding + units). `only: 'barter'|'lions'` hides a
 // form in the other settlement.
-const defOptions = () => S.catalog.map(d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} · ${esc(d.repo)} (≈ ${nf.format(d.ref_value / 100)} gL)</option>`).join('');
+const optgroups = (items, groupOf, opt) => { const by = new Map(); for (const x of items) { const g = groupOf(x); if (!by.has(g)) by.set(g, []); by.get(g).push(x); }
+  return [...by.keys()].sort().map(g => `<optgroup label="${esc(g)}">${by.get(g).sort((a, b) => strip(opt(a)).localeCompare(strip(opt(b)))).map(opt).join('')}</optgroup>`).join(''); };
+const defOptions = () => optgroups(S.catalog, d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} (≈ ${nf.format(d.ref_value / 100)} gL)</option>`);
 // my vouchers; in the read-only demo the viewed wallet stands in, so the forms show something real
 const actWallet = () => (S.demo && S.viewWallet ? S.viewWallet : S.me.wallet);
-const myHoldingOptions = () => (actWallet().holdings || []).filter(h => h.units > 0).map(h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL) · ${esc(h.id.slice(0, 8))}</option>`).join('');
+const myHoldingOptions = () => optgroups((actWallet().holdings || []).filter(h => h.units > 0), h => groupOfDef(h.def), h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL) · ${esc(h.id.slice(0, 8))}</option>`);
 const ACTS = {
   offer: { help: () => (isBarter()
       ? 'Offer units of one of my vouchers in exchange for what I want (per unit), or give them away. The gL in brackets only measures.'
@@ -218,7 +282,7 @@ const ACTS = {
   accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
     fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives']],
     body: f => ({ offer: f.offer, units: f.units, ...(f.give.length ? { give: f.give } : {}) }), other: f => f.offer },
-  give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours.',
+  give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
   swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
@@ -492,7 +556,7 @@ async function renderMarket() {
   const draw = () => {
     const q = $('#offerFilter').value.trim().toLowerCase();
     const spec = $('#onlySpec').checked;
-    let rows = m.offers.filter(o => !q || `${o.title} ${o.def} ${o.seller_name} ${o.loc?.region || ''} ${(o.want || []).map(x => x.def).join(' ')}`.toLowerCase().includes(q));
+    let rows = m.offers.filter(o => !q || `${groupOfDef(o.def)} ${o.title} ${o.def} ${o.seller_name} ${o.loc?.region || ''} ${(o.want || []).map(x => x.def).join(' ')}`.toLowerCase().includes(q));
     if (spec) rows = rows.filter(o => (B ? greedy(o) : o.value && o.price > o.value * 1.1));
     rows.sort((a, b) => (a.at < b.at ? 1 : -1));
     $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
@@ -504,8 +568,8 @@ async function renderMarket() {
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
         { h: 'expires', f: o => day(o.expires_at) },
         { h: '', f: o => `<button class="small" data-take="${esc(o.id)}">take</button>` },
-      ], rows.slice(0, 400), 'no open offers');
-      $$('[data-take]', $('#offers')).forEach(b => b.onclick = () => {
+      ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-barter' });
+      onData('take', b => {
         const o = m.offers.find(x => x.id === b.dataset.take);
         const mine = (actWallet().holdings || []).filter(h => h.units > 0);
         const give = [];
@@ -526,8 +590,8 @@ async function renderMarket() {
       } },
       { h: 'expires', f: o => day(o.expires_at) },
       { h: '', f: o => `<button class="small" data-buy="${esc(o.id)}">buy</button>` },
-    ], rows.slice(0, 400), 'no open offers');
-    $$('[data-buy]', $('#offers')).forEach(b => b.onclick = () => prefill('accept', { offer: b.dataset.buy, units: 1 }));
+    ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-lions' });
+    onData('buy', b => prefill('accept', { offer: b.dataset.buy, units: 1 }));
   };
   $('#offerFilter').oninput = draw;
   $('#onlySpec').onchange = draw;
@@ -538,14 +602,14 @@ async function renderMarket() {
     { h: B ? 'measure' : 'value', n: 1, f: v => (B ? glb(v.value) : gl(v.value)) },
     { h: 'ref', n: 1, f: v => (B ? glb(catName.get(v.id)?.ref_value) : gl(catName.get(v.id)?.ref_value)) },
     { h: 'trend', f: v => spark((hist.get(v.id) || []).map(h => h.value).concat(v.value)) },
-  ], [...values.values()].sort((a, b) => a.id.localeCompare(b.id)), 'no market values');
+  ], [...values.values()].sort((a, b) => a.id.localeCompare(b.id)), 'no market values', { group: v => groupOfDef(v.id) });
   $('#wishes').innerHTML = table([
     { h: 'who', f: w => esc(w.who_name) },
     { h: 'wants', f: w => esc(catName.get(w.def)?.name || w.def) },
     { h: 'units', n: 1, f: w => w.units },
     { h: B ? 'worth at most' : 'max price', n: 1, f: w => (w.max_price ? (B ? glb(w.max_price) : gl(w.max_price)) : '—') },
     { h: 'since', f: w => day(w.at) },
-  ], m.wishes.sort((a, b) => (a.at < b.at ? 1 : -1)), 'no wishes');
+  ], m.wishes.sort((a, b) => (a.at < b.at ? 1 : -1)), 'no wishes', { group: w => groupOfDef(w.def) });
 }
 
 function spark(vals) {
@@ -577,7 +641,7 @@ async function drawBarter() {
   const rings = d.rings.filter(r => !onlyFair || r.fair);
   $('#ringCount').textContent = `${rings.length} of ${d.rings.length} suggested rings · ${d.open.length} open · settlement ${d.settlement}`;
   $('#rings').innerHTML = rings.length ? rings.map((r, i) => ringCard(r, i)).join('') : `<div class="empty">no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for</div>`;
-  $$('[data-propose]', $('#rings')).forEach(b => b.onclick = () => submitAct('ring', rings[Number(b.dataset.propose)].body, undefined, b.nextElementSibling));
+  onData('propose', b => submitAct('ring', rings[Number(b.dataset.propose)].body, undefined, b.nextElementSibling));
   $('#openRings').innerHTML = d.open.length ? d.open.map(r => {
     const names = r.parties.map(p => nameOf(p));
     return `<div class="ringcard">${ringSvg({ legs: r.legs, parties: r.parties, names })}<div>
@@ -587,7 +651,7 @@ async function drawBarter() {
       ${r.parties.includes(S.me.id) && !r.signed.includes(S.me.id) ? `<button class="small" data-sign="${esc(r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">${r.parties.includes(S.me.id) ? 'signed by me' : 'I am not a party'}</span>`}
     </div></div>`;
   }).join('') : '<div class="empty">no open rings</div>';
-  $$('[data-sign]', $('#openRings')).forEach(b => b.onclick = () => submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling));
+  onData('sign', b => submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling));
 }
 
 const legsList = (legs) => `<div class="small">${legs.map((l, i) => `<div><span class="legno">${i + 1}</span> ${esc(nameOf(l.from))} → ${esc(nameOf(l.to))}: ${esc(defName(l.def))} ×${l.units} ${glb(l.value)}</div>`).join('')}</div>`;
@@ -981,7 +1045,7 @@ function renderGovernance(st, props) {
       ${p.status === 'open' ? `<button class="small" data-vote="${esc(p.id)}">vote</button>` : ''}
     </div>`;
   }).join('') : '<div class="empty">no proposals</div>';
-  $$('[data-vote]').forEach(b => b.onclick = () => prefill('vote', { proposal: b.dataset.vote }));
+  onData('vote', b => prefill('vote', { proposal: b.dataset.vote }));
 
   const offList = Array.isArray(st.officers) ? st.officers : [];
   const mand = Array.isArray(st.mandates) ? st.mandates : [];

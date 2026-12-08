@@ -16,6 +16,7 @@ export const sha = (x) => crypto.createHash('sha256').update(canonicalJson(x)).d
 // ---- kinds ------------------------------------------------------------------------------------------------
 const GOOD_CATEGORIES = ['food', 'drink', 'clothing', 'housing', 'furniture', 'tools', 'vehicles', 'electronics', 'energy', 'health', 'education', 'art', 'raw_material', 'digital', 'household', 'other'];
 const SERVICE_CATEGORIES = ['care', 'beauty', 'repair', 'transport', 'education', 'health', 'household', 'digital', 'legal', 'creative', 'food', 'security', 'construction', 'other'];
+const PROJECT_CATEGORIES = ['energy', 'mobility', 'food', 'housing', 'education', 'health', 'water', 'culture', 'digital', 'environment', 'other'];
 const INFRA_DOMAINS = ['roads', 'police', 'healthcare', 'water', 'energy', 'education', 'transport', 'parks', 'waste', 'communications', 'housing', 'militia', 'justice', 'culture'];
 const SECTORS = ['agriculture', 'automotive', 'electronics', 'construction', 'textiles', 'energy', 'food_processing', 'chemicals', 'machinery', 'software', 'pharma', 'furniture', 'bicycles', 'printing'];
 export const REPO_OF_PREFIX = { good_: 'goods', svc_: 'services', infra_: 'infrastructure', ind_: 'industry', fac_: 'industry', prod_: 'industry', prj_: 'projects' };
@@ -51,7 +52,7 @@ export const KINDS = {
   products: { schema: 'ca.product/1', prefix: 'prod_', gsp: ['good', 'service'], fields: { ...common, ...priced, gsp: { t: 'enum', of: ['good', 'service'] }, industry: { t: 'id', prefix: 'ind_' },
     category: { t: 'enum', of: GOOD_CATEGORIES }, expiry_days: { t: 'int', min: 1, max: 36500, opt: true } } },
   projects: { schema: 'ca.project/1', prefix: 'prj_', gsp: ['promise'], fields: { ...common, ...priced, gsp: { t: 'enum', of: ['promise'] },
-    goal: { t: 'string', max: 600 }, promise: { t: 'object' }, funding: { t: 'object' }, party: { t: 'object' }, milestones: { t: 'array', opt: true },
+    category: { t: 'enum', of: PROJECT_CATEGORIES, opt: true }, goal: { t: 'string', max: 600 }, promise: { t: 'object' }, funding: { t: 'object' }, party: { t: 'object' }, milestones: { t: 'array', opt: true },
     social: { t: 'bool', opt: true }, scope: { t: 'enum', of: ['local', 'regional', 'central'], opt: true } } },
 };
 

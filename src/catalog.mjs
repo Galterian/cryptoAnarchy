@@ -17,6 +17,17 @@ export const REPOS = {
 };
 const GSP = new Set(['good', 'service', 'promise']);
 
+const title = (s) => String(s || 'other').replace(/[_-]+/g, ' ').replace(/^\w/, c => c.toUpperCase());
+const REPO_TITLE = { goods: 'Goods', services: 'Services', projects: 'Projects', infrastructure: 'Infrastructure', industry: 'Industry' };
+export function groupOf(d, industryById = () => null) {
+  if (!d) return 'Other';
+  if (d.repo === 'industry') {
+    const ind = d.raw?.schema === 'ca.industry/1' ? d : industryById(d.industry || d.raw?.industry);
+    return `Industry · ${ind ? ind.name : title(String(d.industry || d.raw?.industry || '').replace(/^ind_/, ''))}`;
+  }
+  return `${REPO_TITLE[d.repo] || title(d.repo)} · ${title(d.category || d.raw?.category || d.raw?.domain)}`;
+}
+
 /** Normalised view the ledger uses (economy.mjs reads only these fields). */
 export function normaliseDef(def, repo, sha256) {
   if (!def || typeof def.id !== 'string' || !GSP.has(def.gsp)) return null;
@@ -26,6 +37,7 @@ export function normaliseDef(def, repo, sha256) {
     lifespan: def.lifespan === 'long' ? 'long' : 'short', max_units: def.max_units || 1e6,
     deliver_days: def.promise?.deliver_days, delivers: def.promise?.delivers || null,
     raw_material: !!def.raw_material, unit: def.unit || 'unit', raw: def,
+    voucher: def.voucher || null, category: def.category || def.domain || null, industry: def.industry || null,
   };
 }
 
@@ -49,6 +61,8 @@ export function createCatalog() {
       return defs.get(`${ref.repo}/${ref.id}`) || null;
     },
     list(repo) { return [...defs.values()].filter(d => !repo || d.repo === repo); },
+    /** "Industry · Bicycles", "Goods · Food", "Services · Repair", "Infrastructure · Roads", "Projects · Energy" */
+    group(d) { return groupOf(d, (id) => defs.get(`industry/${id}`)); },
     size: () => defs.size,
   };
 }

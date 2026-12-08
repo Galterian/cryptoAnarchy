@@ -90,7 +90,7 @@ ok(baseRules.versions.at(-1).data.trade.settlement === 'barter', 'barter is the 
   const S = fold(w, rules);
   eq(S.holdings.get(cut._h).owners.get(ids[1].id), 1, 'service given away');
   ok(S.ratings.view(ids[0].id).social > 0, 'giving away raises social');
-  ok(S.ratings.view(ids[2].id).common_good > 0, 'giving to the pool raises common_good');
+  ok(S.ratings.view(ids[2].id).infrastructure > 0, 'road work given to the pool raises the infrastructure rating');
   eq(S.proposals.get(prop._h).status, 'passed', 'pool_spend of vouchers passed');
   eq(S.holdings.get(road._h).owners.get(ids[4].id), 8, 'the pool handed the road-work vouchers to the project runner');
 }
@@ -186,6 +186,47 @@ ok(baseRules.versions.at(-1).data.trade.settlement === 'barter', 'barter is the 
   ok(S.holdings.get(roof._h).defaulted, 'promise defaulted');
   eq(S.holdings.get(honey._h).owners.get(b.id), 2, 'backer got the honey back');
   ok(S.ratings.view(a.id).promise < 50, `promise rating hit (${S.ratings.view(a.id).promise})`);
+}
+
+// Ratings bound to value: gifts and infrastructure effort earn value / point_value points (capped, weighted, damped for
+// the rich); governance acts have fixed values (rules.ratings).
+{
+  const w = createWorld();
+  const names = ['ana', 'boris', 'cveta', 'dimo', 'emil'];
+  const ids = names.map(w.person);
+  const rules = rulesFor(ids.map(x => x.id));
+  const RT = rules.versions.at(-1).data.ratings;
+  rules.versions.at(-1).data.governance.min_votes = 3;
+  for (const n of names) w.emit(n, 'person_join', {}, { loc: SOF });
+  const roadA = w.emit('ana', 'gsp_register', { def: G('infra_road_work_hour'), units: 20 }, { loc: SOF });
+  const roadB = w.emit('boris', 'gsp_register', { def: G('infra_road_work_hour'), units: 20 }, { loc: SOF });
+  const honey = w.emit('cveta', 'gsp_register', { def: G('good_honey_jar'), units: 50 }, { loc: SOF });
+  const bike = w.emit('dimo', 'gsp_register', { def: G('good_bicycle'), units: 2 }, { loc: SOF });
+  w.emit('ana', 'give', { holding: roadA._h, units: 1, to: 'pool:BG-22' });
+  w.emit('boris', 'give', { holding: roadB._h, units: 4, to: 'pool:BG-22' });
+  w.emit('cveta', 'give', { holding: honey._h, units: 2, to: ids[4].id });
+  w.emit('dimo', 'give', { holding: bike._h, units: 1, to: 'pool:BG-22' });          // 600 gL: capped
+  const prop = w.emit('emil', 'proposal', { kind: 'officer_election', role: 'district_officer', person: ids[2].id, region: 'BG-22', vote_days: 2 });
+  for (const n of ['ana', 'boris', 'cveta', 'dimo']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  w.days(3); w.emit('emil', 'wish', { def: G('good_honey_jar'), units: 1 });
+  const S = fold(w, rules);
+  const raw = (i) => S.ratings.raw.get(ids[i].id);
+  const logOf = (i, re) => raw(i).log.filter(l => re.test(l.reason)).reduce((a, l) => a + l.delta, 0);
+  const rich = (i) => 1 / (1 + [...S.holdings.values()].reduce((a, h) => a + (h.owners.get(ids[i].id) || 0) * (S.market.get(h.def.id)?.value || 0), 0) / (rules.versions.at(-1).data.expiry.rich_multiple * rules.versions.at(-1).data.start_pack.amount));
+  ok(RT.point_value === 1369 && RT.weights.infrastructure > 1, 'rules.ratings: one point per labour hour, infrastructure weighted up');
+  const a1 = logOf(0, /infrastructure effort/), b4 = logOf(1, /infrastructure effort/);
+  ok(a1 > 0 && Math.abs(b4 / a1 - 4 * rich(1) / rich(0)) < 0.01, `4 road-work hours earn 4× the points of one (${a1} / ${b4})`);
+  ok(Math.abs(a1 - 1.5 * rich(0)) < 0.01, `one hour = 1 point × weight 1.5, damped by wealth (${a1})`);
+  ok(raw(0).infrastructure > 0 && raw(0).common_good === 0, 'infrastructure effort counts as infrastructure, not common_good');
+  const c = logOf(2, /^gave Honey/);
+  ok(c > 0 && raw(2).social > 0, `a gift to a person raises social by its value (${c})`);
+  const d = logOf(3, /^gave/);
+  ok(d > 0 && d <= RT.max_points_per_event + 1e-9, `a big gift is capped at max_points_per_event (${d})`);
+  ok(raw(0).governance === RT.governance.vote, `a vote earns governance ${RT.governance.vote} (${raw(0).governance})`);
+  ok(S.proposals.get(prop._h).status === 'passed' && raw(4).governance === RT.governance.proposal_passed, `a passed proposal earns its author ${RT.governance.proposal_passed}`);
+  ok(raw(2).governance >= RT.governance.vote + RT.governance.officer_elected - 1e-9, 'being elected officer earns governance');
+  const v = S.ratings.view(ids[1].id);
+  ok(v.infrastructure > 0 && v.governance > 0 && v.score >= 0 && v.score <= 100, `the rating view shows infrastructure ${v.infrastructure} and governance ${v.governance}`);
 }
 
 console.log(fails ? `${fails}/${checks} barter checks FAILED` : `all barter checks passed (${checks})`);
