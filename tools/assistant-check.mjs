@@ -1,6 +1,6 @@
 // Oracles for the 8B barter assistant (src/assistant.mjs) with a stand-in 8B (no network): the answer's proposals are
 // validated against the ledger, bad ones dropped with a reason; an unreachable 8B falls back to the matcher; the
-// device signature matches the chaosD6 oci/1 protocol.   node tools/assistant-check.mjs → "all assistant checks passed"
+// device signature uses cryptoAnarchy's own domain (cryptoanarchy-oci/1, X-CA-Device).   node tools/assistant-check.mjs → "all assistant checks passed"
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -66,20 +66,23 @@ ok(m.source === 'matcher' && /8B: ECONNREFUSED/.test(m.error) && m.proposals.som
 const none = await propose({ S, person: a.id, catalog, events, cfg: null });
 ok(none.source === 'matcher' && none.proposals.length >= 1, 'no 8B configured → matcher');
 
-// oci/1 device signature: verifiable with the person key, byte-compatible with chaosD6
+// device signature: verifiable with the person key, cryptoAnarchy's domain only (never chaosD6's)
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-llm-'));
 const id = loadOrCreateIdentity(home);
 const signer = deviceSigner(home);
-const url = 'https://92-5-138-121.sslip.io/llm-big/v1/chat/completions';
+const url = 'https://ca.92-5-138-121.sslip.io/llm-big/v1/chat/completions';
 const h = authHeaders({ signer }, 'POST', url, '{"x":1}');
-const d = JSON.parse(Buffer.from(h['x-chaos-device'], 'base64').toString('utf8'));
-const msg = Buffer.from(`chaosd6-oci/1\n${d.id}\nPOST\n/llm-big/v1/chat/completions\n${crypto.createHash('sha256').update('{"x":1}').digest('hex')}\n${d.ts}\n${d.nonce}`);
+const d = JSON.parse(Buffer.from(h['x-ca-device'], 'base64').toString('utf8'));
+const msg = Buffer.from(`cryptoanarchy-oci/1\n${d.id}\nPOST\n/llm-big/v1/chat/completions\n${crypto.createHash('sha256').update('{"x":1}').digest('hex')}\n${d.ts}\n${d.nonce}`);
 const pub = crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), rawPublicKeyFromId(d.id)]), format: 'der', type: 'spki' });
-ok(d.id === id.id && crypto.verify(null, msg, pub, Buffer.from(d.sig, 'base64')), 'device signature verifies (chaosd6-oci/1)');
-ok(!authHeaders({ signer }, 'POST', 'http://127.0.0.1:8096/v1/chat/completions', '')['x-chaos-device'], 'no signature to a local plain-http 8B');
+ok(d.id === id.id && crypto.verify(null, msg, pub, Buffer.from(d.sig, 'base64')), 'device signature verifies (cryptoanarchy-oci/1)');
+const chaosMsg = Buffer.from(`chaosd6-oci/1${msg.toString('utf8').slice('cryptoanarchy-oci/1'.length)}`);
+ok(!crypto.verify(null, chaosMsg, pub, Buffer.from(d.sig, 'base64')), 'the same signature does not verify under the chaosD6 domain');
+ok(!h['x-chaos-device'], 'no chaosD6 header is sent');
+ok(!authHeaders({ signer }, 'POST', 'http://127.0.0.1:8096/v1/chat/completions', '')['x-ca-device'], 'no signature to a local plain-http 8B');
 const cfg = llmConfig(home, {});
-ok(cfg.url === 'http://127.0.0.1:8096' && cfg.fallback?.url === 'https://92-5-138-121.sslip.io/llm-big', `desktop: local 8B first, OCI gate as fallback (${cfg.url} → ${cfg.fallback?.url})`);
-ok(llmConfig(home, { CA_MOBILE: '1' }).url === 'https://92-5-138-121.sslip.io/llm-big', 'phone: the OCI gate');
+ok(cfg.url === 'http://127.0.0.1:8096' && cfg.fallback?.url === 'https://ca.92-5-138-121.sslip.io/llm-big', `desktop: local 8B first, OCI gate as fallback (${cfg.url} → ${cfg.fallback?.url})`);
+ok(llmConfig(home, { CA_MOBILE: '1' }).url === 'https://ca.92-5-138-121.sslip.io/llm-big', 'phone: the OCI gate');
 fs.rmSync(home, { recursive: true, force: true });
 
 console.log(fails ? `${fails}/${checks} assistant checks FAILED` : `all assistant checks passed (${checks})`);

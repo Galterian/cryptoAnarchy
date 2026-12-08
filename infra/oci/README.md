@@ -1,8 +1,15 @@
 # infra/oci: the always-online cryptoAnarchy peer
 
 These are copies of the chaosD6 OCI scripts (`chaosD6/infra/oci`, `chaosD6/tools/llm`), adapted for cryptoAnarchy.
-They are for a **fresh** always-online peer later. **Today the running chaosD6 node `92-5-138-121.sslip.io` is
-reused** (see [Reuse now](#reuse-now)). Nothing here has been run against any host yet.
+They are for a **fresh** always-online peer later. **Today the running chaosD6 VM is shared**: cryptoAnarchy runs its
+own gate and relay there, on its own host `ca.92-5-138-121.sslip.io` (see [Reuse now](#reuse-now)).
+
+**cryptoAnarchy shares no cryptography with chaosD6.** It has its own device header `X-CA-Device` and its own
+signature domain `cryptoanarchy-oci/1`, so a cryptoAnarchy signature never verifies at the chaosD6 gate, and a chaosD6
+one never verifies here. It also has its own master key, its own Nostr kind 29518 (chaosD6 uses 29517), its own
+services, user, ports and Caddy site. `ca-services-deploy.sh` only adds files. It never changes a chaosD6 file, unit
+or key. The single exception is reading: the gate gets a copy of the llama-servers' key, because those models are
+shared.
 
 ## Decentralisation first
 
@@ -33,9 +40,9 @@ after the one-line step in [Reuse now](#reuse-now).
 | **profiles-push** `:8090` | git smart-HTTP write endpoint for chaosD6-Profiles `profiles/<id>` + `teams/*` (phones cannot run `rad`) | **No**: chaosD6 schema and branch names | not copied (see the proposed *phone writer* below) |
 | **llama 1.7B** `:8095` | `chaosd6-llm.service`, Qwen3-1.7B, 2 slots (`LLM_SLOTS`), route `/llm` | **Yes**, through the gate (bots and short prompts) | `llm-setup.sh --public` → `cryptoanarchy-llm.service` |
 | **the 8B** `:8096` | `chaosd6-llm-big.service`, Qwen3-8B Q4_K_M (sha256 `120307ba…b449bd4`), llama.cpp b12626, 1 slot × 16384, Nice 15, CPUWeight 20, MemoryMax 14G; route `/llm-big` | **Yes**: this is *the* reason cryptoAnarchy uses OCI | `llm-setup.sh --public --big` → `cryptoanarchy-llm-big.service` (needs ≥ 20 GB: A1.Flex 4 OCPU / 24 GB) |
-| **LLM gate** `:8098` | `llm-gate.mjs`: master Bearer key **or** an `X-Chaos-Device` ed25519 signature (domain `chaosd6-oci/1`), nonce cache, per-device rate limits, SSE passthrough | **Yes**, but it only lets in chaosD6 team owners + `/etc/chaosd6-llm/devices.allow`. Add your device id there, or use the master key | `llm-gate-setup.sh` → `cryptoanarchy-llm-gate.service`: lets in cryptoAnarchy **persons** (verified `persons/<id>`), + allow list − deny list, optionally the chaosD6 owners too; adds `/ca` |
+| **LLM gate** `:8098` | chaosD6's `llm-gate.mjs`: its master key or an `X-Chaos-Device` signature (domain `chaosd6-oci/1`) | **No**: chaosD6's credentials. cryptoAnarchy runs **its own gate** `cryptoanarchy-llm-gate.service` on **:8099** (`ca-services-deploy.sh`): its own master key, `X-CA-Device` / `cryptoanarchy-oci/1`, cryptoAnarchy **persons** only (verified `persons/<id>` in the Profiles storage) + allow list − deny list, `/ca` read API | `llm-gate-setup.sh` (same gate, :8099) |
 | **gen-test** `:8097` | plays a generated chaosD6 effect draft in a private test game | **No**: game-only | dropped |
-| **Nostr fast relay** `:7447` `/nostr` | `bus-relay.mjs`, kind 29517 only, ephemeral | **Not yet: it drops cryptoAnarchy events.** The deployed relay accepts only d-tags starting `chaosd6:`, and cryptoAnarchy sends `cryptoanarchy:<network>`. Clients then fall back to the public relays, so nothing breaks; the fast lane is just unused | `bus-relay.mjs` accepts `BUS_RELAY_D_PREFIXES` (default `chaosd6:,cryptoanarchy:`); `bus-relay-deploy.sh` → `cryptoanarchy-bus.service` |
+| **Nostr fast relay** `:7447` `/nostr` | chaosD6's `bus-relay.mjs`, kind 29517, d-tags `chaosd6:` | **No**. cryptoAnarchy runs **its own relay** `cryptoanarchy-bus.service` on **:7448**, kind **29518**, d-tags `cryptoanarchy:` only, at `wss://ca.92-5-138-121.sslip.io/nostr` | `bus-relay-deploy.sh` (same relay, :7448) |
 
 ## Proposed new roles (for the fresh peer)
 
@@ -50,8 +57,7 @@ after the one-line step in [Reuse now](#reuse-now).
 
 ## Reuse now
 
-This is what cryptoAnarchy needs from the **running chaosD6 node** today. It is manual on purpose: these steps change
-someone else's live server.
+What cryptoAnarchy uses on the **running chaosD6 VM** today. The chaosD6 services stay as they are.
 
 1. **Seed the 8 repos.** After publishing them (`rad init` on the desktop, then `rad sync --announce`), run this once
    per repo on the node:
@@ -60,15 +66,23 @@ someone else's live server.
                                                      # -Services, -Infrastructure, -Industry, -Projects
    ```
    (`seedingPolicy` there is `block` by default, so an unseeded repo is never fetched.)
-2. **Let your device use the 8B.** Do one of:
-   - Add the device id (`ca whoami`, z6Mk…) to **`/etc/chaosd6-llm/devices.allow`** on the node. The gate re-reads the
-     file on every request; no restart is needed. Phones use this route, because they hold no key.
-   - Or put the master key in the desktop's **`<home>/llm.json`** as `big_key`, file mode 600, never committed:
-     `sudo cat /etc/chaosd6-llm/api-key` on the node.
-3. **Nostr fast lane (optional).** Either patch the running relay so it accepts `cryptoanarchy:`, or leave it: the
-   public relays carry everything anyway. To patch it, deploy this directory's `bus-relay.mjs` over
-   `/opt/chaosd6-bus/bus-relay.mjs` with `BUS_RELAY_D_PREFIXES=chaosd6:,cryptoanarchy:`. That is the chaosD6 owner's
-   call.
+2. **cryptoAnarchy's own services** (done 2026-12-08). Run `bash infra/oci/ca-services-deploy.sh --apply` from WSL. It
+   is a dry run without `--apply`, and it is idempotent. It sets up:
+   - user `cryptoanarchy`, `/opt/cryptoanarchy-llm-gate`, `/opt/cryptoanarchy-bus`, `/etc/cryptoanarchy-llm/`;
+   - `cryptoanarchy-llm-gate.service` on 127.0.0.1:8099 and `cryptoanarchy-bus.service` on 127.0.0.1:7448;
+   - `/etc/caddy/sites/cryptoanarchy.caddy`: its own site `ca.92-5-138-121.sslip.io` with its own certificate
+     (`/llm`, `/llm-big`, `/ca` → the gate; `/nostr` → the relay). The script runs `caddy validate` before it
+     reloads, and removes the file again if validation fails.
+
+   The upstream models are the llama-servers already on the VM (:8095, :8096). The gate sends them their own key, a copy
+   in `/etc/cryptoanarchy-llm/upstream-key`. Clients never see that key. If the llama key is rotated, re-run the script.
+3. **Let your device use the 8B.** Do one of:
+   - Publish your profile (`ca profile …`, `ca sync`). The gate lets in every verified `persons/<id>` of
+     cryptoAnarchy-Profiles, and a new profile is seen within about 15 s.
+   - Before you publish, add the device id (`ca whoami`, z6Mk…) to **`/etc/cryptoanarchy-llm/devices.allow`**. The
+     gate re-reads the file on every request.
+   - Desktop only: put the cryptoAnarchy master key (`sudo cat /etc/cryptoanarchy-llm/api-key`) in **`<home>/llm.json`**
+     as `big_key`, file mode 600, never committed.
 
 ## Fresh node: install order
 
@@ -92,7 +106,7 @@ and has no default host.
 4. **Node 22 + peer:** `peer-setup.sh`, with `CA_HASHGRAPH_RID`, `CA_PROFILES_RID` and `CA_DATA_RIDS`.
    - `--node-only` installs only `/opt/cryptoanarchy-node22`, which the gate needs.
 5. **Gate:** `llm-gate-setup.sh` with `CA_PROFILES_RID`.
-   - Replaces the direct routes with one `@cagate` block (`/llm`, `/llm-big`, `/ca`) → :8098.
+   - Replaces the direct routes with one `@cagate` block (`/llm`, `/llm-big`, `/ca`) → :8099.
    - `--undo` restores the previous routes.
    - Afterwards, rotate the key once and send `systemctl kill -s HUP cryptoanarchy-llm-gate`.
 6. **Relay:** `bus-relay-deploy.sh --apply` with `SEED_HOST=<host>`.
@@ -120,13 +134,15 @@ How `src/llm.mjs` finds the 8B, with the defaults in `oci-auth.mjs`:
 | `CA_LLM_BIG_URL` | that URL only (`0` = no 8B) | unset |
 | `CA_LLM_BIG_KEY` | overrides `big_key` | unset |
 | `CA_LLM_MODEL` | model alias sent to llama-server | `qwen3-8b` |
-| `CA_OCI_HOST` | the OCI peer's host name | `92-5-138-121.sslip.io` |
-| `CA_NOSTR_FAST_RELAYS` | fast relay(s), listed first | `wss://92-5-138-121.sslip.io/nostr` |
+| `CA_OCI_HOST` | the OCI peer's cryptoAnarchy host | `ca.92-5-138-121.sslip.io` |
+| `CA_NOSTR_FAST_RELAYS` | fast relay(s), listed first | `wss://ca.92-5-138-121.sslip.io/nostr` |
+| `CA_SEED_ADDR`, `CA_SEED_HTTPD` | the Radicle seed (shared with chaosD6; Radicle is project-neutral) | `92-5-138-121.sslip.io:8776`, `https://92-5-138-121.sslip.io` |
 | `CA_P2P_BOOTSTRAP`, `CA_GUN_PEERS` | the live tiers' entry points | unset |
 
-Without a key, every https request carries `X-Chaos-Device`: an ed25519 signature by `<home>/identity.pem` over
-`chaosd6-oci/1\n<id>\n<METHOD>\n<path+query>\n<sha256 body>\n<ts>\n<nonce>`. It is byte-compatible with the chaosD6
-gate, so one client works against both gates. To switch to a fresh peer, set only `CA_OCI_HOST=<new host>`.
+Without a key, every https request carries `X-CA-Device`: an ed25519 signature by `<home>/identity.pem` over
+`cryptoanarchy-oci/1\n<id>\n<METHOD>\n<path+query>\n<sha256 body>\n<ts>\n<nonce>`. That is cryptoAnarchy's own
+domain, and the chaosD6 gate rejects it. `tools/gate-check.mjs` proves that a chaosD6-domain signature by the same key
+is rejected here. To switch to a fresh peer, set only `CA_OCI_HOST=<new host>`.
 
 ## Files
 
@@ -136,8 +152,9 @@ gate, so one client works against both gates. To switch to a fresh peer, set onl
 | `seed.caddy` | `infra/oci/seed.caddy` | reference of the final site, `<HOST>` placeholder |
 | `new-seed.sh` | `infra/oci/new-seed.sh` | no game content steps; adds peer, gate, relay; refuses the chaosD6 host |
 | `llm-setup.sh`, `llm/install-llama.sh`, `llm/llama-run.sh` | `infra/oci/llm-setup.sh`, `tools/llm/*` | user `cryptollm`, `/opt` + `/etc/cryptoanarchy-llm`, same model pins |
-| `llm-gate.mjs`, `llm-gate-setup.sh` | `infra/oci/llm-gate*.{mjs,sh}` | persons of cryptoAnarchy-Profiles; `/ca` read API; `@cagate` |
-| `oci-auth.mjs` | `game/oci-auth.mjs` | byte-compatible signature; `CA_OCI_HOST` |
-| `bus-relay.mjs`, `bus-relay-deploy.sh` | `game/tools/oci/bus-relay*` | `BUS_RELAY_D_PREFIXES`; `cryptoanarchy-bus`, user `cabus`; curl probe instead of `bus-relay-probe.mjs` |
+| `ca-services-deploy.sh` | — (new) | cryptoAnarchy's gate + relay + Caddy site beside chaosD6 on a shared VM; additive only |
+| `llm-gate.mjs`, `llm-gate-setup.sh` | `infra/oci/llm-gate*.{mjs,sh}` | :8099; persons of cryptoAnarchy-Profiles only; own master key + separate `UPSTREAM_KEY_FILE`; `/ca` read API; `@cagate` |
+| `oci-auth.mjs` | `game/oci-auth.mjs` | own header `X-CA-Device`, own domain `cryptoanarchy-oci/1`; `CA_OCI_HOST` |
+| `bus-relay.mjs`, `bus-relay-deploy.sh` | `game/tools/oci/bus-relay*` | :7448, kind 29518 (`BUS_RELAY_KIND`), d-tags `cryptoanarchy:` only (`BUS_RELAY_D_PREFIXES`); curl probe instead of `bus-relay-probe.mjs` |
 | `peer-setup.sh` | — (new) | Node 22 + headless `ca serve`; **untested** |
 | `terraform/{main,variables}.tf`, `cloud-init.yaml`, `deploy.sh`, `terraform.tfvars.example`, `.gitignore` | `infra/oci/*.tf`, `deploy.sh` | 4 OCPU / 24 GB, libp2p ingress, the raw :8080 ingress removed, minimal cloud-init |

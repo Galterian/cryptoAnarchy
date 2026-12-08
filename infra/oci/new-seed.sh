@@ -12,7 +12,7 @@
 #   2. seed-provision.sh: radicle-node + radicle-httpd + caddy (TLS) + firewall, seeding the 8 repos --scope all
 #   3. llm-setup.sh --public [--big]: llama-server 1.7B (:8095) and the 8B (:8096, needs ≥ 20 GB)
 #   4. peer-setup.sh: Node 22 + the always-on `ca serve` (:7457); --no-peer → only Node 22 (the gate needs it)
-#   5. llm-gate-setup.sh: the gate (:8098) in front of /llm, /llm-big, /ca
+#   5. llm-gate-setup.sh: the gate (:8099) in front of /llm, /llm-big, /ca
 #   6. bus-relay-deploy.sh --apply: the Nostr fast relay (wss://<host>/nostr)
 #   7. writes infra/oci/seeder-<host>.json and prints the client settings
 #

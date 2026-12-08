@@ -17,6 +17,9 @@
 //   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups }
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
 //   GET  /api/llm                where the 8B is (local / OCI gate) and whether it answers /health
+//   GET  /api/voucher/:holding   my signed voucher card { card, uri, qr } (src/voucher-card.mjs) — the QR code's text
+//   GET  /api/voucher/:holding/qr.svg   the card as a QR code (share it: print, screenshot, show on the phone)
+//   POST /api/voucher/verify { uri }    a scanned card: signature + what my own HashGraph says now
 //   POST /api/sync     { push?: true }                                  Radicle fetch + publish my branches
 import http from 'node:http';
 import fs from 'node:fs';
@@ -29,6 +32,7 @@ import { toTmj } from './tmj.mjs';
 import { findRings, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { llmConfig, llmHealth } from './llm.mjs';
+import { voucherQr, verifyCard } from './voucher-card.mjs';
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -84,6 +88,17 @@ export function views(node) {
       const { S, events, profiles, catalog } = st();
       return plain(await propose({ S, person: b.for || node.identity.id, catalog, profiles, events, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
     },
+    voucher(holding, q = {}) {
+      const v = voucherQr(st().S, holding, { identity: node.identity, network: process.env.CA_NETWORK || 'global', ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) });
+      if (!v) throw Object.assign(new Error(`no such voucher ${holding}`), { status: 404 });
+      return v;
+    },
+    verifyVoucher(b) {
+      const { S, profiles } = st();
+      const r = verifyCard(b.uri ?? b.card ?? '', S);
+      const by = r.card?.by;
+      return plain({ ...r, by_name: by ? profiles.get(by)?.handle || null : null, mine: by === node.identity.id });
+    },
     async llm() { const c = llmConfig(node.home); const h = await llmHealth(c); return { url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: h }; },
     proposals() {
       const { S } = st();
@@ -128,6 +143,13 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/network') return send(200, V.network());
         if (p === '/api/llm') return send(200, await V.llm());
+        if (p.startsWith('/api/voucher/')) {
+          const [hid, file] = p.slice(13).split('/').map(decodeURIComponent);
+          const v = V.voucher(hid, q);
+          if (file === 'qr.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }); return res.end(v.svg); }
+          const { svg, ...rest } = v;
+          return send(200, rest);
+        }
         const file = path.join(WEB, p === '/' ? 'index.html' : path.normalize(p).replace(/^([/\\])+/, ''));
         if (!file.startsWith(WEB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(404, { error: 'not found' });
         res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
@@ -138,11 +160,12 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') return send(200, node.saveMyProfile(b));
         if (p === '/api/assistant') return send(200, await V.assistant(b));
+        if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
         if (p === '/api/sync') return send(200, node.sync({ push: b.push !== false }));
       }
       return send(404, { error: 'not found' });
     } catch (e) {
-      return send(400, { error: String(e.message || e) });
+      return send(e.status || 400, { error: String(e.message || e) });
     }
   });
   server.listen(port, host);

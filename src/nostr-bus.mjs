@@ -1,8 +1,9 @@
-// Copied from chaosD6 game/nostr-bus.mjs: kind 29517 (the OCI relay's only kind), tag 'cryptoanarchy:<network>', env CA_NOSTR_* (falls back to NOSTR_*).
+// Copied from chaosD6 game/nostr-bus.mjs, with cryptoAnarchy's own kind 29518 (chaosD6 = 29517), tag 'cryptoanarchy:<network>',
+// own fast relay wss://ca.92-5-138-121.sslip.io/nostr (infra/oci/ca-services-deploy.sh), env CA_NOSTR_* (falls back to NOSTR_*).
 // Carries signed HashGraph events between peers behind NAT; authority stays with the event signatures.
 
 // Public real-time bus over Nostr relays (NIP-01). Every peer in a dimension
-// publishes ephemeral events (kind 29517 — relays forward but never store
+// publishes ephemeral events (kind 29518 — relays forward but never store
 // them) tagged with the dimension id, and subscribes to the same tag. This is
 // what lets players on different machines, all behind NAT, exchange the
 // commit/reveal handshake without anyone hosting anything: the relays are
@@ -57,10 +58,11 @@ const envN = (k) => process.env[`CA_NOSTR_${k}`] ?? process.env[`NOSTR_${k}`];
 // is not in our web of trust" line into the log. The remaining three relays
 // accept us without a trust graph.
 const splitList = (s) => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
-export const FAST_RELAYS = splitList(envN('FAST_RELAYS') ?? 'wss://92-5-138-121.sslip.io/nostr');
+export const FAST_RELAYS = splitList(envN('FAST_RELAYS') ?? 'wss://ca.92-5-138-121.sslip.io/nostr');
 export const DEFAULT_RELAYS = envN('RELAYS') ? splitList(envN('RELAYS'))
   : [...new Set([...FAST_RELAYS, 'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net'])];
-export const CHAOS_KIND = 29517;            // ephemeral range; = chaosD6, the only kind the OCI fast relay passes (bus-relay.mjs). The tag separates us
+export const BUS_KIND = 29518;              // ephemeral range; cryptoAnarchy's own (chaosD6 uses 29517); our OCI relay passes only this
+export const CHAOS_KIND = BUS_KIND;         // the name chaosD6's copy uses
 const TAG_PREFIX = 'cryptoanarchy:';
 const LOOKBACK_SEC = 30;                    // how far back a fresh subscription asks for
 const MAX_AGE_SEC = 30;                     // ignore anything older — a replay from a previous run, not a live peer

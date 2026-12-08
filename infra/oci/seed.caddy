@@ -2,10 +2,10 @@
 # seed-provision.sh writes the first two blocks with <HOST> filled in; llm-setup.sh, llm-gate-setup.sh and
 # bus-relay-deploy.sh add theirs (shown here in their final form) before the catch-all `handle {`.
 <HOST> {
-  # Nostr fast lane (bus-relay-deploy.sh): kind 29517, d-tags chaosd6: + cryptoanarchy:
+  # Nostr fast lane (bus-relay-deploy.sh): kind 29518, d-tags cryptoanarchy:
   # cryptoanarchy-bus-relay
   handle /nostr* {
-    reverse_proxy 127.0.0.1:7447
+    reverse_proxy 127.0.0.1:7448
   }
   @downloads path /downloads/*
   handle @downloads {
@@ -20,7 +20,7 @@
     request_body {
       max_size 512KB
     }
-    reverse_proxy 127.0.0.1:8098 {
+    reverse_proxy 127.0.0.1:8099 {
       flush_interval -1
       transport http {
         read_timeout 65m

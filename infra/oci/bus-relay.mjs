@@ -10,16 +10,16 @@
 // signatures are not checked (authority stays with the signed hashgraph envelopes, nostr-bus.mjs header). Limits per
 // IP keep a stray client from flooding it. GET / answers a JSON health line.
 //
-//   node bus-relay.mjs                      # BUS_RELAY_PORT (7447) on BUS_RELAY_HOST (127.0.0.1, behind Caddy)
+//   node bus-relay.mjs                      # BUS_RELAY_PORT (7448) on BUS_RELAY_HOST (127.0.0.1, behind Caddy)
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 
-const PORT = Number(process.env.BUS_RELAY_PORT || 7447);
+const PORT = Number(process.env.BUS_RELAY_PORT || 7448);
 const HOST = process.env.BUS_RELAY_HOST || '127.0.0.1';
-const KIND = 29517;
+const KIND = Number(process.env.BUS_RELAY_KIND || 29518);   // cryptoAnarchy's own kind (chaosD6 = 29517, not relayed here)
 // d-tag prefixes relayed (chaosD6 game bus + cryptoAnarchy HashGraph bus, src/nostr-bus.mjs TAG_PREFIX). The deployed
 // chaosD6 relay accepts 'chaosd6:' only — cryptoAnarchy events need this copy, or that relay patched the same way.
-const D_PREFIXES = String(process.env.BUS_RELAY_D_PREFIXES || 'chaosd6:,cryptoanarchy:').split(',').map(s => s.trim()).filter(Boolean);
+const D_PREFIXES = String(process.env.BUS_RELAY_D_PREFIXES || 'cryptoanarchy:').split(',').map(s => s.trim()).filter(Boolean);
 const MAX_FRAME = 256 * 1024;          // nostr-bus bundles stay under 48 KB of content
 const MAX_SUBS = 32;                   // per connection
 const MAX_CONN_PER_IP = Number(process.env.BUS_RELAY_MAX_CONN_PER_IP || 64);

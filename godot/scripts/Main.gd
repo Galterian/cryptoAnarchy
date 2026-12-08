@@ -152,6 +152,7 @@ func _build_ui() -> void:
 	inspect = _rich("Inspect")
 	inspect.text = "Click something on the map."
 	wallet = _rich("Wallet")
+	wallet.meta_clicked.connect(_on_wallet_meta)
 	market_box = _scroll_box("Market")
 	rings_box = _scroll_box("Barter rings")
 	var pv := VBoxContainer.new()
@@ -492,7 +493,7 @@ func _show_wallet(me: Dictionary) -> void:
 		elif h.get("deliver_by") != null:
 			state = small("  · promised by %s" % str(h.deliver_by).substr(0, 10))
 		var each: Variant = h.get("value")
-		lines.append("  %s ×%s  %s%s" % [str(h.name), HashMapView.fmt_value(h.units), small(gl(float(each) * float(h.units)) if each != null else ""), state])
+		lines.append("  %s ×%s  %s%s  [url=qr:%s]QR[/url]" % [str(h.name), HashMapView.fmt_value(h.units), small(gl(float(each) * float(h.units)) if each != null else ""), state, str(h.id)])
 	var debts: Array = w.get("debts", [])
 	if not debts.is_empty():
 		lines.append("\n[color=#eb5757][b]owed to the pool[/b][/color]")
@@ -510,6 +511,56 @@ func _show_wallet(me: Dictionary) -> void:
 			lines.append("  %s ×%s from %s — %s%s  %s" % [str(s.get("wish", "")), HashMapView.fmt_value(s.get("units", 1)), str(s.get("seller", "")).substr(0, 10),
 				"barter: give " + ", ".join(gives) if how == "barter" else how, " · %.0f km" % float(km) if km != null else "", small(gl(s.get("value")))])
 	wallet.text = "\n".join(lines)
+
+
+# ---- voucher QR cards (GET /api/voucher/<holding> + qr.svg): show, copy the text to share ----------------------------
+
+func _on_wallet_meta(meta: Variant) -> void:
+	var m := str(meta)
+	if m.begins_with("qr:"):
+		_show_qr(m.substr(3))
+
+
+func _show_qr(holding: String) -> void:
+	var card: Variant = await api.get_json("/api/voucher/%s" % holding.uri_encode())
+	var svg: Variant = await api.get_text("/api/voucher/%s/qr.svg" % holding.uri_encode())
+	if not (card is Dictionary) or not (svg is String):
+		status.text = "QR: %s" % api.last_error
+		return
+	var img := Image.new()
+	if img.load_svg_from_string(svg, 2.0) != OK:
+		status.text = "QR: could not render the SVG"
+		return
+	var c: Dictionary = card.get("card", {})
+	var dlg := AcceptDialog.new()
+	dlg.title = "%s ×%s" % [str(c.get("name", "")), HashMapView.fmt_value(c.get("units", 0))]
+	dlg.ok_button_text = "Close"
+	var box := VBoxContainer.new()
+	var tex := TextureRect.new()
+	tex.texture = ImageTexture.create_from_image(img)
+	tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	tex.custom_minimum_size = Vector2(360, 360)
+	tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	box.add_child(tex)
+	var info := Label.new()
+	info.text = "%s · %s · signed by %s… · %s" % [str(c.get("voucher", "")), str(c.get("def", "")), str(c.get("by", "")).substr(0, 14), gl(float(c.get("value", 0) if c.get("value") != null else 0) * float(c.get("units", 0)))]
+	box.add_child(info)
+	var uri := LineEdit.new()
+	uri.text = str(card.get("uri", ""))
+	uri.editable = false
+	box.add_child(uri)
+	var copy := Button.new()
+	copy.text = "Copy the voucher text"
+	copy.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(uri.text)
+		copy.text = "copied")
+	box.add_child(copy)
+	dlg.add_child(box)
+	dlg.confirmed.connect(dlg.queue_free)
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
 
 
 func _show_state(st: Dictionary) -> void:

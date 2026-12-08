@@ -73,6 +73,7 @@ window.addEventListener('hashchange', showTab);
 async function boot() {
   const [me, state, map, catalog] = await Promise.all([api('me'), api('state'), api('map'), api('catalog').catch(() => [])]);
   S.me = me; S.state = state; S.map = map; S.catalog = catalog;
+  setupScan();
   S.marketValue = new Map((state.market || []).map(m => [m.id, m.value]));
   for (const p of map.persons) S.names.set(p.id, p.name);
   if (me.profile?.handle) S.names.set(me.id, me.profile.handle);
@@ -145,17 +146,18 @@ async function drawWallet(id) {
     { h: 'voucher', f: h => `${esc(h.name || h.def)} ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
     { h: 'state', f: h => (h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
     { h: 'id', f: h => shortHash(h.id) },
-    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button>` },
+    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share">QR</button>` },
   ] : [
     { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
     { h: 'units', n: 1, f: h => h.units },
     { h: 'value/unit', n: 1, f: h => gl(h.value) },
     { h: 'minted', f: h => (h.minted ? day(h.minted) : h.gsp === 'good' ? '<span class="flag yellow">awaiting attests</span>' : '—') },
     { h: 'id', f: h => shortHash(h.id) },
-    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">sell</button>` },
+    { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">sell</button> <button class="small" data-qr="${esc(h.id)}">QR</button>` },
   ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings')}</div>`;
   $$('[data-sell]').forEach(b => b.onclick = () => prefill('offer', { holding: b.dataset.sell }));
   $$('[data-give]').forEach(b => b.onclick = () => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
+  $$('[data-qr]').forEach(b => b.onclick = () => openQr(b.dataset.qr));
 
   const r = w.ratings || {};
   const params = ['trade', 'promise', 'social', 'common_good', 'disputes', 'greedy', 'honesty', 'aggression'];
@@ -349,6 +351,61 @@ function readFields(spec) {
     }
   }
   return f;
+}
+
+// ---- voucher QR cards (src/voucher-card.mjs): show + share mine, check someone else's -------------------------------
+async function openQr(holding) {
+  const d = $('#qrDialog');
+  try {
+    const v = await api(`voucher/${encodeURIComponent(holding)}`);
+    const c = v.card;
+    $('#qrTitle').innerHTML = `${esc(c.name)} ×${c.units} ${glb((c.value || 0) * c.units)}`;
+    $('#qrImg').src = `/api/voucher/${encodeURIComponent(holding)}/qr.svg?scale=6`;
+    $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `voucher-${holding.slice(0, 8)}.svg`;
+    $('#qrInfo').innerHTML = `${esc(c.voucher)} · ${esc(c.def)} · signed by <code>${esc(c.by.slice(0, 14))}…</code> as of ${day(c.as_of)}` +
+      (c.units ? '' : ' · <span class="flag yellow">this node holds none of it — the card shows 0 units</span>') + ` · QR v${v.qr.version}-${v.qr.ecl}`;
+    $('#qrUri').value = v.uri;
+    $('#qrMsg').textContent = '';
+    $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); $('#qrMsg').textContent = 'press Ctrl+C'; }); };
+    $('#qrShare').disabled = !navigator.share;
+    $('#qrShare').onclick = () => navigator.share({ title: `${c.name} ×${c.units}`, text: v.uri }).catch(() => {});
+    $('#qrClose').onclick = () => d.close();
+    d.showModal();
+  } catch (e) { alert(`QR: ${e.message}`); }
+}
+async function checkVoucher(text) {
+  const out = $('#scanResult');
+  try {
+    const r = await post('voucher/verify', { uri: text.trim() });
+    const c = r.card;
+    out.innerHTML = !c ? `<span class="err">${esc(r.problems.join('; '))}</span>`
+      : `${r.ok ? '<span class="flag fresh">valid</span>' : r.signature ? '<span class="flag yellow">signed, but</span>' : '<span class="flag red">invalid</span>'} ` +
+        `${esc(c.name)} ×${c.units} ${glb((c.value || 0) * c.units)} from ${r.by_name ? esc(r.by_name) : who(c.by)}${r.mine ? ' (me)' : ''}` +
+        (r.problems.length ? ` <span class="muted">— ${esc(r.problems.join('; '))}</span>` : '');
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+function setupScan() {
+  $('#scanCheck').onclick = () => checkVoucher($('#scanText').value);
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) return;   // paste only (Firefox, desktop Safari)
+  const cam = $('#scanCam'), video = $('#scanVideo');
+  cam.classList.remove('hidden');
+  let stream = null;
+  const stop = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; video.classList.add('hidden'); cam.textContent = 'Scan with camera'; };
+  cam.onclick = async () => {
+    if (stream) return stop();
+    try {
+      const det = new BarcodeDetector({ formats: ['qr_code'] });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      video.srcObject = stream; video.classList.remove('hidden'); await video.play(); cam.textContent = 'Stop camera';
+      const tick = async () => {
+        if (!stream) return;
+        const hit = (await det.detect(video).catch(() => []))[0]?.rawValue;
+        if (hit && hit.startsWith('cryptoanarchy:voucher')) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
+        setTimeout(tick, 250);
+      };
+      tick();
+    } catch (e) { stop(); $('#scanResult').innerHTML = `<span class="err">camera: ${esc(e.message)}</span>`; }
+  };
 }
 
 function prefill(type, values) {

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One-shot (idempotent) setup of the cryptoAnarchy LLM gate on a FRESH OCI peer (copied from chaosD6
-# infra/oci/llm-gate-setup.sh). infra/oci/llm-gate.mjs on 127.0.0.1:8098 becomes the one door to /llm, /llm-big and
+# infra/oci/llm-gate-setup.sh). infra/oci/llm-gate.mjs on 127.0.0.1:8099 becomes the one door to /llm, /llm-big and
 # the peer's read API /ca: the master key (the owner's desktop) or a device-signed request (infra/oci/oci-auth.mjs,
 # byte-compatible with chaosD6) by a person with a verified profile in cryptoAnarchy-Profiles.
 #   - code: llm-gate.mjs + oci-auth.mjs + src/{identity,canonical,gitstore,profiles}.mjs in /opt/cryptoanarchy-llm-gate
 #     (node:* only),
 #   - unit cryptoanarchy-llm-gate.service, User=radicle (reads the Profiles repo / Radicle storage) + group cryptollm
 #     (reads the key),
-#   - caddy: one block @cagate → 127.0.0.1:8098 (path kept; the gate strips /llm, /llm-big, /ca itself), replacing the
+#   - caddy: one block @cagate → 127.0.0.1:8099 (path kept; the gate strips /llm, /llm-big, /ca itself), replacing the
 #     direct /llm/*, /llm-big/* blocks of llm-setup.sh. Backup $SITE.bak-gate; validate fails → restored.
 # Needs llm-setup.sh --public --big first, and the Profiles repo on the VM:
 #   CA_PROFILES_REPO = a clone (git clone of rad://<profiles rid>), or directly the Radicle storage dir
@@ -17,7 +17,7 @@
 #
 # Usage (from WSL, cryptoAnarchy root):  infra/oci/llm-gate-setup.sh            deploy / update
 #                                        infra/oci/llm-gate-setup.sh --undo     put the old caddy blocks back
-#   SSH_KEY=~/.ssh/id_rsa  OCI_HOST=ubuntu@<ip>  CA_PROFILES_RID=rad:…  [CHAOSD6_PROFILES_REPO=/home/radicle/profiles-work]
+#   SSH_KEY=~/.ssh/id_rsa  OCI_HOST=ubuntu@<ip>  CA_PROFILES_RID=rad:…
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_rsa}"
@@ -25,7 +25,6 @@ OCI_HOST="${OCI_HOST:?set OCI_HOST=ubuntu@<ip> of the NEW peer}"
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 UNDO=0; [ "${1:-}" = "--undo" ] && UNDO=1
 CA_PROFILES_RID="${CA_PROFILES_RID:-}"
-CHAOSD6_PROFILES_REPO="${CHAOSD6_PROFILES_REPO:-}"
 FILES=(infra/oci/llm-gate.mjs infra/oci/oci-auth.mjs src/identity.mjs src/canonical.mjs src/gitstore.mjs src/profiles.mjs)
 
 if [ "$UNDO" = 0 ]; then
@@ -35,7 +34,7 @@ if [ "$UNDO" = 0 ]; then
   scp "${SSH_OPTS[@]}" "${FILES[@]}" "$OCI_HOST:/tmp/ca-gate/"
 fi
 
-ssh "${SSH_OPTS[@]}" "$OCI_HOST" "UNDO=$UNDO CA_PROFILES_RID='$CA_PROFILES_RID' CHAOSD6_PROFILES_REPO='$CHAOSD6_PROFILES_REPO' bash -s" <<'REMOTE'
+ssh "${SSH_OPTS[@]}" "$OCI_HOST" "UNDO=$UNDO CA_PROFILES_RID='$CA_PROFILES_RID' bash -s" <<'REMOTE'
 set -euo pipefail
 SITE=/etc/caddy/sites/seed.caddy
 if [ "$UNDO" = 1 ]; then
@@ -59,25 +58,23 @@ rm -rf /tmp/ca-gate
 sudo touch /etc/cryptoanarchy-llm/devices.allow /etc/cryptoanarchy-llm/devices.deny
 sudo chown root:cryptollm /etc/cryptoanarchy-llm/devices.allow /etc/cryptoanarchy-llm/devices.deny
 sudo chmod 640 /etc/cryptoanarchy-llm/devices.allow /etc/cryptoanarchy-llm/devices.deny
-CHAOS_LINE=""; [ -n "$CHAOSD6_PROFILES_REPO" ] && CHAOS_LINE="Environment=CHAOSD6_PROFILES_REPO=$CHAOSD6_PROFILES_REPO"
 
 # 2. service
 sudo tee /etc/systemd/system/cryptoanarchy-llm-gate.service >/dev/null <<UNIT
 [Unit]
-Description=cryptoAnarchy LLM gate (master key or a person's device signature → llama; /ca → peer read API; 127.0.0.1:8098)
+Description=cryptoAnarchy LLM gate (master key or a person's device signature → llama; /ca → peer read API; 127.0.0.1:8099)
 After=network.target cryptoanarchy-llm.service cryptoanarchy-llm-big.service
 
 [Service]
 User=radicle
 SupplementaryGroups=cryptollm
 WorkingDirectory=$D
-Environment=PORT=8098
+Environment=PORT=8099
 Environment=HOST=127.0.0.1
 Environment=KEY_FILE=/etc/cryptoanarchy-llm/api-key
 Environment=CA_PROFILES_REPO=$PROFILES
 Environment=ALLOW_FILE=/etc/cryptoanarchy-llm/devices.allow
 Environment=DENY_FILE=/etc/cryptoanarchy-llm/devices.deny
-$CHAOS_LINE
 Environment=GIT_CONFIG_COUNT=1
 Environment=GIT_CONFIG_KEY_0=safe.directory
 Environment=GIT_CONFIG_VALUE_0=*
@@ -97,9 +94,9 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable --now cryptoanarchy-llm-gate.service
 sudo systemctl restart cryptoanarchy-llm-gate.service
-for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8098/llm/health >/dev/null 2>&1 && break; sleep 1; done
-curl -fsS http://127.0.0.1:8098/llm/health >/dev/null && echo "== gate → /llm/health ok" || { echo "!! gate not healthy — caddy untouched"; sudo journalctl -u cryptoanarchy-llm-gate -n 40 --no-pager; exit 1; }
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8098/llm/v1/chat/completions)
+for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8099/llm/health >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS http://127.0.0.1:8099/llm/health >/dev/null && echo "== gate → /llm/health ok" || { echo "!! gate not healthy — caddy untouched"; sudo journalctl -u cryptoanarchy-llm-gate -n 40 --no-pager; exit 1; }
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8099/llm/v1/chat/completions)
 [ "$code" = 401 ] && echo "== gate refuses an unsigned request (401) ok" || { echo "!! unsigned request gave $code, expected 401 — caddy untouched"; exit 1; }
 sudo journalctl -u cryptoanarchy-llm-gate -n 5 --no-pager | grep -m1 'owners:' || true
 
@@ -124,7 +121,7 @@ block = nl.join([
   "    request_body {",
   "      max_size 512KB",
   "    }",
-  "    reverse_proxy 127.0.0.1:8098 {",
+  "    reverse_proxy 127.0.0.1:8099 {",
   "      flush_interval -1",
   "      transport http {",
   "        read_timeout 65m",

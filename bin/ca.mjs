@@ -9,6 +9,7 @@
 //   ca tmj [--out hashgraph-map.tmj] [--ppd 2000]   the HashGraph map as a Tiled JSON map
 //   ca barter [--for <id>] [--limit 10]             barter rings the matcher finds
 //   ca ask "I need my bike fixed, I bake bread" [--for <id>] [--no-llm]   the 8B proposes barters
+//   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file]   write a demo HashGraph (events.json) for the viewer
 import fs from 'node:fs';
@@ -54,6 +55,13 @@ async function main() {
     case 'barter': return out(V.barter({ for: flag('for', node.identity.id), limit: flag('limit', 10) }));
     case 'ask': return out(await V.assistant({ text: rest.filter(a => !a.startsWith('--') && a !== flag('for')).join(' '), for: flag('for'), no_llm: has('no-llm') }));
     case 'llm': return out(await V.llm());
+    case 'voucher': {   // ca voucher <holding> [--svg file.svg] [--json]   |   ca voucher --verify <uri>
+      if (has('verify')) return out(V.verifyVoucher({ uri: flag('verify') }));
+      const v = V.voucher(rest[0] || '', { ecl: flag('ecl') });
+      if (flag('svg')) { fs.writeFileSync(flag('svg'), v.svg); console.log(`wrote ${flag('svg')}`); }
+      if (has('json')) return out({ card: v.card, uri: v.uri, qr: v.qr });
+      return console.log(`${v.text}\n${v.card.name} ×${v.card.units} (≈ ${((v.card.value || 0) * v.card.units / 100).toFixed(2)} gL)\n${v.uri}`);
+    }
     case 'tmj': { const file = flag('out', 'hashgraph-map.tmj'); fs.writeFileSync(file, JSON.stringify(V.tmj({ ppd: flag('ppd') }))); return console.log(`wrote ${file} (open it in Tiled)`); }
     case 'sync': return out(node.sync({ push: !has('no-push') }));
     case 'serve': {

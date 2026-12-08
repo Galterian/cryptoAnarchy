@@ -205,7 +205,7 @@ In barter mode, see [Barter economy](#barter-economy-default) above; `src/matche
   - `sig`.
 - **Radicle** (durable storage). `cryptoAnarchy-HashGraph` keeps one branch per author: `ledger/persons/<id>` and `ledger/groups/<slug>`, with files `events/YYYY-MM/<seq8>-<hash16>.json` and `head.json` (`src/hashgraph-store.mjs`, `src/gitstore.mjs`). Profiles live in `cryptoAnarchy-Profiles` on `persons/<id>` / `groups/<slug>` (`src/profiles.mjs`). Sync is `rad sync` against the OCI seed (`src/radicle.mjs`).
 - **libp2p gossipsub** (live, LAN/direct). Topic `/cryptoanarchy/<network>/events` (`src/live.mjs`).
-- **Nostr bus** (live, crosses NAT). Kind 29517 (shared with chaosD6: the OCI fast relay passes only that kind), tag `cryptoanarchy:<network>` (`src/nostr-bus.mjs`).
+- **Nostr bus** (live, crosses NAT). Kind 29518 (cryptoAnarchy's own; chaosD6 uses 29517). The fast relay is cryptoAnarchy's own `wss://ca.92-5-138-121.sslip.io/nostr`, tag `cryptoanarchy:<network>` (`src/nostr-bus.mjs`).
 - **GunDB** (slim heads that survive reconnects). Path `cryptoanarchy/<network>/heads/<author>` (`src/live.mjs`).
 - **Catch-up after being offline**: digest compare-then-pull over the event-hash set (`src/set-sync.mjs`, the chaosD6 map-sync).
 - **Every carrier moves the same signed events.** A relay can delay or drop an event but can't forge one (`liveValid`). Live events wait in `<home>/inbox` until Radicle brings the author's branch.

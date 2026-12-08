@@ -26,12 +26,13 @@ The architecture is reused from chaosD6.
 ## Stack (chaosD6)
 
 - **Radicle**: the durable layer; git branches in each person's namespace, seeded by the OCI peer.
-- **libp2p gossipsub**, the **Nostr bus** (kind 29517, tag `cryptoanarchy:<network>`) and **GunDB** heads carry live
+- **libp2p gossipsub**, the **Nostr bus** (kind 29518, tag `cryptoanarchy:<network>`) and **GunDB** heads carry live
   propagation. Peers that were offline catch up by compare-then-pull over event-hash digests (`src/set-sync.mjs`).
 - **HashGraph**: each event has a `self_parent` and an `other_parent`. The total order is (at, author, seq, hash), and equivocation is detected.
 - **TMJ**: the economy map exports as a Tiled JSON map (`ca tmj`, `GET /api/map.tmj`), which the Godot client and Tiled open.
 - **The 8B**: Qwen3-8B on llama.cpp, the desktop's own model first, then the always-online OCI peer through its gate
-  (`https://92-5-138-121.sslip.io/llm-big`, ed25519 device signatures). It proposes barters, and every proposal is
+  (`https://ca.92-5-138-121.sslip.io/llm-big`, ed25519 device signatures under cryptoAnarchy's own domain
+  `cryptoanarchy-oci/1`; nothing is shared with chaosD6's keys or signatures). It proposes barters, and every proposal is
   validated against the ledger before it is shown. Without the 8B, the deterministic matcher answers.
   See [infra/oci/README.md](infra/oci/README.md).
 

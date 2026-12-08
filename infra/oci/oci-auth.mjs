@@ -1,10 +1,10 @@
-// Device-signed requests to an OCI peer's model gate (copied from chaosD6 game/oci-auth.mjs, BYTE-COMPATIBLE: the same
-// header, the same message, the same domain string "chaosd6-oci/1"). So one cryptoAnarchy client works against the
-// running chaosD6 gate (92-5-138-121.sslip.io) and a fresh cryptoAnarchy gate (infra/oci/llm-gate.mjs) alike.
+// Device-signed requests to an OCI peer's cryptoAnarchy gate (the scheme of chaosD6 game/oci-auth.mjs, with
+// cryptoAnarchy's OWN header and domain string "cryptoanarchy-oci/1"). A cryptoAnarchy signature never verifies at a
+// chaosD6 gate, and a chaosD6 one never here: the two projects share no credentials.
 // No shared secret on a phone: each device signs with its own person key (<home>/identity.pem, the z6Mk… id).
 //
-//   X-Chaos-Device: base64(JSON { id, ts, nonce, sha, sig })
-//   sig = ed25519 over "chaosd6-oci/1\n<id>\n<METHOD>\n<path + query>\n<sha256 hex of the body>\n<ts>\n<nonce>"
+//   X-CA-Device: base64(JSON { id, ts, nonce, sha, sig })
+//   sig = ed25519 over "cryptoanarchy-oci/1\n<id>\n<METHOD>\n<path + query>\n<sha256 hex of the body>\n<ts>\n<nonce>"
 // The gate checks the signature, |now − ts| ≤ 5 min, a nonce once, the body's sha — then who may use it.
 // Deploy: beside identity.mjs + canonical.mjs (llm-gate-setup.sh copies them from cryptoAnarchy/src).
 import crypto from 'node:crypto';
@@ -12,11 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 const { idFromPrivateKeyPem, rawPublicKeyFromId } = await import('./identity.mjs').catch(() => import('../../src/identity.mjs'));
 
-export const DEVICE_HEADER = 'x-chaos-device';
+export const DEVICE_HEADER = 'x-ca-device';
 export const DEVICE_MAX_SKEW_MS = 5 * 60 * 1000;
-export const OCI_DOMAIN = 'chaosd6-oci/1';   // kept on purpose: the deployed chaosD6 gate verifies exactly this
+export const OCI_DOMAIN = 'cryptoanarchy-oci/1';
 /** The OCI host every build knows (the Radicle seed's). */
-export const OCI_HOST = process.env.CA_OCI_HOST || '92-5-138-121.sslip.io';
+export const OCI_HOST = process.env.CA_OCI_HOST || 'ca.92-5-138-121.sslip.io';
 export const OCI_URLS = Object.freeze({ llm: `https://${OCI_HOST}/llm`, big: `https://${OCI_HOST}/llm-big` });
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const sha256 = (b) => crypto.createHash('sha256').update(b ?? '').digest('hex');
@@ -54,12 +54,12 @@ export function authHeaders(cfg, method, url, body = '') {
  */
 export function verifyDeviceRequest(header, { method, target, body = '' }, { now = Date.now(), seen = () => false } = {}) {
   const fail = (m) => { throw Object.assign(new Error(m), { status: 401 }); };
-  if (!header) fail('missing X-Chaos-Device (or the API key)');
+  if (!header) fail('missing X-CA-Device (or the API key)');
   let a;
-  try { a = JSON.parse(Buffer.from(String(header), 'base64').toString('utf8')); } catch { fail('malformed X-Chaos-Device'); }
+  try { a = JSON.parse(Buffer.from(String(header), 'base64').toString('utf8')); } catch { fail('malformed X-CA-Device'); }
   let raw;
   try { raw = rawPublicKeyFromId(String(a.id)); } catch { fail('not a device id'); }
-  if (!Number.isFinite(a.ts) || Math.abs(now - a.ts) > DEVICE_MAX_SKEW_MS) fail('X-Chaos-Device expired (check the device clock)');
+  if (!Number.isFinite(a.ts) || Math.abs(now - a.ts) > DEVICE_MAX_SKEW_MS) fail('X-CA-Device expired (check the device clock)');
   if (!/^[0-9a-f]{16,64}$/.test(String(a.nonce))) fail('bad nonce');
   const sha = sha256(body);
   if (a.sha !== sha) fail('the body does not match the signature');

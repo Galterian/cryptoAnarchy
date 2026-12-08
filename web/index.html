@@ -35,6 +35,12 @@
       <div class="panel"><h3>Ratings</h3><div id="ratings"></div></div>
       <div class="panel"><h3>Notices</h3><div id="notices"></div></div>
       <div class="panel"><h3>My open offers</h3><div id="myOffers"></div></div>
+      <div class="panel">
+        <h3>Check a voucher <span class="muted small">(scan or paste someone's voucher QR)</span></h3>
+        <textarea id="scanText" rows="3" placeholder="cryptoanarchy:voucher:{…}" style="width:100%"></textarea>
+        <div class="row"><button id="scanCheck">Check</button> <button id="scanCam" class="hidden">Scan with camera</button> <span id="scanResult" class="small"></span></div>
+        <video id="scanVideo" class="hidden" playsinline muted style="width:100%;max-height:260px"></video>
+      </div>
     </div>
     <div class="panel">
       <h3>Act</h3>
@@ -48,6 +54,14 @@
       </form>
     </div>
   </section>
+
+  <dialog id="qrDialog" class="qr">
+    <h3 id="qrTitle"></h3>
+    <img id="qrImg" alt="voucher QR code">
+    <div id="qrInfo" class="small muted"></div>
+    <textarea id="qrUri" rows="3" readonly></textarea>
+    <div class="row"><button id="qrCopy">Copy</button> <button id="qrShare">Share…</button> <a id="qrSave" download="voucher.svg"><button type="button">Save SVG</button></a> <button id="qrClose">Close</button> <span id="qrMsg" class="small"></span></div>
+  </dialog>
 
   <section id="tab-market" class="tab">
     <div class="row">

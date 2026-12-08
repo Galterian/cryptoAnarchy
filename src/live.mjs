@@ -1,6 +1,6 @@
 // Live propagation of HashGraph events — the chaosD6 transport tiers (peer.mjs), without the game:
 //   1. libp2p gossipsub   topic /cryptoanarchy/<network>/events          LAN / direct, fastest
-//   2. Nostr bus          kind 29517, tag cryptoanarchy:<network>          crosses NAT and corporate proxies (OCI fast relay first)
+//   2. Nostr bus          kind 29518, tag cryptoanarchy:<network>          crosses NAT and corporate proxies (OCI fast relay first)
 //   3. Gun                cryptoanarchy/<network>/heads/<author> = { seq, hash, at, root }   slim heads, survive reconnects
 //   4. Radicle            ledger/<…> branches (hashgraph-store.mjs)      durable; pushed by `ca sync` / node.sync()
 // Every carrier moves the same signed events; a receiver verifies each one before it touches the ledger, so a relay,

@@ -17,7 +17,12 @@ func post_json(path: String, data: Dictionary) -> Variant:
 	return await _call(path, HTTPClient.METHOD_POST, JSON.stringify(data))
 
 
-func _call(path: String, method: int, body: String) -> Variant:
+## The body as text (e.g. an SVG), or null.
+func get_text(path: String) -> Variant:
+	return await _call(path, HTTPClient.METHOD_GET, "", true)
+
+
+func _call(path: String, method: int, body: String, raw_text := false) -> Variant:
 	var req := HTTPRequest.new()
 	req.timeout = timeout_s
 	req.body_size_limit = 64 * 1024 * 1024
@@ -36,6 +41,9 @@ func _call(path: String, method: int, body: String) -> Variant:
 	if result != HTTPRequest.RESULT_SUCCESS:
 		last_error = "node unreachable (result %d)" % result
 		return null
+	if raw_text and code == 200:
+		last_error = ""
+		return raw.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw.get_string_from_utf8())
 	if code != 200:
 		last_error = str(parsed.get("error", "HTTP %d" % code)) if parsed is Dictionary else "HTTP %d" % code

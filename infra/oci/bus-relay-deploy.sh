@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bus-relay-deploy.sh — put the cryptoAnarchy bus relay (infra/oci/bus-relay.mjs, copied from chaosD6; relays both the
-# chaosd6: and cryptoanarchy: d-tags of kind 29517) on an OCI peer, behind Caddy at wss://<SEED_HOST>/nostr.
+# cryptoanarchy: d-tags of kind 29518 only) on an OCI peer, behind Caddy at wss://<SEED_HOST>/nostr.
 # Clients list that URL first (src/nostr-bus.mjs FAST_RELAYS / CA_NOSTR_FAST_RELAYS) and still send every item to the
 # public relays, so while this relay is not deployed or is down nothing changes. DRY RUN by default.
 #
@@ -8,8 +8,8 @@
 #   1. copies bus-relay.mjs + a `ws` module (WS_DIR) to /opt/cryptoanarchy-bus (old file kept as *.bak-<time>);
 #   2. Node: uses the VM's `node` when it is >= 18, else downloads the official Node 22 build for the VM's
 #      architecture to /opt/cryptoanarchy-bus/node (nothing installed system-wide);
-#   3. a system user `cabus` and the unit cryptoanarchy-bus.service (127.0.0.1:7447 only, Restart=always);
-#   4. Caddy: a `handle /nostr* { reverse_proxy 127.0.0.1:7447 }` block at the top of the $SEED_HOST site block
+#   3. a system user `cabus` and the unit cryptoanarchy-bus.service (127.0.0.1:7448 only, Restart=always);
+#   4. Caddy: a `handle /nostr* { reverse_proxy 127.0.0.1:7448 }` block at the top of the $SEED_HOST site block
 #      (any layout inside it; marker-guarded, so a re-run does not add it twice), `caddy validate` before the reload — on a failed
 #      validation the old Caddyfile is put back;
 #   5. checks: the relay's health on the VM and through the public URL.
@@ -76,12 +76,12 @@ echo "== service"
 id cabus >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin cabus
 sudo tee /etc/systemd/system/cryptoanarchy-bus.service >/dev/null <<UNIT
 [Unit]
-Description=cryptoAnarchy bus relay (Nostr kind 29517, d-tags chaosd6: + cryptoanarchy:, behind Caddy /nostr)
+Description=cryptoAnarchy bus relay (Nostr kind 29518, d-tags cryptoanarchy: only, behind Caddy /nostr)
 After=network.target
 [Service]
 User=cabus
 Environment=BUS_RELAY_HOST=127.0.0.1
-Environment=BUS_RELAY_PORT=7447
+Environment=BUS_RELAY_PORT=7448
 ExecStart=\$NODEBIN \$D/bus-relay.mjs
 Restart=always
 RestartSec=2
@@ -113,7 +113,7 @@ if sudo grep -rqsE 'chaosd6-bus-relay|cryptoanarchy-bus-relay' /etc/caddy --excl
   IND=\$(sudo sed -n "\${N}p" "\$CF" | sed -E 's/^([[:space:]]*).*/\1/')
   sudo cp "\$CF" "\$CF.bak-\$STAMP"
   # a path-matched handle runs before the block's other handle / reverse_proxy routes (Caddy sorts by specificity)
-  sudo sed -i "\${N}a\\\\\${IND}  # cryptoanarchy-bus-relay: the Nostr fast lane (infra/oci/bus-relay.mjs), wss://$SEED_HOST/nostr\\n\${IND}  handle /nostr* {\\n\${IND}    reverse_proxy 127.0.0.1:7447\\n\${IND}  }" "\$CF"
+  sudo sed -i "\${N}a\\\\\${IND}  # cryptoanarchy-bus-relay: the Nostr fast lane (infra/oci/bus-relay.mjs), wss://$SEED_HOST/nostr\\n\${IND}  handle /nostr* {\\n\${IND}    reverse_proxy 127.0.0.1:7448\\n\${IND}  }" "\$CF"
   if ! sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/caddy-validate.txt 2>&1; then
     sudo cp "\$CF.bak-\$STAMP" "\$CF"; echo "caddy validate failed — old file restored:" >&2; tail -3 /tmp/caddy-validate.txt >&2; exit 1
   fi
@@ -121,11 +121,11 @@ if sudo grep -rqsE 'chaosd6-bus-relay|cryptoanarchy-bus-relay' /etc/caddy --excl
   echo "route added to \$CF (backup \$CF.bak-\$STAMP)"
 fi
 echo "== health"
-curl -fsS http://127.0.0.1:7447/ && echo
+curl -fsS http://127.0.0.1:7448/ && echo
 curl -fsS https://$SEED_HOST/nostr && echo
 EOF
 
-echo "plan: bus relay → $OCI_HOST:/opt/cryptoanarchy-bus, service cryptoanarchy-bus (127.0.0.1:7447), Caddy wss://$SEED_HOST/nostr"
+echo "plan: bus relay → $OCI_HOST:/opt/cryptoanarchy-bus, service cryptoanarchy-bus (127.0.0.1:7448), Caddy wss://$SEED_HOST/nostr"
 if [ "$APPLY" != 1 ]; then
   echo "--- remote script (dry run; add --apply to run it)"
   echo "$REMOTE"

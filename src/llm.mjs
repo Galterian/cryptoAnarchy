@@ -5,13 +5,14 @@
 // game/npc-mind.mjs (slotsFree). The 8B is always optional: callers fall back to the deterministic matcher.
 //
 // Auth at the gate: the master key (Bearer, the user's desktop: <home>/llm.json big_key), or — no shared secret on a
-// phone — the X-Chaos-Device header: an ed25519 signature by this person's key (identity.pem) over
-//   "chaosd6-oci/1\n<id>\n<METHOD>\n<path+query>\n<sha256 hex of body>\n<ts>\n<nonce>"
-// byte-compatible with chaosD6, so the running chaosD6 gate and a fresh cryptoAnarchy gate accept the same clients.
+// phone — the X-CA-Device header: an ed25519 signature by this person's key (identity.pem) over
+//   "cryptoanarchy-oci/1\n<id>\n<METHOD>\n<path+query>\n<sha256 hex of body>\n<ts>\n<nonce>"
+// cryptoAnarchy's own domain: a cryptoAnarchy signature never verifies at a chaosD6 gate and vice versa. The gate is
+// cryptoAnarchy's own service (infra/oci/ca-services-deploy.sh) on its own host ca.<ip-dashed>.sslip.io.
 //
 // Config: <home>/llm.json { big_url, big_key, local_big_url, local_big_key } (mode 600, never committed);
 // env CA_LLM_BIG_URL (that url only; "0" = off), CA_LLM_BIG_KEY, CA_LLM_MODEL (qwen3-8b), CA_LLM_TIMEOUT_MS,
-// CA_OCI_HOST (92-5-138-121.sslip.io), CA_MOBILE=1 (no local model: OCI only).
+// CA_OCI_HOST (ca.92-5-138-121.sslip.io), CA_MOBILE=1 (no local model: OCI only).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -20,11 +21,12 @@ import path from 'node:path';
 import { idFromPrivateKeyPem } from './identity.mjs';
 
 const ENV = globalThis.__caEnv ?? process.env;
-export const DEVICE_HEADER = 'x-chaos-device';
-export const OCI_HOST = ENV.CA_OCI_HOST || '92-5-138-121.sslip.io';
+export const DEVICE_HEADER = 'x-ca-device';
+export const OCI_DOMAIN = 'cryptoanarchy-oci/1';
+export const OCI_HOST = ENV.CA_OCI_HOST || 'ca.92-5-138-121.sslip.io';
 export const OCI_URLS = Object.freeze({ llm: `https://${OCI_HOST}/llm`, big: `https://${OCI_HOST}/llm-big` });
 const sha256 = (b) => crypto.createHash('sha256').update(b ?? '').digest('hex');
-const message = ({ id, method, target, sha, ts, nonce }) => Buffer.from(`chaosd6-oci/1\n${id}\n${String(method).toUpperCase()}\n${target}\n${sha}\n${ts}\n${nonce}`);
+const message = ({ id, method, target, sha, ts, nonce }) => Buffer.from(`${OCI_DOMAIN}\n${id}\n${String(method).toUpperCase()}\n${target}\n${sha}\n${ts}\n${nonce}`);
 const targetOf = (url) => { const u = new URL(url); return u.pathname + u.search; };
 
 /** This person's request signer from <home>/identity.pem, or null. */
