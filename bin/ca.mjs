@@ -13,6 +13,9 @@
 //   ca station "cryptoanarchy:swap:…|pickup:…" [--ack]   be the station: preview a scanned swap / pick-up, --ack exchanges / hands out
 //   ca redeem <holding> [units] [--station <id>|any] [--provider <issuer>]   use a voucher (eaten, picked up, service received): burned
 //   ca trace <holding>                            where a voucher has been, from register to burn
+//   ca tree <holding>                             its provenance tree: inputs (produce) and their timelines, places, km
+//   ca produce --def <repo>/<id> --units <n> --inputs <holding>:<n>,… [--title …]   make a product of vouchers I hold
+//   ca move <holding> --loc <lat>,<lon> [--note …]   I carried a good here
 //   ca pickup <holding> [units] --station <id>|any   take a Good home from a station and keep its voucher (pick-up QR)
 //   ca delivery <id> [--svg f.svg]                a delivery I owe as a QR code (show it to the courier)
 //   ca courier "cryptoanarchy:delivery:…" [--status picked_up|delivered]   be the courier / receiver
@@ -79,6 +82,25 @@ async function main() {
       return out({ applied: r.applied, why: r.why, hash: r.hash, redemption: r.redemption, pending: r.pending });
     }
     case 'trace': return out(V.trace(rest[0] || ''));
+    case 'tree': {
+      if (has('json')) return out(V.tree(rest[0] || ''));
+      const t = V.tree(rest[0] || '');
+      const place = (l) => (l ? `${l.lat.toFixed(3)},${l.lon.toFixed(3)}${l.region ? ` ${l.region}` : ''}` : '—');
+      const show = (n, pre = '') => {
+        console.log(`${pre}${pre ? '└─ ' : ''}${n.name} ×${n.used_units ?? n.units} [${n.voucher}] by ${n.issuer_name} · ${place(n.loc)} · ${n.km} km`);
+        for (const s of n.steps) console.log(`${pre}  │ ${s.at.slice(0, 16).replace('T', ' ')}  ${s.what}${s.names?.from ? ` ${s.names.from}` : ''}${s.names?.to ? ` → ${s.names.to}` : ''}${s.names?.by && !s.names.from ? ` by ${s.names.by}` : ''}  @ ${place(s.loc)}${s.radicle ? `  ${s.radicle.branch}/${s.radicle.path}` : ''}`);
+        n.inputs.forEach(x => show(x, `${pre}    `));
+      };
+      show(t);
+      return console.log(`
+${t.parts} parts · ${t.total_km} km in the whole chain · ${t.radicle_repo || ''}`);
+    }
+    case 'produce': {
+      const pairs = (x) => String(x || '').split(',').filter(Boolean).map(p => { const i = p.lastIndexOf(':'); return { holding: p.slice(0, i), units: Number(p.slice(i + 1)) }; });
+      const [repo, ...id] = String(flag('def') || '').split('/');
+      return out(node.act('produce', { def: { repo, id: id.join('/') }, units: Number(flag('units', 1)), inputs: pairs(flag('inputs')), ...(flag('title') ? { title: flag('title') } : {}) }, { loc: parseLoc(flag('loc')) }));
+    }
+    case 'move': return out(node.act('move', { holding: rest[0], ...(flag('note') ? { note: flag('note') } : {}) }, { loc: parseLoc(flag('loc')) }));
     case 'pickup': {
       const [holding, units = '1'] = rest.filter(a => !a.startsWith('--') && a !== flag('station'));
       const r = V.pickup({ holding, units: Number(units), station: flag('station') });

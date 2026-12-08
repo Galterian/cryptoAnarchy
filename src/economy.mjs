@@ -376,6 +376,105 @@ function distributePackages(ctx, at, month) {
 }
 
 // ---- events -------------------------------------------------------------------------------------------------
+/** A new holding of def from event e (gsp_register, produce) — or the reason it cannot be. */
+function newHolding(ctx, e, b) {
+  const { R, catalog } = ctx;
+  const at = ms(e.at), me = e.author;
+  const def = catalog.resolve(b.def);
+  if (!def) return `unknown GSP def ${JSON.stringify(b.def)}`;
+  if (!Number.isInteger(b.units) || b.units < 1 || b.units > (def.max_units || 1e6)) return 'bad units';
+  const h = {
+    id: e._hash, def, gsp: def.gsp, kind: def.kind, author: me, at: e.at, region: regionOf(ctx, e),
+    owners: new Map([[me, b.units]]), units: b.units, attests: new Set(), minted: false, title: String(b.title || def.name).slice(0, 120),
+    lifespan: def.lifespan || 'short', loc: e.loc || null,
+  };
+  if (def.gsp === 'promise') {
+    h.deliver_by = b.deliver_by && !Number.isNaN(ms(b.deliver_by)) ? new Date(ms(b.deliver_by)).toISOString() : iso(at + (def.deliver_days || R.promises.default_deliver_days) * DAY);
+    if (ms(h.deliver_by) <= at) return 'deliver_by must be in the future';
+    h.delivers = b.delivers || def.delivers || null;
+    h.paid = new Map();
+  }
+  return h;
+}
+
+// ---- production and provenance (user 2026-12-08: "each good and service, project participation and effort that are
+// part of producing a new good, project or something compound like a supply chain [puts] a trace in Radicle, so I can
+// open the tree with its timing whenever I click on some product. Everything needs to be traceable. The tomato from
+// the garden's location and owner and then its travel from one place to another to the Station")
+//   produce {def, units, inputs: [{holding, units}], title?}: a new holding (like gsp_register, attested the same way)
+//   made of vouchers I hold — goods, service hours, project / industry effort, infrastructure participation. The inputs
+//   are burned into it: h.made_from on the product, used_in on each input. Every step is a signed event on its author's
+//   HashGraph branch in Radicle; provenanceTree() walks the inputs recursively with each one's timeline and places.
+function applyProduce(ctx, e) {
+  const { S, R } = ctx;
+  const b = e.body, me = e.author, at = ms(e.at);
+  if (!owner(ctx, me)) return 'author is not a member';
+  if (!Array.isArray(b.inputs) || !b.inputs.length || b.inputs.length > 30) return 'produce: inputs 1..30';
+  const ins = [];
+  for (const x of b.inputs) {
+    const ih = S.holdings.get(x?.holding);
+    if (!ih || ih.revoked) return 'produce: no such input holding';
+    if (!Number.isInteger(x.units) || x.units < 1) return 'produce: bad input units';
+    if (ih.obligation) return 'produce: an obligation is done, not used up as an input';
+    if (ih.gsp === 'good' && !ih.minted) return 'produce: an input Good must be attested first';
+    if (ih.gsp === 'promise' && (ih.fulfilled || ih.defaulted)) return 'produce: that promise is closed';
+    const prev = ins.find(y => y.h === ih);
+    if (prev) prev.units += x.units; else ins.push({ h: ih, units: x.units });
+  }
+  for (const x of ins) if (unitsOf(x.h, me) - reserved(S, x.h.id, me) < x.units) return `produce: not enough free units of ${x.h.title}`;
+  const h = newHolding(ctx, e, b);
+  if (typeof h === 'string') return `produce: ${h}`;
+  h.made_from = ins.map(x => ({ holding: x.h.id, def: x.h.def.id, gsp: x.h.gsp, name: x.h.title, units: x.units, value: marketOf(ctx, x.h.def).value * x.units, issuer: x.h.author }));
+  // the catalog's recipe (def.inputs per unit, labour_hours per unit) next to what went in — shown, not enforced
+  const rec = Array.isArray(h.def.raw?.inputs) ? h.def.raw.inputs : [];
+  if (rec.length || h.def.raw?.labour_hours) {
+    h.recipe = rec.map(r => { const id = r.def?.id || r.def; const need = Math.ceil((Number(r.units) || 0) * h.units - 1e-9); const got = ins.filter(x => x.h.def.id === id).reduce((a, x) => a + x.units, 0); return { def: id, need, got, ok: got >= need }; });
+    if (h.def.raw?.labour_hours) { const need = Math.ceil(h.def.raw.labour_hours * h.units - 1e-9), got = ins.filter(x => x.h.gsp === 'service').reduce((a, x) => a + x.units, 0); h.recipe.push({ def: 'labour_hours', need, got, ok: got >= need }); }
+  }
+  for (const x of ins) {
+    moveUnits(x.h, me, null, x.units);
+    clampStock(S, x.h);
+    (x.h.used_in || (x.h.used_in = [])).push({ holding: h.id, def: h.def.id, name: h.title, units: x.units, by: me, at: e.at, loc: e.loc || null });
+  }
+  S.holdings.set(h.id, h);
+  marketOf(ctx, h.def);
+  if (h.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+  S.totals.produced = (S.totals.produced || 0) + h.made_from.reduce((a, x) => a + x.value, 0);
+  return '';
+}
+
+const toRad = (d) => (d * Math.PI) / 180;
+const kmBetween = (a, b) => { const dl = toRad(b.lat - a.lat), dn = toRad(b.lon - a.lon); const x = Math.sin(dl / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dn / 2) ** 2; return 6371 * 2 * Math.asin(Math.sqrt(x)); };
+/** Where the steps went: total km between consecutive located steps, and the route (lat/lon/at). */
+export function routeOf(steps) {
+  const pts = steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && Number.isFinite(s.loc.lon)).map(s => ({ lat: s.loc.lat, lon: s.loc.lon, at: s.at, what: s.what }));
+  const route = pts.filter((p, i) => i === 0 || p.lat !== pts[i - 1].lat || p.lon !== pts[i - 1].lon);
+  let km = 0;
+  for (let i = 1; i < route.length; i++) km += kmBetween(route[i - 1], route[i]);
+  return { km: Math.round(km * 10) / 10, route };
+}
+/**
+ * The provenance tree of a holding: { holding, def, name, gsp, issuer, units, at, loc, steps, km, route, inputs: [tree…] }.
+ * Inputs are the vouchers burned into it by produce; their own inputs follow, down to depth.
+ */
+export function provenanceTree(S, hid, { depth = 12, seen = new Set() } = {}) {
+  const t = voucherTrace(S, hid);
+  if (!t) return null;
+  const h = S.holdings.get(hid);
+  const { km, route } = routeOf(t.steps);
+  const node = { holding: hid, def: h.def.id, repo: h.def.repo || null, name: h.title, gsp: h.gsp, voucher: h.def.voucher || h.def.raw?.voucher || h.gsp, issuer: h.author, units: h.units,
+    outstanding: t.outstanding, at: h.at, loc: h.loc, value: S.market.get(h.def.id)?.value ?? null, produced: !!h.made_from, recipe: h.recipe || null, steps: t.steps, km, route, stocked_at: t.stocked_at, inputs: [] };
+  if (seen.has(hid) || depth <= 0) return { ...node, truncated: !!h.made_from };
+  seen.add(hid);
+  for (const m of h.made_from || []) {
+    const sub = provenanceTree(S, m.holding, { depth: depth - 1, seen });
+    if (sub) node.inputs.push({ ...sub, used_units: m.units, used_value: m.value });
+  }
+  node.total_km = Math.round((node.km + node.inputs.reduce((a, x) => a + (x.total_km || 0), 0)) * 10) / 10;
+  node.parts = 1 + node.inputs.reduce((a, x) => a + (x.parts || 1), 0);
+  return node;
+}
+
 function member(ctx, id) {
   const p = ctx.S.persons.get(id);
   return p && p.start_paid && !p.left ? p : null;
@@ -435,23 +534,22 @@ function applyEvent(ctx, e) {
     }
     case 'gsp_register': {
       if (!owner(ctx, me)) return 'author is not a member';
-      const def = catalog.resolve(b.def);
-      if (!def) return `unknown GSP def ${JSON.stringify(b.def)}`;
-      if (!Number.isInteger(b.units) || b.units < 1 || b.units > (def.max_units || 1e6)) return 'bad units';
-      const h = {
-        id: e._hash, def, gsp: def.gsp, kind: def.kind, author: me, at: e.at, region: regionOf(ctx, e),
-        owners: new Map([[me, b.units]]), units: b.units, attests: new Set(), minted: false, title: String(b.title || def.name).slice(0, 120),
-        lifespan: def.lifespan || 'short', loc: e.loc || null,
-      };
-      if (def.gsp === 'promise') {
-        h.deliver_by = b.deliver_by && !Number.isNaN(ms(b.deliver_by)) ? new Date(ms(b.deliver_by)).toISOString() : iso(at + (def.deliver_days || R.promises.default_deliver_days) * DAY);
-        if (ms(h.deliver_by) <= at) return 'deliver_by must be in the future';
-        h.delivers = b.delivers || def.delivers || null;
-        h.paid = new Map();       // holder → minor units paid to the promiser (refunded on default)
-      }
+      const h = newHolding(ctx, e, b);
+      if (typeof h === 'string') return h;
       S.holdings.set(h.id, h);
-      marketOf(ctx, def);
-      if (def.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+      marketOf(ctx, h.def);
+      if (h.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+      return '';
+    }
+    case 'produce': return applyProduce(ctx, e);
+    case 'move': {
+      const h = S.holdings.get(b.holding);
+      if (!owner(ctx, me)) return 'author is not a member';
+      if (!h || h.revoked) return 'no such holding';
+      if (h.gsp !== 'good') return 'only Goods travel';
+      if (!unitsOf(h, me)) return 'I do not hold it';
+      if (!e.loc || !Number.isFinite(e.loc.lat) || !Number.isFinite(e.loc.lon)) return 'move: the event needs loc (where the good is now)';
+      (S.moves || (S.moves = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: unitsOf(h, me), at: e.at, loc: e.loc, note: String(b.note || '').slice(0, 200) });
       return '';
     }
     case 'attest': {
@@ -1113,7 +1211,7 @@ function oweDeliveries(ctx, e, legs, at, b, ack = null) {
     const id = `${e._hash}:d${i}`;
     (S.deliveries || (S.deliveries = new Map())).set(id, { id, swap: e._hash, kind: e.type, holding: l.h.id, def: l.h.def.id, name: l.h.title, units: l.units, from: l.from, to: l.to,
       pool: l.pool && (l.to === null || l.to === (ack && ack.author)) ? l.pool : null, at: iso(at), due_by: due, status: 'owed', courier: null,
-      history: [{ status: 'owed', at: iso(at), by: l.from }], loc: e.loc || null });
+      history: [{ status: 'owed', at: iso(at), by: l.from, event: e._hash, loc: e.loc || null }], loc: e.loc || null });
   });
 }
 function applyCourier(ctx, e) {
@@ -1125,7 +1223,11 @@ function applyCourier(ctx, e) {
   if (!DELIVERY_OPEN.has(d.status)) return `the delivery is ${d.status}`;
   if (me === d.from) return 'the sender does not confirm their own delivery: the courier or the receiver does';
   const at = e.at;
-  if (b.status === 'picked_up') {
+  if (b.status === 'checkpoint') {
+    // in transit: the courier who has it (or the sender carrying it) says where it is now
+    if (me !== d.courier) return 'checkpoint: by the courier who picked it up';
+    if (!e.loc || !Number.isFinite(e.loc.lat)) return 'checkpoint: the event needs loc';
+  } else if (b.status === 'picked_up') {
     if (d.status === 'picked_up') return 'already picked up';
     if (me === d.to) return 'the receiver confirms delivered, not picked_up';
     d.courier = me; d.picked_at = at; d.on_time = at <= d.due_by || d.on_time === true;
@@ -1141,8 +1243,8 @@ function applyCourier(ctx, e) {
       if (room > 0) addStock(S, h, station, Math.min(room, d.units));
     }
     d.status = 'delivered'; d.delivered_at = at; d.delivered_to = station || d.to; d.late = d.late || (!d.on_time && at > d.due_by);
-  } else return 'courier: status picked_up | delivered';
-  d.history.push({ status: b.status, at, by: me, ...(b.note ? { note: String(b.note).slice(0, 200) } : {}), loc: e.loc || null });
+  } else return 'courier: status picked_up | checkpoint | delivered';
+  d.history.push({ status: b.status, at, by: me, ...(b.note ? { note: String(b.note).slice(0, 200) } : {}), loc: e.loc || null, event: e._hash });
   return '';
 }
 function deliveryTimer(ctx, d, at) {
@@ -1378,22 +1480,25 @@ export function voucherTrace(S, hid) {
   const h = S.holdings.get(hid);
   if (!h) return null;
   const has = (legs) => (legs || []).filter(l => l.holding === hid);
-  const out = [{ at: h.at, what: h.obligation ? 'obligation issued (monthly package)' : 'registered', by: h.author, units: h.units, loc: h.loc }];
+  const out = [{ at: h.at, what: h.obligation ? 'obligation issued (monthly package)' : h.made_from ? `produced from ${h.made_from.length} input${h.made_from.length > 1 ? 's' : ''}` : 'registered', by: h.author, units: h.units, loc: h.loc, event: h.obligation ? null : h.id }];
   for (const t of S.trades.values()) {
-    if (t.holding === hid) out.push({ at: t.at, what: t.gift ? 'taken as a gift' : 'bartered', from: t.seller, to: t.buyer, units: t.units, loc: t.loc });
-    for (const l of has(t.barter)) out.push({ at: t.at, what: 'bartered (paid with)', from: t.buyer, to: t.seller, units: l.units, loc: t.loc });
+    const ev = t.id.split(':')[0];
+    if (t.holding === hid) out.push({ at: t.at, what: t.gift ? 'taken as a gift' : 'bartered', from: t.seller, to: t.buyer, units: t.units, loc: t.loc, event: ev });
+    for (const l of has(t.barter)) out.push({ at: t.at, what: 'bartered (paid with)', from: t.buyer, to: t.seller, units: l.units, loc: t.loc, event: ev });
   }
-  for (const g of S.gifts || []) if (g.holding === hid) out.push({ at: g.at, what: 'given', from: g.from, to: g.to, units: g.units, loc: g.loc });
+  for (const g of S.gifts || []) if (g.holding === hid) out.push({ at: g.at, what: 'given', from: g.from, to: g.to, units: g.units, loc: g.loc, event: g.id });
   for (const x of S.swaps?.values() || []) {
-    for (const l of has(x.gave)) out.push({ at: x.at, what: x.station ? 'swapped at a station' : 'swapped', from: x.by, to: l.to || x.pool, units: l.units, station: x.station, loc: x.loc });
-    for (const l of has(x.got)) out.push({ at: x.at, what: x.station ? 'swapped at a station' : 'swapped', from: l.from, to: x.by, units: l.units, station: x.station, loc: x.loc });
+    for (const l of has(x.gave)) out.push({ at: x.at, what: x.station ? 'swapped at a station' : 'swapped', from: x.by, to: l.to || x.pool, units: l.units, station: x.station, loc: x.loc, event: x.station_ack || x.id });
+    for (const l of has(x.got)) out.push({ at: x.at, what: x.station ? 'swapped at a station' : 'swapped', from: l.from, to: x.by, units: l.units, station: x.station, loc: x.loc, event: x.station_ack || x.id });
   }
-  for (const r of S.rings?.values() || []) if (r.status === 'done') for (const l of has(r.legs)) out.push({ at: r.done_at, what: 'barter ring', from: l.from, to: l.to, units: l.units, loc: r.loc });
-  for (const s of S.stock_log || []) if (s.holding === hid) out.push({ at: s.at, what: s.units > 0 ? 'stocked at a station' : 'taken out of a station', station: s.station, units: Math.abs(s.units), loc: s.loc });
+  for (const r of S.rings?.values() || []) if (r.status === 'done') for (const l of has(r.legs)) out.push({ at: r.done_at, what: 'barter ring', from: l.from, to: l.to, units: l.units, loc: r.loc, event: r.id });
+  for (const s of S.stock_log || []) if (s.holding === hid) out.push({ at: s.at, what: s.units > 0 ? 'stocked at a station' : 'taken out of a station', station: s.station, units: Math.abs(s.units), loc: s.loc, event: s.id });
+  for (const m of S.moves || []) if (m.holding === hid) out.push({ at: m.at, what: 'moved', by: m.by, units: m.units, loc: m.loc, note: m.note || undefined, event: m.id });
+  for (const u of h.used_in || []) out.push({ at: u.at, what: `made into ${u.name}`, by: u.by, units: u.units, loc: u.loc, burned: true, into: u.holding, event: u.holding });
   for (const p of S.package_log || []) for (const g of p.got) if (g.holding === hid && !g.obligation) out.push({ at: p.at, what: `monthly package ${p.month}`, from: g.from, to: p.person, units: g.units });
-  for (const p of S.pickups || []) if (p.holding === hid) out.push({ at: p.at, what: 'taken home from a station (kept)', by: p.by, station: p.station, units: p.units, loc: p.loc });
-  for (const d of S.deliveries?.values() || []) if (d.holding === hid) for (const x of d.history) out.push({ at: x.at, what: `delivery ${x.status.replace('_', ' ')}`, from: d.from, to: d.to || undefined, by: x.by, units: d.units, delivery: d.id, loc: x.loc || null });
-  for (const r of S.redemptions || []) if (r.holding === hid) out.push({ at: r.at, what: r.how, by: r.by, station: r.station, provider: r.provider, units: r.units, loc: r.loc, burned: true });
+  for (const p of S.pickups || []) if (p.holding === hid) out.push({ at: p.at, what: 'taken home from a station (kept)', by: p.by, station: p.station, units: p.units, loc: p.loc, event: p.station_ack || p.with_swap || p.id });
+  for (const d of S.deliveries?.values() || []) if (d.holding === hid) for (const x of d.history) out.push({ at: x.at, what: `delivery ${x.status.replace('_', ' ')}`, from: d.from, to: d.to || undefined, by: x.by, units: d.units, delivery: d.id, loc: x.loc || null, event: x.event || null, note: x.note });
+  for (const r of S.redemptions || []) if (r.holding === hid) out.push({ at: r.at, what: r.how, by: r.by, station: r.station, provider: r.provider, units: r.units, loc: r.loc, burned: true, event: r.station_ack || r.id });
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { holding: hid, def: h.def.id, name: h.title, gsp: h.gsp, issuer: h.author, units: h.units, outstanding: outstanding(h), burned: h.units - outstanding(h),
     stocked_at: stationsOf(S, hid), chain_complete: outstanding(h) === 0, steps: out };

@@ -181,6 +181,35 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
       }
     }
 
+    // production (supply chains): a member who holds a recipe's inputs makes the product — flour → bread, steel → bicycles
+    // and chargers; a service hour they hold counts as the labour. The inputs are burned into it (provenance tree).
+    if (B && day % 7 === 5) {
+      for (const p of M) {
+        if (!chance(0.35)) continue;
+        const recipes = defs.filter(d => Array.isArray(d.raw?.inputs) && d.raw.inputs.length && d.gsp === 'good');
+        for (const d of recipes.sort(() => rnd() - 0.5)) {
+          const n = d.ref_value > 20000 ? 1 : int(2, 6);
+          const need = d.raw.inputs.map(r => ({ id: r.def?.id || r.def, units: Math.ceil((Number(r.units) || 0) * n - 1e-9) })).filter(x => x.units > 0);
+          const got = need.map(x => ({ x, H: freeOf(p, x.id, x.units) }));
+          if (got.some(g => !g.H)) continue;
+          const labour = holdings.find(H => H.def.gsp === 'service' && (units.get(H.h).get(p.name) || 0) >= 1);
+          const inputs = got.map(g => ({ holding: g.H.h, units: g.x.units }));
+          if (labour) inputs.push({ holding: labour.h, units: Math.min(units.get(labour.h).get(p.name), Math.ceil((d.raw.labour_hours || 1) * n)) });
+          const e = emit(p, 'produce', { def: ref(d), units: n, inputs });
+          for (const i of inputs) { const m = units.get(i.holding); m.set(p.name, m.get(p.name) - i.units); }
+          units.set(e._h, new Map([[p.name, n]]));
+          holdings.push({ h: e._h, def: d, author: p, attests: new Set(), born: day });
+          break;
+        }
+      }
+    }
+    // goods travel: now and then a holder carries a Good to the city centre (a move step on its trace)
+    for (const p of M) {
+      if (!chance(0.04)) continue;
+      const H = holdings.find(x => x.def.gsp === 'good' && x.attests.size >= 2 && (units.get(x.h).get(p.name) || 0) > 0);
+      if (H) emit(p, 'move', { holding: H.h, note: 'to the market' }, { loc: { lat: +(p.city.lat + (rnd() - 0.5) * 0.01).toFixed(5), lon: +(p.city.lon + (rnd() - 0.5) * 0.01).toFixed(5), region: p.city.region } });
+    }
+
     // common good: road-work hours given to the regional pool (infrastructure participation), or Lions in 'lions'
     for (const p of M) {
       if (!chance(0.02)) continue;

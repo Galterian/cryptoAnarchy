@@ -111,6 +111,8 @@ document.addEventListener('change', (ev) => { if (!ev.target.matches?.('.tbl .tg
 // row buttons: one delegated click per data-<name> (tables re-render their rows when sorted or searched)
 const ACTIONS = {};
 const onData = (name, fn) => { ACTIONS[name] = fn; };
+// a product anywhere (wallet, market, QR dialog): its provenance tree
+onData('tree', b => openTree(b.dataset.tree));
 document.addEventListener('click', (ev) => {
   for (const [name, fn] of Object.entries(ACTIONS)) { const b = ev.target.closest?.(`[data-${name}]`); if (b && !b.disabled) { fn(b); return; } }
 });
@@ -204,7 +206,7 @@ async function drawWallet(id) {
   ], w.lots, 'no golden Lions')}</div>`;
 
   $('#holdings').innerHTML = `<div class="scroll short">${table(B ? [
-    { h: 'voucher', f: h => `${esc(h.name || h.def)} ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
+    { h: 'voucher', f: h => `<a class="trace" data-tree="${esc(h.id)}" title="where it comes from: its inputs, owners, places and times">${esc(h.name || h.def)}</a> ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
     { h: 'state', f: h => (h.obligation ? `<span class="flag yellow" title="comes with the monthly package; not transferable">owed · by ${day(h.deliver_by)}</span>` : h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
     { h: 'where', f: h => (h.stocked_at?.length ? h.stocked_at.map(x => `${who(x.station)} ×${x.units}`).join(', ') : h.gsp === 'good' ? '<span class="muted small">with its holder</span>' : '—'), s: h => h.stocked_at?.length || 0 },
     { h: 'id', f: h => shortHash(h.id) },
@@ -321,12 +323,18 @@ const ACTS = {
   redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'pick up / confirm at a station (id or any; empty = at home)', 'text?'], ['provider', 'service received from (its issuer)', 'text?']],
     body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: f.station } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
+  produce: { help: 'Make a product (a new good, project or compound) out of vouchers I hold: goods, service or effort hours, project or industry effort, infrastructure participation. The inputs are burned into it, and its provenance tree shows each one with its owners, places and times. A new Good still needs its attests.',
+    fields: () => [['def', 'product', 'def'], ['units', 'units made', 'int', 1], ['inputs', 'made of (my vouchers)', 'gives'], ['title', 'title (optional)', 'text'], ['lat', 'where: lat (empty = my home)', 'text?'], ['lon', 'where: lon', 'text?']],
+    body: f => ({ def: f.def, units: f.units, inputs: need(f.inputs, 'name what it is made of'), ...(f.title ? { title: f.title } : {}) }), loc: f => locOf(f) },
+  move: { help: 'I carried a Good to another place (the cart to the market): its trace gets a step here. Empty lat/lon = this device\'s location.',
+    fields: () => [['holding', 'my voucher', 'holding'], ['note', 'note', 'text?'], ['lat', 'lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
+    body: f => ({ holding: f.holding, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
   pickup: { only: 'barter', help: 'Take a Good home from a station\'s shelf and keep it: the voucher stays mine, I can re-trade it later (a bicycle). It waits for that station (or any): show the QR there. To eat it, use “redeem” instead (burned).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'station (id or any)', 'text', 'any']],
     body: f => ({ holding: f.holding, units: f.units, station: f.station }) },
   courier: { only: 'barter', help: 'Courier or receiver: update a delivery owed after an online swap. picked_up = I have the goods (the courier); delivered = they arrived (the receiver, or the courier when the receiver is named). Easier: scan its delivery QR.',
-    fields: () => [['delivery', 'delivery id'], ['status', 'status', 'select:picked_up,delivered'], ['note', 'note', 'text?']],
-    body: f => ({ delivery: f.delivery, status: f.status, ...(f.note ? { note: f.note } : {}) }) },
+    fields: () => [['delivery', 'delivery id'], ['status', 'status', 'select:picked_up,checkpoint,delivered'], ['note', 'note', 'text?'], ['lat', 'where: lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
+    body: f => ({ delivery: f.delivery, status: f.status, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'voucher (hash)', 'text'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
@@ -358,6 +366,14 @@ const ACTS = {
   json: { help: 'Any event type with a raw JSON body (e.g. ring, dispute, resolve).', fields: () => [['type', 'type', 'text', 'ring'], ['body', 'body (JSON)', 'textarea', '{}'], ['other_parent', 'other parent (optional)', 'text']],
     body: f => JSON.parse(f.body || '{}'), type: f => f.type, other: f => f.other_parent || undefined },
 };
+// where an act happens: typed lat/lon, else (here) this device's location, else the node's home (server side)
+async function locOf(f, here = false) {
+  const lat = Number(f.lat), lon = Number(f.lon);
+  if (f.lat && f.lon && Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon, ...(S.me.wallet.region ? { region: S.me.wallet.region } : {}) };
+  if (!here || !navigator.geolocation) return undefined;
+  const p = await new Promise((res) => navigator.geolocation.getCurrentPosition(res, () => res(null), { timeout: 8000, maximumAge: 60000 }));
+  return p ? { lat: Math.round(p.coords.latitude * 1e5) / 1e5, lon: Math.round(p.coords.longitude * 1e5) / 1e5, ...(S.me.wallet.region ? { region: S.me.wallet.region } : {}) } : undefined;
+}
 const need = (rows, msg) => { if (!rows.length) throw new Error(msg); return rows; };
 const textOf = (x) => (typeof x === 'function' ? x() : x);
 const actsForMode = () => Object.keys(ACTS).filter(k => !ACTS[k].only || ACTS[k].only === (isBarter() ? 'barter' : 'lions'));
@@ -373,14 +389,16 @@ function setupActForm() {
     const spec = ACTS[sel.value];
     let f, body;
     try { f = readFields(spec); body = spec.body(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
-    await submitAct(spec.type ? spec.type(f) : sel.value, body, spec.other?.(f), out);
+    let loc;
+    try { loc = await spec.loc?.(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
+    await submitAct(spec.type ? spec.type(f) : sel.value, body, spec.other?.(f), out, loc);
   };
 }
 
-async function submitAct(type, body, other_parent, out) {
+async function submitAct(type, body, other_parent, out, loc) {
   out.className = 'small muted'; out.textContent = 'signing…';
   try {
-    const r = await post('act', { type, body, other_parent });
+    const r = await post('act', { type, body, other_parent, ...(loc ? { loc } : {}) });
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
@@ -480,6 +498,7 @@ async function openQr(holding) {
     $('#qrMsg').textContent = '';
     api(`voucher/${encodeURIComponent(holding)}/trace`).then(t => {
       const nm = (s, k) => (s.names?.[k] ? esc(s.names[k]) : '');
+      $('#qrInfo').insertAdjacentHTML('beforeend', ` · <a class="trace" data-tree="${esc(holding)}">provenance tree</a>`);
       $('#qrInfo').insertAdjacentHTML('beforeend', `<details class="small"><summary>where it has been (${t.steps.length}) · ${t.burned}/${t.units} used${t.chain_complete ? ' · <span class="flag passed">chain complete</span>' : ''}${t.stocked_at.length ? ` · on the shelf at ${t.stocked_at.map(x => `${esc(x.name)} ×${x.units}`).join(', ')}` : ''}</summary>${t.steps.map(s =>
         `<div>${day(s.at)} ${s.burned ? '<span class="flag fresh">burned</span> ' : ''}${esc(s.what)} ×${s.units}${s.from ? ` ${nm(s, 'from')}` : ''}${s.to ? ` → ${nm(s, 'to')}` : ''}${s.by && !s.from ? ` by ${nm(s, 'by')}` : ''}${s.station ? ` @ ${nm(s, 'station')}` : ''}${s.provider ? ` from ${nm(s, 'provider')}` : ''}</div>`).join('')}</details>`);
     }).catch(() => {});
@@ -533,7 +552,8 @@ async function openDeliveryQr(id) {
 async function courierScan(text, status) {
   const out = $('#scanResult');
   try {
-    const r = await post('courier/scan', { uri: text.trim(), ...(status ? { status } : {}) });
+    const loc = status ? await locOf({}, true).catch(() => undefined) : undefined;
+    const r = await post('courier/scan', { uri: text.trim(), ...(status ? { status } : {}), ...(loc ? { loc } : {}) });
     const c = r.card;
     if (!c) { out.innerHTML = `<span class="err">${esc((r.problems || []).join('; '))}</span>`; return; }
     const st = r.delivery?.status || r.ledger?.status;
@@ -541,9 +561,52 @@ async function courierScan(text, status) {
     if (status) { out.innerHTML = r.applied ? `<span class="flag passed">${esc(st.replace('_', ' '))}</span> ${head}` : `<span class="flag red">no</span> ${head}: ${esc(r.why)}`; if (r.applied) refresh(); return; }
     if (!r.ok) { out.innerHTML = `<span class="flag red">invalid</span> ${head} — ${esc(r.problems.join('; '))}`; return; }
     const open = ['owed', 'late', 'picked_up'].includes(st);
-    out.innerHTML = `<span class="flag ${st === 'late' ? 'red' : 'yellow'}">${esc(st.replace('_', ' '))}</span> ${head}${open ? ` <button id="cPick"${st === 'picked_up' ? ' disabled' : ''}>Picked up</button> <button id="cDrop">Delivered</button>` : ''}`;
-    if (open) { $('#cPick').onclick = () => courierScan(text, 'picked_up'); $('#cDrop').onclick = () => courierScan(text, 'delivered'); }
+    out.innerHTML = `<span class="flag ${st === 'late' ? 'red' : 'yellow'}">${esc(st.replace('_', ' '))}</span> ${head}${open ? ` <button id="cPick"${st === 'picked_up' ? ' disabled' : ''}>Picked up</button> <button id="cCheck"${st !== 'picked_up' ? ' disabled' : ''} title="I have it: record where it is now (this device's location)">Checkpoint here</button> <button id="cDrop">Delivered</button>` : ''}`;
+    if (open) { $('#cPick').onclick = () => courierScan(text, 'picked_up'); $('#cCheck').onclick = () => courierScan(text, 'checkpoint'); $('#cDrop').onclick = () => courierScan(text, 'delivered'); }
   } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+// ---- provenance tree (GET /api/voucher/:h/tree): the product, what it is made of, theirs …, each with its timeline
+const place = (l) => (l && Number.isFinite(l.lat) ? `<a href="https://www.openstreetmap.org/?mlat=${l.lat}&mlon=${l.lon}#map=14/${l.lat}/${l.lon}" target="_blank" rel="noopener" title="${l.lat}, ${l.lon}">${l.region ? esc(l.region) + ' ' : ''}${l.lat.toFixed(3)}, ${l.lon.toFixed(3)}</a>` : '<span class="muted">—</span>');
+const whenFmt = (t) => `${day(t)} <span class="muted">${String(t).slice(11, 16)}</span>`;
+function treeNode(n, depth = 0) {
+  const steps = n.steps.map(s => `<tr><td class="mono">${whenFmt(s.at)}</td><td>${s.burned ? '<span class="flag fresh">burned</span> ' : ''}${esc(s.what)} ×${s.units}${s.note ? ` <span class="muted">“${esc(s.note)}”</span>` : ''}</td>
+    <td>${s.names?.from ? esc(s.names.from) : s.names?.by ? esc(s.names.by) : ''}${s.names?.to ? ` → ${esc(s.names.to)}` : ''}${s.names?.station ? ` <span class="muted">@ ${esc(s.names.station)}</span>` : ''}</td>
+    <td>${place(s.loc)}</td><td>${s.event ? `<a href="/api/event/${esc(s.event)}" target="_blank" title="${esc(s.radicle ? `${s.radicle.rid} · ${s.radicle.branch} · ${s.radicle.path}` : s.event)}">event ${esc(s.event.slice(0, 8))}</a>` : ''}</td></tr>`).join('');
+  return `<details ${depth < 2 ? 'open' : ''}><summary><b>${esc(n.name)}</b> ×${n.used_units ?? n.units} ${glb((n.value || 0) * (n.used_units ?? n.units))}<span class="kind">${esc(VOUCHER_LABEL[n.voucher] || n.voucher)}</span>
+    <span class="small muted">by ${esc(n.issuer_name || '?')} · from ${place(n.loc)} · ${n.km} km · ${n.steps.length} steps${n.produced ? ` · made of ${n.inputs.length}` : ''}${n.truncated ? ' · …' : ''}</span></summary>
+    ${n.recipe ? `<div class="small">recipe: ${n.recipe.map(r => `<span class="${r.ok ? '' : 'err'}">${r.ok ? '✓' : '✗'} ${esc(r.def === 'labour_hours' ? 'labour hours' : defName(r.def))} ${r.got}/${r.need}</span>`).join(' · ')}</div>` : ''}
+    <table class="tl"><tbody>${steps}</tbody></table>${n.inputs.map(x => treeNode(x, depth + 1)).join('')}</details>`;
+}
+function treeMap(t) {
+  const lines = []; const walk = (n, k) => { if (n.route.length) lines.push({ n, k }); n.inputs.forEach((x, i) => walk(x, k * 3 + i + 1)); }; walk(t, 0);
+  const pts = lines.flatMap(l => l.n.route);
+  if (!pts.length) return '';
+  const W = 940, H = 220, pad = 18;
+  const la = pts.map(p => p.lat), lo = pts.map(p => p.lon);
+  const [y0, y1, x0, x1] = [Math.min(...la), Math.max(...la), Math.min(...lo), Math.max(...lo)];
+  const sx = (W - 2 * pad) / Math.max(1e-4, (x1 - x0) * Math.cos(((y0 + y1) / 2) * Math.PI / 180)), sy = (H - 2 * pad) / Math.max(1e-4, y1 - y0), sc = Math.min(sx, sy);
+  const X = (p) => pad + (p.lon - x0) * Math.cos(((y0 + y1) / 2) * Math.PI / 180) * sc, Y = (p) => H - pad - (p.lat - y0) * sc;
+  const col = ['#3987e5', '#d95926', '#3fae6a', '#c9a227', '#9b59b6', '#2bb3b3'];
+  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="where the parts travelled"><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/>`;
+  lines.forEach(({ n }, i) => {
+    const c = col[i % col.length];
+    s += `<polyline points="${n.route.map(p => `${X(p).toFixed(1)},${Y(p).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"><title>${esc(n.name)}: ${n.km} km</title></polyline>`;
+    n.route.forEach((p, j) => { s += `<circle cx="${X(p).toFixed(1)}" cy="${Y(p).toFixed(1)}" r="${j === 0 ? 5 : 3}" fill="${j === 0 ? '#fff' : c}" stroke="${c}"><title>${esc(n.name)} · ${esc(p.what)} · ${esc(String(p.at).slice(0, 16).replace('T', ' '))}</title></circle>`; });
+    const p0 = n.route[0]; s += `<text x="${(X(p0) + 7).toFixed(1)}" y="${(Y(p0) - 6).toFixed(1)}" font-size="11" fill="${c}">${esc(String(n.name).slice(0, 18))}</text>`;
+  });
+  return s + '</svg>';
+}
+async function openTree(holding) {
+  const d = $('#treeDialog');
+  try {
+    const t = await api(`voucher/${encodeURIComponent(holding)}/tree`);
+    $('#treeTitle').textContent = t.name;
+    $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.total_km} km in the whole chain · every step is a signed event in ${t.explorer ? `<a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(t.radicle_repo)}</a>` : 'the HashGraph'} (ledger/persons/&lt;id&gt;/events/…)`;
+    $('#treeMap').innerHTML = treeMap(t);
+    $('#treeBody').innerHTML = treeNode(t);
+    $('#treeClose').onclick = () => d.close();
+    if (!d.open) d.showModal();
+  } catch (e) { alert(`tree: ${e.message}`); }
 }
 const holdingName = (id) => (actWallet().holdings || []).find(h => h.id === id)?.name || id.slice(0, 8);
 const legsText = (legs) => (legs || []).map(l => `${esc(l.def)} ×${l.units} ${l.from ? `from ${l.from.startsWith('pool:') ? esc(l.from) : who(l.from)}` : l.to ? `to ${l.to.startsWith('pool:') ? esc(l.to) : who(l.to)}` : ''}`).join(', ');
@@ -654,7 +717,7 @@ async function renderMarket() {
     $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
     if (B) {
       $('#offers').innerHTML = table([
-        { h: 'offer', f: o => `${esc(o.title || defName(o.def))} ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>` },
+        { h: 'offer', f: o => `<a class="trace" data-tree="${esc(o.holding)}">${esc(o.title || defName(o.def))}</a> ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>` },
         { h: 'in exchange', f: o => (isGift(o) ? '<span class="flag passed">gift</span>'
           : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },

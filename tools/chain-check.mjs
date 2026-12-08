@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, voucherTrace } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, voucherTrace, provenanceTree } from '../src/economy.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
@@ -23,9 +23,13 @@ catalog.add('goods', { id: 'good_bread_loaf', name: 'Bread', gsp: 'good', ref_va
 catalog.add('goods', { id: 'good_honey_jar', name: 'Honey', gsp: 'good', ref_value: 1200, lifespan: 'short' });
 catalog.add('goods', { id: 'good_icecream', name: 'Ice cream', gsp: 'good', ref_value: 300, lifespan: 'short', category: 'food' });
 catalog.add('goods', { id: 'good_bicycle', name: 'Bicycle', gsp: 'good', ref_value: 5000, lifespan: 'long' });
+catalog.add('goods', { id: 'good_ketchup', name: 'Ketchup', gsp: 'good', ref_value: 1500, lifespan: 'short', category: 'food' });
+catalog.add('goods', { id: 'good_gift_basket', name: 'Gift basket', gsp: 'good', ref_value: 4500, lifespan: 'short' });
+catalog.add('services', { id: 'svc_cooking_hour', name: 'Cooking (hour)', gsp: 'service', ref_value: 1369 });
 catalog.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
 catalog.add('infrastructure', { id: 'infra_road_work_hour', name: 'Road work (hour)', gsp: 'service', ref_value: 1369, voucher: 'infrastructure_participation' });
 const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : 'goods', id });
+const GARDEN = { lat: 42.7512, lon: 23.2105, region: 'BG-22' }, ROAD = { lat: 42.7203, lon: 23.2711, region: 'BG-22' }, KITCHEN = { lat: 42.6651, lon: 23.3502, region: 'BG-22' };
 const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
 const POOL = 'pool:BG-22';
 const NAMES = ['ana', 'boris', 'cveta', 'station'];
@@ -348,6 +352,60 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   S = fold();
   const sd = [...S.deliveries.values()].filter(d => d.swap === sw._h);
   ok(!why(S, sw) && sd.some(d => d.from === b.id && d.to === a.id && d.units === 2) && sd.some(d => d.from === a.id && d.to === b.id && d.units === 4), `swap online: both ways (${why(S, sw)})`);
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 9. provenance (user 2026-12-08: "each good and service, project participation and effort that are part of producing a
+//    new good … a trace in Radicle … open the tree with its timing … the tomato from the garden's location and owner and
+//    then its travel from one place to another to the Station")
+{
+  const { w, a, b, c, st, fold } = setup();
+  const tom = w.emit('ana', 'gsp_register', { def: G('good_tomato_kg'), units: 10 }, { loc: GARDEN })._h;          // the garden
+  const noLoc = w.emit('ana', 'move', { holding: tom });
+  const mv = w.emit('ana', 'move', { holding: tom, note: 'on the cart to the market' }, { loc: ROAD });
+  const s1 = w.emit('ana', 'swap', { give: [{ holding: tom, units: 10 }], want: [{ def: G('good_potato_kg'), units: 20 }], station: st.id }, { loc: SOF });
+  const pot = w.emit('station', 'gsp_register', { def: G('good_potato_kg'), units: 20 }, { loc: SOF })._h;
+  w.emit('station', 'give', { holding: pot, units: 20, to: POOL });
+  w.emit('station', 'station_ack', { swap: s1._h }, { other_parent: s1._h, loc: SOF });
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: KITCHEN })._h;
+  // Boris trades his honey online (still at home) for the tomatoes, takes them with him; a courier brings the honey
+  const s2 = w.emit('boris', 'swap', { give: [{ holding: honey, units: 4 }], want: [{ def: G('good_tomato_kg'), units: 10 }], station: st.id, take: true, deliver: true }, { loc: SOF });
+  w.emit('station', 'station_ack', { swap: s2._h }, { other_parent: s2._h, loc: SOF });
+  let S = fold();
+  const d = [...S.deliveries.values()].find(x => x.swap === s2._h);
+  w.emit('cveta', 'courier', { delivery: d.id, status: 'picked_up' }, { loc: KITCHEN });
+  const cpBad = w.emit('ana', 'courier', { delivery: d.id, status: 'checkpoint' }, { loc: ROAD });
+  const cp = w.emit('cveta', 'courier', { delivery: d.id, status: 'checkpoint', note: 'on the ring road' }, { loc: ROAD });
+  w.emit('station', 'courier', { delivery: d.id, status: 'delivered' }, { loc: SOF });
+  // Cveta's cooking hour goes to Boris; he makes ketchup in his kitchen, then a gift basket of ketchup + honey
+  const cook = w.emit('cveta', 'gsp_register', { def: G('svc_cooking_hour'), units: 3 }, { loc: KITCHEN })._h;
+  w.emit('cveta', 'give', { holding: cook, units: 2, to: b.id });
+  const tooMuch = w.emit('boris', 'produce', { def: G('good_ketchup'), units: 2, inputs: [{ holding: tom, units: 11 }] }, { loc: KITCHEN });
+  const notMine = w.emit('boris', 'produce', { def: G('good_ketchup'), units: 2, inputs: [{ holding: pot, units: 1 }] }, { loc: KITCHEN });
+  const ket = w.emit('boris', 'produce', { def: G('good_ketchup'), units: 3, inputs: [{ holding: tom, units: 6 }, { holding: cook, units: 2 }], title: 'Garden ketchup' }, { loc: KITCHEN });
+  const bas = w.emit('boris', 'produce', { def: G('good_gift_basket'), units: 1, inputs: [{ holding: ket._h, units: 2 }, { holding: honey, units: 1 }] }, { loc: KITCHEN });
+  S = fold();
+  ok(/needs loc/.test(why(S, noLoc)) && !why(S, mv), `a move records where the good is now (${why(S, noLoc)})`);
+  ok(/courier who picked it up/.test(why(S, cpBad)) && !why(S, cp), 'a checkpoint comes from the courier who has it');
+  ok(/not enough free units/.test(why(S, tooMuch)) && /not enough free units/.test(why(S, notMine)), 'only what I hold goes into a product');
+  ok(!why(S, ket) && !why(S, bas), `ketchup and basket produced (${why(S, ket)} ${why(S, bas)})`);
+  ok(units(S, tom, b.id) === 4 && units(S, cook, b.id) === 0 && units(S, ket._h, b.id) === 1 && units(S, bas._h, b.id) === 1, 'the inputs are burned into the product');
+  const K = S.holdings.get(ket._h);
+  ok(K.made_from.length === 2 && K.made_from.find(m => m.holding === tom).units === 6 && S.holdings.get(tom).used_in[0].holding === ket._h, 'the product knows its inputs, the inputs know their product');
+  const T = provenanceTree(S, bas._h);
+  const kn = T.inputs.find(x => x.holding === ket._h), tn = kn?.inputs.find(x => x.holding === tom), cn = kn?.inputs.find(x => x.holding === cook), hn = T.inputs.find(x => x.holding === honey);
+  ok(T.parts === 5 && kn && tn && cn && hn, `the tree: basket ← ketchup (← tomatoes, cooking) + honey (${T.parts} parts)`);
+  ok(tn.issuer === a.id && tn.loc.lat === GARDEN.lat && tn.steps[0].what === 'registered', "the tomato's owner and the garden it came from");
+  const names = tn.steps.map(x => x.what);
+  ok(['moved', 'swapped at a station', 'taken home from a station (kept)', 'made into Garden ketchup'].every(x => names.includes(x)), `its travel to the station and into the ketchup (${names.join(' → ')})`);
+  ok(tn.km > 5 && tn.route[0].lat === GARDEN.lat && tn.route.some(p => p.lat === ROAD.lat) && tn.route.some(p => p.lat === SOF.lat), `the route garden → road → station … (${tn.km} km)`);
+  ok(tn.steps.every((x, i) => i === 0 || tn.steps[i - 1].at <= x.at), 'the timeline is in time order');
+  ok(hn.steps.some(x => x.what === 'delivery checkpoint' && x.loc?.lat === ROAD.lat && x.note === 'on the ring road'), "the honey's courier checkpoint is on its timeline");
+  const hashes = new Set(w.events.map(e => e._h));
+  const all = []; const walk = (n) => { all.push(...n.steps); n.inputs.forEach(walk); }; walk(T);
+  ok(all.length > 15 && all.every(x => x.event && hashes.has(x.event)), `every step points to its signed HashGraph event (${all.length} steps)`);
+  ok(T.total_km >= tn.km + hn.km, `the whole supply chain travelled ${T.total_km} km`);
+  ok(cn.voucher === 'service' && cn.steps.some(x => x.what === 'given') && cn.steps.at(-1).what === 'made into Garden ketchup', 'a service hour is traced into the product too');
   ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 

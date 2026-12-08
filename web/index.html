@@ -66,6 +66,12 @@
     <div class="row"><button id="qrCopy">Copy</button> <button id="qrShare">Share…</button> <a id="qrSave" download="voucher.svg"><button type="button">Save SVG</button></a> <button id="qrClose">Close</button> <span id="qrMsg" class="small"></span></div>
   </dialog>
 
+  <dialog id="treeDialog" class="tree">
+    <div class="row"><h3 id="treeTitle" style="margin:0"></h3> <span id="treeInfo" class="small muted"></span> <button id="treeClose" style="margin-left:auto">Close</button></div>
+    <div id="treeMap"></div>
+    <div id="treeBody"></div>
+  </dialog>
+
   <section id="tab-market" class="tab">
     <div class="row">
       <input id="offerFilter" placeholder="filter offers (item, seller, region)" size="34">

@@ -29,6 +29,9 @@
 //   POST /api/pickup { holding, units, station, days? }   take a Good home from a station's shelf and keep it (pick-up QR)
 //   GET  /api/delivery/:id[/qr.svg]     a delivery I owe (or receive) as a signed QR code: show it to the courier
 //   POST /api/courier/scan { uri, status? }   courier / receiver: verify a scanned delivery; status picked_up | delivered signs it
+//   GET  /api/voucher/:holding/tree     the provenance tree: the product, its inputs (produce), theirs …, each with its
+//        timeline (who, when, where, km) and the Radicle file of every step (rad:<HashGraph>, ledger/persons/<id>, events/…)
+//   GET  /api/event/:hash               one signed HashGraph event + where it lives in Radicle
 //   GET  /api/voucher/:holding/trace    the voucher's whole chain, from register to burn, with the stations holding it
 //   GET  /api/barter … also packs: packed deals (each party gives and gets a pack of several vouchers)
 //   POST /api/sync     { push?: true }                                  Radicle fetch + publish my branches
@@ -36,7 +39,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invariant, personView, poolsView, tally, voucherTrace } from './economy.mjs';
+import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree } from './economy.mjs';
+import { branchFor, eventPath } from './hashgraph-store.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
@@ -122,6 +126,25 @@ export function views(node) {
       const { S } = st();
       return plain({ applied: r.applied, why: r.why, hash: r.event._hash, ...swapView(S, r.event._hash), ...(b.station && r.applied ? (({ svg, text, ...q }) => q)(swapQr(r.event)) : {}) });
     },
+    tree(holding, q = {}) {
+      const { S, events, profiles } = st();
+      const t = provenanceTree(S, holding, { depth: Math.min(Number(q.depth) || 12, 30) });
+      if (!t) throw Object.assign(new Error(`no such voucher ${holding}`), { status: 404 });
+      const byHash = new Map(events.map(e => [e._hash, e]));
+      const name = (id) => (id ? profiles.get(id)?.handle || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
+      const rid = RIDS['cryptoAnarchy-HashGraph'] || null;
+      const deco = (n) => ({ ...n, issuer_name: name(n.issuer),
+        steps: n.steps.map(s => { const e = s.event && byHash.get(s.event);
+          return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid) } : {}) }; }),
+        inputs: n.inputs.map(deco) });
+      return plain({ ...deco(t), radicle_repo: rid, explorer: rid ? `https://radicle.network/nodes/${SEED_HOST}/${rid}` : null });
+    },
+    event(hash) {
+      const e = st().events.find(x => x._hash === hash);
+      if (!e) throw Object.assign(new Error(`no such event ${hash}`), { status: 404 });
+      const { _hash, ...signed } = e;
+      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null) };
+    },
     trace(holding) {
       const { S, profiles } = st();
       const t = voucherTrace(S, holding);
@@ -150,7 +173,7 @@ export function views(node) {
       const name = (id) => (id ? profiles.get(id)?.handle || id.slice(0, 12) : null);
       const base = { ...v, names: c ? { from: name(c.from), to: c.to ? name(c.to) : 'any station' } : {}, me: node.identity.id };
       if (!v.signature || !v.ledger?.found || !b.status) return plain(base);
-      const r = node.act('courier', { delivery: c.delivery, status: b.status, ...(b.note ? { note: b.note } : {}) });
+      const r = node.act('courier', { delivery: c.delivery, status: b.status, ...(b.note ? { note: b.note } : {}) }, { loc: b.loc });
       return plain({ ...base, applied: r.applied, why: r.why, delivery: st().S.deliveries.get(c.delivery) });
     },
     redeem(b) {
@@ -202,6 +225,11 @@ export function views(node) {
   };
 }
 
+// Where an event lives in Radicle: the HashGraph repo, its author's ledger branch, the one file it was written to.
+const radicleRef = (e, rid) => ({ rid, branch: branchFor(e.author), path: eventPath(e, e._hash) });
+const SEED_HOST = process.env.CA_SEED_HOST || '92-5-138-121.sslip.io';
+let RIDS = {};
+try { RIDS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
 const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days', 'take', 'deliver', 'delivery_days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
 const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, redemption: S.redemptions?.find(r => r.id === h) || null, pickup: S.pickups?.find(r => r.id === h) || null, pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
 async function body(req) {
@@ -240,6 +268,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
           const { svg, ...rest } = v;
           return send(200, rest);
         }
+        if (p.startsWith('/api/event/')) return send(200, V.event(decodeURIComponent(p.slice(11))));
         if (p.startsWith('/api/delivery/')) {
           const [did, file] = p.slice(14).split('/').map(decodeURIComponent);
           const v = V.delivery(did, q);
@@ -250,6 +279,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p.startsWith('/api/voucher/')) {
           const [hid, file] = p.slice(13).split('/').map(decodeURIComponent);
           if (file === 'trace') return send(200, V.trace(hid));
+          if (file === 'tree') return send(200, V.tree(hid, q));
           const v = V.voucher(hid, q);
           if (file === 'qr.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }); return res.end(v.svg); }
           const { svg, ...rest } = v;
