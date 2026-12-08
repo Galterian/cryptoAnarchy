@@ -312,5 +312,44 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 
+// 8. accepting is a swap (user 2026-12-08): online, both sides deliver; the one who holds the goods when it fails pays
+//    (the sender, or the courier who picked them up); handing over to the courier in time is on time; no bonus
+{
+  const { w, a, b, c, fold } = setup();
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 20 }, { loc: SOF })._h;
+  const off = w.emit('ana', 'offer', { holding: bread, units: 8, per: 4, want: [{ def: G('good_honey_jar'), units: 1 }] });
+  const acc = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: true }, { other_parent: off._h, loc: SOF });
+  const bad = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: 'yes' }, { other_parent: off._h });
+  let S = fold();
+  const ds = [...S.deliveries.values()].filter(d => d.swap === acc._h);
+  const toAna = ds.find(d => d.from === b.id), toBoris = ds.find(d => d.from === a.id);
+  ok(!why(S, acc) && ds.length === 2 && toAna?.to === a.id && toAna.units === 1 && toBoris?.to === b.id && toBoris.units === 4, `accept with deliver: honey owed to Ana, bread owed to Boris (${why(S, acc)})`);
+  ok(/deliver is true\/false/.test(why(S, bad)), 'deliver is a boolean');
+  ok(units(S, bread, b.id) === 4 && units(S, honey, a.id) === 1, 'the vouchers changed hands at once');
+  // Boris hands the honey to a courier in time; the courier is slow. Ana never sends the bread.
+  const pick = w.emit('cveta', 'courier', { delivery: toAna.id, status: 'picked_up' });
+  w.days(2);
+  w.emit('cveta', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  S = fold();
+  const pb = (S, x) => S.ratings.raw.get(x.id)?.promise_broken || 0;
+  ok(!why(S, pick) && S.deliveries.get(toAna.id).status === 'picked_up' && pb(S, b) === 0, 'handed to the courier in time: on time for the sender');
+  ok(S.deliveries.get(toBoris.id).status === 'late' && pb(S, a) === 1, 'Ana did not send the bread: late, her penalty');
+  w.days(8);
+  w.emit('cveta', 'wish', { def: G('good_eggs_dozen'), units: 2 });
+  S = fold();
+  ok(S.deliveries.get(toAna.id).status === 'failed' && pb(S, c) === 1 && pb(S, b) === 0, 'failed while the courier held it: the courier pays, not the sender');
+  ok(S.deliveries.get(toBoris.id).status === 'failed' && pb(S, a) === 2, 'failed while the sender held it: the sender pays again');
+  ok(!(S.ratings.raw.get(b.id)?.log || []).some(l => l.param === 'promise' && l.delta > 0), 'no bonus for delivering on time');
+  // a swap that takes a person's offer online: the partner's goods that are on no shelf are owed to me too
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 10 })._h;
+  w.emit('ana', 'offer', { holding: eggs, units: 4, per: 2, want: [{ def: G('good_honey_jar'), units: 1 }] });
+  const sw = w.emit('boris', 'swap', { give: [{ holding: honey, units: 2 }], want: [{ def: G('good_eggs_dozen'), units: 4 }], deliver: true });
+  S = fold();
+  const sd = [...S.deliveries.values()].filter(d => d.swap === sw._h);
+  ok(!why(S, sw) && sd.some(d => d.from === b.id && d.to === a.id && d.units === 2) && sd.some(d => d.from === a.id && d.to === b.id && d.units === 4), `swap online: both ways (${why(S, sw)})`);
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
 console.log(`all chain checks passed (${checks})`);

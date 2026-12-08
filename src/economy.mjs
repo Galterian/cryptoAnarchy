@@ -522,7 +522,15 @@ function applyEvent(ctx, e) {
         }
       }
       const m = marketOf(ctx, h.def);
-      if (barter(R)) return acceptBarter(ctx, e, o, h, m, legs, b.units);
+      if (barter(R)) {
+        // accepting is a swap (user 2026-12-08): online, the goods of both sides are delivered later
+        const dp = deliveryProblem(R, b);
+        if (dp) return `accept: ${dp}`;
+        const why = acceptBarter(ctx, e, o, h, m, legs, b.units);
+        if (why || !b.deliver) return why;
+        oweDeliveries(ctx, e, [...legs.map(l => ({ h: l.h, units: l.units, from: me, to: o.seller })), { h, units: Math.max(0, b.units - shelved(S, h)), from: o.seller, to: me }], at, b);
+        return '';
+      }
       const total = o.price * b.units;
       if (!pay(ctx, me, o.seller, total, at, e._hash)) return 'not enough golden Lions';
       for (const l of legs) moveUnits(l.h, me, o.seller, l.units);
@@ -848,10 +856,8 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
   if (!Number.isFinite(tolPct) || tolPct < 0 || tolPct > maxTol) return `swap: tolerance_pct 0..${maxTol}`;
   const tol = tolPct / 100;
   if (b.take !== undefined && typeof b.take !== 'boolean') return 'swap: take is true/false';
-  if (b.deliver !== undefined && typeof b.deliver !== 'boolean') return 'swap: deliver is true/false';
   if (b.take && b.station === undefined) return 'swap: take needs a station (the goods come off its shelf)';
-  const maxDeliver = R.trade?.delivery_max_days ?? 7;
-  if (b.delivery_days !== undefined && !(Number.isFinite(b.delivery_days) && b.delivery_days > 0 && b.delivery_days <= maxDeliver)) return `swap: delivery_days 0..${maxDeliver}`;
+  { const dp = deliveryProblem(R, b); if (dp) return `swap: ${dp}`; }
   const within = (x, y) => Math.abs(x - y) <= tol * Math.max(x, y);
   const val = (h, units) => marketOf(ctx, h.def).value * units;
   // planned moves (nothing changes until the whole swap fits)
@@ -929,15 +935,6 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
   for (const l of stored) moveUnits(l.h, me, pool, l.units);
   // handed in here, physically — unless the goods are still at home (deliver): then they are owed, due in delivery_days
   if (ack && !b.deliver) for (const l of stored) if (l.h.gsp === 'good') addStock(S, l.h, ack.author, l.units);
-  if (b.deliver) {
-    const due = iso(at + (b.delivery_days ?? R.trade?.delivery_days ?? 1) * DAY);
-    const owed = [...partners.flatMap(p => p.legs.map(l => ({ ...l, to: p.o.seller }))), ...stored.map(l => ({ ...l, to: ack ? ack.author : null }))].filter(l => l.h.gsp === 'good');
-    owed.forEach((l, i) => {
-      const id = `${e._hash}:d${i}`;
-      (S.deliveries || (S.deliveries = new Map())).set(id, { id, swap: e._hash, holding: l.h.id, def: l.h.def.id, name: l.h.title, units: l.units, from: me, to: l.to, pool: l.to === null || l.to === (ack && ack.author) ? pool : null,
-        at: iso(at), due_by: due, status: 'owed', courier: null, history: [{ status: 'owed', at: iso(at), by: me }], loc: (ack || e).loc || null });
-    });
-  }
   // take: the goods I got that lie on this station's shelf leave with me now (the vouchers stay mine)
   const taken = [];
   if (ack && b.take) for (const g of [...partners.map(p => ({ h: p.h, units: p.units })), ...fromPool]) {
@@ -947,6 +944,15 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
     addStock(S, g.h, ack.author, -n);
     taken.push({ holding: g.h.id, def: g.h.def.id, units: n });
     (S.pickups || (S.pickups = [])).push({ id: `${e._hash}:take:${g.h.id}`, by: me, holding: g.h.id, def: g.h.def.id, units: n, station: ack.author, at: ack.at, loc: ack.loc || null, with_swap: e._hash });
+  }
+  // deliver: online — my goods still at home are owed to the partner / this station; a partner's goods that are on no
+  // shelf (I could not take them) are owed to me by that partner
+  if (b.deliver) {
+    const left = new Map(taken.map(t => [t.holding, t.units]));
+    const fromPartner = partners.map(p => { const k = Math.min(p.units, left.get(p.h.id) || 0); left.set(p.h.id, (left.get(p.h.id) || 0) - k);
+      return { h: p.h, units: Math.max(0, p.units - k - shelved(S, p.h)), from: p.o.seller, to: me }; });
+    oweDeliveries(ctx, { ...e, loc: (ack || e).loc }, [...partners.flatMap(p => p.legs.map(l => ({ h: l.h, units: l.units, from: me, to: p.o.seller }))),
+      ...stored.map(l => ({ h: l.h, units: l.units, from: me, to: ack ? ack.author : null, pool })), ...fromPartner], at, b, ack);
   }
   const wl = S.wishes.get(me);
   for (const p of fromPool) if (wl?.has(p.h.def.id)) { const wsh = wl.get(p.h.def.id); wsh.units -= p.units; if (wsh.units <= 0) wl.delete(p.h.def.id); }
@@ -1092,6 +1098,24 @@ function runPickup(ctx, e, ack) {
 //   Not handed over by due_by → late: promise −ratings.late_delivery. Still not delivered delivery_fail_days later →
 //   failed: the one holding it (sender, or the courier) loses promise again; the receiver can open a dispute.
 const DELIVERY_OPEN = new Set(['owed', 'late', 'picked_up']);
+function deliveryProblem(R, b) {
+  if (b.deliver !== undefined && typeof b.deliver !== 'boolean') return 'deliver is true/false';
+  const max = R.trade?.delivery_max_days ?? 7;
+  if (b.delivery_days !== undefined && !(Number.isFinite(b.delivery_days) && b.delivery_days > 0 && b.delivery_days <= max)) return `delivery_days 0..${max}`;
+  return '';
+}
+const shelved = (S, h) => stationsOf(S, h.id).reduce((a, x) => a + x.units, 0);
+/** One delivery per Good leg { h, units, from, to (null: any station), pool? } of the barter event e (id e:d<i>). */
+function oweDeliveries(ctx, e, legs, at, b, ack = null) {
+  const { S, R } = ctx;
+  const due = iso(at + (b.delivery_days ?? R.trade?.delivery_days ?? 1) * DAY);
+  legs.filter(l => l.h.gsp === 'good' && l.units > 0).forEach((l, i) => {
+    const id = `${e._hash}:d${i}`;
+    (S.deliveries || (S.deliveries = new Map())).set(id, { id, swap: e._hash, kind: e.type, holding: l.h.id, def: l.h.def.id, name: l.h.title, units: l.units, from: l.from, to: l.to,
+      pool: l.pool && (l.to === null || l.to === (ack && ack.author)) ? l.pool : null, at: iso(at), due_by: due, status: 'owed', courier: null,
+      history: [{ status: 'owed', at: iso(at), by: l.from }], loc: e.loc || null });
+  });
+}
 function applyCourier(ctx, e) {
   const { S } = ctx;
   const b = e.body, d = S.deliveries?.get(b.delivery);
