@@ -28,6 +28,9 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     hashgraph: ENV.CA_HASHGRAPH_DIR || path.join(root, 'cryptoAnarchy-HashGraph'),
     profiles: ENV.CA_PROFILES_DIR || path.join(root, 'cryptoAnarchy-Profiles'),
   };
+  // The published repos (tools/publish/rids.json): read their Radicle storage too, so other people's branches count.
+  let RIDS = {};
+  try { RIDS = JSON.parse(fs.readFileSync(path.join(root, 'cryptoAnarchy', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
   const identity = loadOrCreateIdentity(home);
   const rules = fixedRules || JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
   let cache = null, live = null;
@@ -39,7 +42,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   function readAll() {
     if (fixedEvents) return { events: fixedEvents, sources: [{ branch: 'demo', namespace: null, new_events: fixedEvents.length }] };
     const out = readAllEvents(repos.hashgraph);
-    const st = rad.storageDir(ENV.CA_HASHGRAPH_RID || '');
+    const st = rad.storageDir(ENV.CA_HASHGRAPH_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-HashGraph']) || '');
     if (fs.existsSync(inbox)) {
       const seen = new Set(out.events.map(eventHash));
       let n = 0;
@@ -59,7 +62,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   function profiles() {
     if (fixedProfiles) return { profiles: new Map(fixedProfiles.map(x => [x.id, x])), problems: [] };
     const p = fs.existsSync(path.join(repos.profiles, '.git')) ? loadProfiles(repos.profiles) : { profiles: new Map(), problems: [] };
-    const st = rad.storageDir(ENV.CA_PROFILES_RID || '');
+    const st = rad.storageDir(ENV.CA_PROFILES_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-Profiles']) || '');
     if (st) { const q = loadProfiles(st); for (const [k, v] of q.profiles) if (!p.profiles.has(k) || p.profiles.get(k).rev < v.rev) p.profiles.set(k, v); p.problems.push(...q.problems); }
     return p;
   }
