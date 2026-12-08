@@ -20,6 +20,10 @@
 //   GET  /api/voucher/:holding   my signed voucher card { card, uri, qr } (src/voucher-card.mjs) — the QR code's text
 //   GET  /api/voucher/:holding/qr.svg   the card as a QR code (share it: print, screenshot, show on the phone)
 //   POST /api/voucher/verify { uri }    a scanned card: signature + what my own HashGraph says now
+//   POST /api/swap/preview { give, want, pool?, station?, tolerance_pct?, days? }   what a swap would do (nothing signed)
+//   POST /api/swap  { … the same }      sign + append it; with station: it waits, and the answer carries its QR code
+//   GET  /api/swap/:hash[/qr.svg]       my swap and its QR code (for the station to scan)
+//   POST /api/station/scan { uri, ack? }   station: verify a scanned swap, take it in, preview; ack: true = exchange
 //   POST /api/sync     { push?: true }                                  Radicle fetch + publish my branches
 import http from 'node:http';
 import fs from 'node:fs';
@@ -32,7 +36,8 @@ import { toTmj } from './tmj.mjs';
 import { findRings, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { llmConfig, llmHealth } from './llm.mjs';
-import { voucherQr, verifyCard } from './voucher-card.mjs';
+import { voucherQr, verifyCard, decodeSwap, swapQr } from './voucher-card.mjs';
+import { verifyEvent, eventHash } from './events.mjs';
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -99,6 +104,40 @@ export function views(node) {
       const by = r.card?.by;
       return plain({ ...r, by_name: by ? profiles.get(by)?.handle || null : null, mine: by === node.identity.id });
     },
+    swapPreview(b) {
+      const r = node.preview('swap', swapBody(b));
+      return plain({ applied: r.applied, why: r.why, ...swapView(r.S, r.event._hash) });
+    },
+    swap(b) {
+      const r = node.act('swap', swapBody(b));
+      const { S } = st();
+      return plain({ applied: r.applied, why: r.why, hash: r.event._hash, ...swapView(S, r.event._hash), ...(b.station && r.applied ? (({ svg, text, ...q }) => q)(swapQr(r.event)) : {}) });
+    },
+    swapGet(hash, q = {}) {
+      const { S, events } = st();
+      const e = events.find(x => x._hash === hash && x.type === 'swap');
+      if (!e) throw Object.assign(new Error(`no such swap ${hash}`), { status: 404 });
+      return { event: e, ...swapQr(e, { ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) }), ...plain(swapView(S, hash)) };
+    },
+    stationScan(b) {
+      let e;
+      try { e = decodeSwap(b.uri); } catch (err) { return { ok: false, why: `not a swap QR: ${err.message}` }; }
+      const bad = verifyEvent(e);
+      if (bad) return { ok: false, why: `the swap does not verify: ${bad}` };
+      const h = eventHash(e);
+      const { profiles } = st();
+      const station = e.body.station;
+      const by = { id: e.author, name: profiles.get(e.author)?.handle || null };
+      if (station !== 'any' && station !== node.identity.id) return { ok: false, by, why: station ? `this swap waits for station ${String(station).slice(0, 12)}…, not this one` : 'this swap runs at once (no station): nothing to do here' };
+      if (!node.demo) { node.ingest(e); node.live?.()?.publish?.(e); }
+      if (b.ack) {
+        const r = node.act('station_ack', { swap: h }, { other_parent: h });
+        const { S } = st();
+        return plain({ ok: r.applied, acked: r.applied, why: r.why, by, hash: h, ...swapView(S, h) });
+      }
+      const p = node.preview('station_ack', { swap: h }, { other_parent: h, extra: [e] });
+      return plain({ ok: p.applied, acked: false, why: p.why, by, hash: h, preview: swapView(p.S, h), give: e.body.give, want: e.body.want });
+    },
     async llm() { const c = llmConfig(node.home); const h = await llmHealth(c); return { url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: h }; },
     proposals() {
       const { S } = st();
@@ -114,6 +153,8 @@ export function views(node) {
   };
 }
 
+const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
+const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
 async function body(req) {
   const chunks = [];
   let n = 0;
@@ -143,6 +184,13 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/network') return send(200, V.network());
         if (p === '/api/llm') return send(200, await V.llm());
+        if (p.startsWith('/api/swap/')) {
+          const [hid, file] = p.slice(10).split('/').map(decodeURIComponent);
+          const v = V.swapGet(hid, q);
+          if (file === 'qr.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }); return res.end(v.svg); }
+          const { svg, ...rest } = v;
+          return send(200, rest);
+        }
         if (p.startsWith('/api/voucher/')) {
           const [hid, file] = p.slice(13).split('/').map(decodeURIComponent);
           const v = V.voucher(hid, q);
@@ -161,6 +209,9 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/profile') return send(200, node.saveMyProfile(b));
         if (p === '/api/assistant') return send(200, await V.assistant(b));
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
+        if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
+        if (p === '/api/swap') return send(200, V.swap(b));
+        if (p === '/api/station/scan') return send(200, V.stationScan(b));
         if (p === '/api/sync') return send(200, node.sync({ push: b.push !== false }));
       }
       return send(404, { error: 'not found' });

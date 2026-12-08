@@ -72,6 +72,22 @@ export function verifyCard(x, S = null) {
   return { ok: problems.length === 0, signature, card, ledger, problems };
 }
 
+// ---- swap QR codes: a signed swap event waiting for a station (src/economy.mjs applySwap) ----------------------------
+//   cryptoanarchy:swap:<canonical JSON of the signed ca.event/1>    the station verifies it, previews, and acks
+export const SWAP_PREFIX = 'cryptoanarchy:swap:';
+export const swapUri = ({ _hash, ...e }) => SWAP_PREFIX + canonicalJson(e);
+export function decodeSwap(x) {
+  const s = String(x || '').trim();
+  const e = JSON.parse(s.startsWith(SWAP_PREFIX) ? s.slice(SWAP_PREFIX.length) : s);
+  if (!e || e.type !== 'swap') throw new Error('not a cryptoAnarchy swap');
+  return e;
+}
+export function swapQr(event, { ecl = 'M', scale = 4 } = {}) {
+  const uri = swapUri(event);
+  const q = qrEncode(uri, { ecl });
+  return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: 'swap at a station' }), text: qrText(q) };
+}
+
 /** Everything a client shows: the signed card, its uri, the QR code (SVG + terminal text). */
 export function voucherQr(S, holdingId, { identity, network, ecl = 'M', scale = 4 } = {}) {
   const card = cardFor(S, holdingId, { by: identity.id, network });

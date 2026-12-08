@@ -97,6 +97,26 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '' };
   }
 
+  /**
+   * What act() would do, without appending anything: the next event of mine folded on top of the current state
+   * (plus `extra` foreign events, e.g. a scanned swap). → { event, applied, why, S }
+   */
+  function preview(type, body = {}, { other_parent, loc, extra = [] } = {}) {
+    const cur = state();
+    const strip = ({ _hash, ...e }) => e;
+    const mine = cur.events.filter(e => e.author === identity.id).sort((a, b) => a.seq - b.seq);
+    const me = myProfile();
+    const where = loc || (me?.home ? { lat: me.home.lat, lon: me.home.lon, ...(me.region ? { region: me.region } : {}) } : undefined);
+    const at = new Date(Math.max(Date.now(), ...cur.events.map(e => Date.parse(e.at)))).toISOString();
+    const event = makeEvent({ type, body, author: identity.id, signerIdentity: identity, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at });
+    const seen = new Set(cur.events.map(e => e._hash));
+    const all = [...cur.events.map(strip), ...extra.filter(e => !seen.has(eventHash(e))), event];
+    const S = foldLedger(all, { rules, catalog: cur.catalog, profiles: cur.profiles, asOf: at });
+    const h = eventHash(event);
+    const rej = S.rejected.find(r => r.hash === h);
+    return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '', S };
+  }
+
   /** A verified foreign event from a live tier → inbox (the ledger re-checks it on the next fold). */
   function ingest(e) {
     fs.mkdirSync(inbox, { recursive: true });
@@ -130,5 +150,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return res;
   }
 
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, state, act, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }

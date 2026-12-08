@@ -33,7 +33,9 @@ export const EVENT_TYPES = {
   transfer: ['to', 'amount'],            // gift / plain payment in Lions (settlement 'lions' only)
   give: ['holding', 'units', 'to'],      // give vouchers away: to a person, a group or a pool (infrastructure participation …)
   ring: ['legs'],                        // multi-party barter: legs [{ from, to, holding, units }], everyone gives and receives
-  ring_sign: ['ring'],                   // a giver of a ring agrees (other_parent = the ring); the last signature executes it
+  ring_sign: ['ring'],
+  swap: ['give', 'want'],
+  station_ack: ['swap'],                   // a giver of a ring agrees (other_parent = the ring); the last signature executes it
   burn: ['holding', 'units'],            // consume / destroy a GSP
   exit: ['amount'],                      // move value out of the system (counts as burning a long-lifespan GSP)
   promise_fulfil: ['holding'],           // the promised Good/Service was delivered to every holder

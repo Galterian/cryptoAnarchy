@@ -18,7 +18,7 @@ const run = (label, file, cwd = core, args = []) => {
   if (r.status) { failed++; console.log(`FAIL ${label}\n${r.stdout}${r.stderr}`); } else console.log(`ok   ${label}: ${last}`);
 };
 
-for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'store-check', 'live-check', 'repos-check']) run(f, path.join(here, `${f}.mjs`));
+for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'swap-check', 'station-check', 'store-check', 'live-check', 'repos-check']) run(f, path.join(here, `${f}.mjs`));
 run('defs-sync --check (data repo tools pinned)', path.join(here, 'defs-sync.mjs'), core, ['--check']);
 run('repo-sync --check (Profiles/HashGraph tools pinned)', path.join(here, 'repo-sync.mjs'), core, ['--check']);
 

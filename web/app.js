@@ -221,6 +221,9 @@ const ACTS = {
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours.',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
+  swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
+    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', 'at a station (id or any; empty = now)', 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
+    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: f.station } : {}) }) },
   wish: { help: 'Put an item on my wish list (0 units removes it). Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
     body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
   ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring (hash)']],
@@ -273,6 +276,7 @@ async function submitAct(type, body, other_parent, out) {
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
+    if (type === 'swap' && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
   } catch (e) {
     out.className = 'small err';
@@ -373,8 +377,45 @@ async function openQr(holding) {
     d.showModal();
   } catch (e) { alert(`QR: ${e.message}`); }
 }
+// a swap waiting for a station: show its QR code (phone side)
+async function openSwapQr(hash) {
+  const d = $('#qrDialog');
+  try {
+    const v = await api(`swap/${encodeURIComponent(hash)}`);
+    const b = v.event.body;
+    $('#qrTitle').textContent = 'Swap at a station';
+    $('#qrImg').src = `/api/swap/${encodeURIComponent(hash)}/qr.svg?scale=6`;
+    $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `swap-${hash.slice(0, 8)}.svg`;
+    $('#qrInfo').innerHTML = `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}` +
+      ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
+    $('#qrUri').value = v.uri;
+    $('#qrMsg').textContent = '';
+    $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
+    $('#qrShare').disabled = !navigator.share;
+    $('#qrShare').onclick = () => navigator.share({ title: 'cryptoAnarchy swap', text: v.uri }).catch(() => {});
+    $('#qrClose').onclick = () => d.close();
+    d.showModal();
+  } catch (e) { alert(`swap QR: ${e.message}`); }
+}
+const holdingName = (id) => (actWallet().holdings || []).find(h => h.id === id)?.name || id.slice(0, 8);
+const legsText = (legs) => (legs || []).map(l => `${esc(l.def)} ×${l.units} ${l.from ? `from ${l.from.startsWith('pool:') ? esc(l.from) : who(l.from)}` : l.to ? `to ${l.to.startsWith('pool:') ? esc(l.to) : who(l.to)}` : ''}`).join(', ');
+// station side: a scanned swap → preview → Exchange (signs station_ack)
+async function stationScan(text, ack = false) {
+  const out = $('#scanResult');
+  try {
+    const r = await post('station/scan', { uri: text.trim(), ack });
+    const by = r.by ? (r.by.name ? esc(r.by.name) : who(r.by.id)) : '?';
+    const x = r.preview?.swap || r.swap;
+    if (!r.ok) { out.innerHTML = `<span class="flag red">no</span> swap from ${by}: ${esc(r.why)}`; return; }
+    out.innerHTML = `${r.acked ? '<span class="flag fresh">exchanged</span>' : '<span class="flag yellow">preview</span>'} ${by} gets ${legsText(x?.got)} · gives ${legsText(x?.gave)} ` +
+      `${glb(x?.measured?.take)} for ${glb(x?.measured?.give)}${r.acked ? '' : ' <button id="stationAck">Exchange</button>'}`;
+    if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true);
+    else refresh();
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
 async function checkVoucher(text) {
   const out = $('#scanResult');
+  if (text.trim().startsWith('cryptoanarchy:swap:')) return stationScan(text);
   try {
     const r = await post('voucher/verify', { uri: text.trim() });
     const c = r.card;
@@ -400,7 +441,7 @@ function setupScan() {
       const tick = async () => {
         if (!stream) return;
         const hit = (await det.detect(video).catch(() => []))[0]?.rawValue;
-        if (hit && hit.startsWith('cryptoanarchy:voucher')) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
+        if (hit && /^cryptoanarchy:(voucher|swap)/.test(hit)) { $('#scanText').value = hit; stop(); return checkVoucher(hit); }
         setTimeout(tick, 250);
       };
       tick();

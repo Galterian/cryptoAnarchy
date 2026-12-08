@@ -2,7 +2,9 @@
 
 A decentralised barter economy. Nothing is traded in any currency. Every holding is a **voucher** that describes a
 Good, a Service, project effort, industry effort or infrastructure participation. People swap vouchers, close
-multi-party barter rings, or give vouchers away.
+multi-party barter rings, or give vouchers away. At a station (a public store's kiosk) a phone shows a swap QR code:
+people's offers are matched first, and otherwise the common pool takes the vouchers and hands out the wished ones of
+the same value, always within tolerance (±15 %).
 
 The **golden Lion** (gL) is only the measure. It appears in small brackets (`Honey jar ×2 (≈ 24.00 gL)`) and lets
 the matcher and the **8B** assistant balance one wish against another. The paper's money layer (start packs, lots
@@ -47,6 +49,9 @@ node bin/ca.mjs act gsp_register '{"def":{"repo":"goods","id":"good_bread_loaf"}
 node bin/ca.mjs serve                       # http://127.0.0.1:7457: wallet, market, barter rings, map, histogram, pool, network
 node bin/ca.mjs ask "my bicycle is broken, I bake bread"      # the 8B proposes barters
 node bin/ca.mjs barter                      # the matcher's rings for me
+node bin/ca.mjs voucher <holding>           # a voucher's signed card as a QR code (also: web Wallet → QR)
+node bin/ca.mjs swap --give <holding>:2 --want goods/good_eggs_dozen:4 --station any   # QR to show at a station
+node bin/ca.mjs station "cryptoanarchy:swap:…" --ack                                  # be the station: exchange it
 node bin/ca.mjs tmj --out map.tmj           # the HashGraph map for Tiled / Godot
 node bin/ca.mjs sync                        # Radicle fetch + push my branches
 

@@ -1,0 +1,80 @@
+// End to end: a phone signs a swap for a station and shows it as a QR code; the station scans it, previews, acks; the
+// exchange runs from the common pool. Three real nodes (own keys, git ledger branches in a temp HashGraph repo they
+// share, as after a sync), each behind its own HTTP API.   node tools/station-check.mjs → "all station checks passed"
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-station-'));
+process.env.CA_HASHGRAPH_DIR = path.join(tmp, 'hashgraph');
+process.env.CA_PROFILES_DIR = path.join(tmp, 'profiles');
+process.env.CA_HASHGRAPH_RID = 'none'; process.env.CA_PROFILES_RID = 'none';
+const { openNode } = await import('../src/node.mjs');
+const { startServer } = await import('../src/server.mjs');
+const { loadOrCreateIdentity } = await import('../src/identity.mjs');
+const { qrEncode } = await import('../src/qr.mjs');
+
+let fails = 0, checks = 0;
+const ok = (c, m) => { checks++; if (!c) { fails++; console.log(`FAIL ${m}`); } };
+const homes = Object.fromEntries(['ana', 'boris', 'station'].map(n => { const h = path.join(tmp, n); loadOrCreateIdentity(h); return [n, h]; }));
+const ids = Object.fromEntries(Object.entries(homes).map(([n, h]) => [n, loadOrCreateIdentity(h).id]));
+const rules = JSON.parse(fs.readFileSync(path.join(here, '..', 'rules', 'economy.json'), 'utf8'));
+Object.assign(rules.versions.at(-1).data.start_pack, { genesis: Object.values(ids) });
+rules.versions.at(-1).data.goods.attest_required = 0;
+const root = path.resolve(here, '..', '..');
+const nodes = Object.fromEntries(Object.entries(homes).map(([n, h]) => [n, openNode({ home: h, root, rules })]));
+const servers = {};
+for (const [n, node] of Object.entries(nodes)) { const s = servers[n] = await startServer(node, { port: 0 }); if (!s.listening) await new Promise(r => s.once('listening', r)); }
+const url = (n, p) => `http://127.0.0.1:${servers[n].address().port}/api/${p}`;
+const post = async (n, p, b) => (await fetch(url(n, p), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })).json();
+const get = async (n, p) => (await fetch(url(n, p))).json();
+const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
+const refresh = () => Object.values(nodes).forEach(n => n.invalidate());
+const act = async (n, type, body, o = {}) => { const r = await post(n, 'act', { type, body, loc: SOF, ...o }); refresh(); return r; };
+
+for (const n of ['ana', 'boris', 'station']) await act(n, 'person_join', {});
+const eggs = await act('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 10 });
+const honey = await act('boris', 'gsp_register', { def: { repo: 'goods', id: 'good_honey_jar' }, units: 6 });
+ok(eggs.applied && honey.applied, `vouchers registered (${eggs.why} ${honey.why})`);
+const val = (S, id) => S.market.get(id).value;
+const S0 = nodes.boris.state().S;
+const eggV = val(S0, 'good_eggs_dozen'), honeyV = val(S0, 'good_honey_jar');
+const nEggs = Math.max(1, Math.round((2 * honeyV) / eggV));   // as many egg dozens as 2 honey jars are worth
+await act('ana', 'give', { holding: eggs.event._hash, units: nEggs, to: 'pool:BG-22' });
+const want = [{ def: { repo: 'goods', id: 'good_eggs_dozen' }, units: nEggs }], give = [{ holding: honey.event._hash, units: 2 }];
+
+// the phone: preview, then sign the swap for the station → QR
+const pv = await post('boris', 'swap/preview', { give, want, station: ids.station });
+ok(pv.applied && pv.pending?.status === 'pending', `preview: it would wait for the station (${pv.why})`);
+const sw = await post('boris', 'swap', { give, want, station: ids.station });
+refresh();
+ok(sw.applied && sw.uri?.startsWith('cryptoanarchy:swap:') && sw.qr?.version >= 1, `swap signed, QR v${sw.qr?.version} (${sw.why})`);
+const svg = await (await fetch(url('boris', `swap/${sw.hash}/qr.svg`))).text();
+ok(svg.startsWith('<svg'), 'GET /api/swap/:hash/qr.svg');
+ok(qrEncode(sw.uri).version === sw.qr.version, 'the QR carries the signed event');
+
+// the station scans: verify + preview, nothing moves yet
+const scan = await post('station', 'station/scan', { uri: sw.uri });
+ok(scan.ok && !scan.acked && scan.preview?.swap?.got?.[0]?.from === 'pool:BG-22', `station preview: eggs from the pool (${scan.why})`);
+ok((nodes.boris.state().S.holdings.get(eggs.event._hash).owners.get(ids.boris) || 0) === 0, 'nothing moved before the ack');
+const other = await post('ana', 'station/scan', { uri: sw.uri });
+ok(!other.ok && /another station|waits for station/.test(other.why), `another node is not that station (${other.why})`);
+const forged = sw.uri.replace('"units":2', '"units":1');
+ok(!(await post('station', 'station/scan', { uri: forged })).ok, 'a tampered swap does not verify');
+// ack → exchange
+const ack = await post('station', 'station/scan', { uri: sw.uri, ack: true });
+refresh();
+ok(ack.ok && ack.acked && ack.swap?.station === ids.station, `station acked, exchange done (${ack.why})`);
+const S = nodes.boris.state().S;
+ok((S.holdings.get(eggs.event._hash).owners.get(ids.boris) || 0) === nEggs && (S.holdings.get(honey.event._hash).owners.get('pool:BG-22') || 0) === 2, 'the phone sees eggs in, honey in the pool');
+const again = await post('station', 'station/scan', { uri: sw.uri, ack: true });
+ok(!again.ok, `scanning it twice does nothing (${again.why})`);
+const me = await get('boris', 'me');
+ok(me.wallet.swaps?.length === 1, 'the swap is in my wallet view');
+
+for (const s of Object.values(servers)) s.close();
+fs.rmSync(tmp, { recursive: true, force: true });
+if (fails) { console.log(`${fails}/${checks} station checks FAILED`); process.exit(1); }
+console.log(`all station checks passed (${checks})`);

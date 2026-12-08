@@ -9,6 +9,8 @@
 //   ca tmj [--out hashgraph-map.tmj] [--ppd 2000]   the HashGraph map as a Tiled JSON map
 //   ca barter [--for <id>] [--limit 10]             barter rings the matcher finds
 //   ca ask "I need my bike fixed, I bake bread" [--for <id>] [--no-llm]   the 8B proposes barters
+//   ca swap --give <holding>:<n>,… --want <repo>/<id>:<n>,… [--station <id>|any] [--preview]   people first, then the pool
+//   ca station "cryptoanarchy:swap:…" [--ack]       be the station: preview a scanned swap, --ack exchanges it
 //   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file]   write a demo HashGraph (events.json) for the viewer
@@ -55,6 +57,16 @@ async function main() {
     case 'barter': return out(V.barter({ for: flag('for', node.identity.id), limit: flag('limit', 10) }));
     case 'ask': return out(await V.assistant({ text: rest.filter(a => !a.startsWith('--') && a !== flag('for')).join(' '), for: flag('for'), no_llm: has('no-llm') }));
     case 'llm': return out(await V.llm());
+    case 'swap': {     // ca swap --give <holding>:<units>[,…] --want <repo>/<id>:<units>[,…] [--station <id>|any] [--preview]
+      const pairs = (x) => String(x || '').split(',').filter(Boolean).map(p => { const i = p.lastIndexOf(':'); return [p.slice(0, i), Number(p.slice(i + 1))]; });
+      const b = { give: pairs(flag('give')).map(([holding, units]) => ({ holding, units })), want: pairs(flag('want')).map(([d, units]) => { const [repo, ...id] = d.split('/'); return { def: { repo, id: id.join('/') }, units }; }),
+        ...(flag('station') ? { station: flag('station') } : {}), ...(flag('pool') ? { pool: flag('pool') } : {}) };
+      if (has('preview')) return out(V.swapPreview(b));
+      const r = V.swap(b);
+      if (r.uri) { const { swapQr } = await import('../src/voucher-card.mjs'); console.log(swapQr(node.state().events.find(e => e._hash === r.hash)).text); console.log('show this at the station:', r.uri); }
+      return out({ applied: r.applied, why: r.why, hash: r.hash, swap: r.swap, pending: r.pending });
+    }
+    case 'station': return out(V.stationScan({ uri: rest.find(x => !x.startsWith('--')), ack: has('ack') }));   // ca station "<swap uri>" [--ack]
     case 'voucher': {   // ca voucher <holding> [--svg file.svg] [--json]   |   ca voucher --verify <uri>
       if (has('verify')) return out(V.verifyVoucher({ uri: flag('verify') }));
       const v = V.voucher(rest[0] || '', { ecl: flag('ecl') });

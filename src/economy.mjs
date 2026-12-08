@@ -197,7 +197,10 @@ function moveUnits(h, from, to, units) {
   if (!h.owners.get(from)) h.owners.delete(from);
   if (to) h.owners.set(to, unitsOf(h, to) + units);
 }
-const reserved = (S, holding, seller) => [...S.offers.values()].filter(o => o.open && o.holding === holding && o.seller === seller).reduce((a, o) => a + o.units_left, 0);
+// units promised elsewhere: open offers + swaps waiting for a station (until they expire)
+const reserved = (S, holding, seller) => [...S.offers.values()].filter(o => o.open && o.holding === holding && o.seller === seller).reduce((a, o) => a + o.units_left, 0)
+  + [...(S.pending_swaps?.values() || [])].filter(p => p.status === 'pending' && p.by === seller && ms(p.expires_at) >= S.clock.last)
+    .reduce((a, p) => a + p.give.filter(g => g.holding === holding).reduce((x, g) => x + g.units, 0), 0);
 const outstanding = (h) => [...h.owners.values()].reduce((a, b) => a + b, 0);
 
 // ---- time: expiry, month close, proposals, promise deadlines -------------------------------------------------
@@ -485,6 +488,8 @@ function applyEvent(ctx, e) {
     }
     case 'ring': return applyRing(ctx, e);
     case 'ring_sign': return signRing(ctx, e);
+    case 'swap': return applySwap(ctx, e);
+    case 'station_ack': return ackSwap(ctx, e);
     case 'transfer': {
       if (barter(ctx.R)) return 'barter economy: Lions are only a measure — give a voucher instead (give)';
       if (!owner(ctx, me)) return 'author is not a member';
@@ -662,6 +667,149 @@ function acceptBarter(ctx, e, o, h, m, legs, units) {
     barter: legs.map(l => ({ holding: l.h.id, def: l.h.def.id, units: l.units, value: marketOf(ctx, l.h.def).value })) });
   const wl = S.wishes.get(me);
   if (wl?.has(h.def.id)) { const wsh = wl.get(h.def.id); wsh.units -= units; if (wsh.units <= 0) wl.delete(h.def.id); }
+  return '';
+}
+
+// Swap (user 2026-12-08: "whenever someone opens his QR code to scan in the public store to some station the station
+// should exchange your … vouchers. In case the wishes does not match the common pool stores them and provide the
+// wished one with the same value with tolerance. Everything uses tolerance."). One signed event, all or nothing:
+//   body { give: [{ holding, units }], want: [{ def, units }], pool?: 'pool:<region>' (default: mine),
+//          tolerance_pct? (≤ rules.trade.barter_tolerance_pct), station?: a station's id or 'any', days? (1) }
+//   Without `station` (the app menus) it runs at once. With it, it waits: the give units are reserved, the phone shows
+//   the event as a QR code, and it runs when that station (any member but me, for 'any') signs station_ack with the
+//   swap as other parent — against the state at that moment — or it expires after `days`.
+//   1. people first: open offers of each wanted voucher, oldest first, whose `want` my give vouchers cover, each one
+//      balanced within tolerance (taken like an accept);
+//   2. the common pool for the rest: it hands over the wanted vouchers it holds, and keeps what I gave that nobody took;
+//   3. tolerance everywhere: what I get vs what I give, and the pool never pays out more than it takes in + tolerance.
+// Measured in gL at the market values; a pool swap does not move market values (no price is revealed).
+function applySwap(ctx, e) {
+  const { S, R } = ctx;
+  const b = e.body;
+  if (b.station === undefined) return runSwap(ctx, e, ms(e.at), null);
+  if (typeof b.station !== 'string' || !(b.station === 'any' || /^z6Mk[1-9A-HJ-NP-Za-km-z]{40,50}$/.test(b.station))) return "swap: station is a person id or 'any'";
+  if (b.station === e.author) return 'swap: a station acks someone else\'s swap';
+  const why = runSwap(ctx, e, ms(e.at), null, { check: true });
+  if (why) return why;
+  const days = b.days === undefined ? 1 : b.days;
+  if (!Number.isFinite(days) || days <= 0 || days > 30) return 'swap: days 0..30';
+  (S.pending_swaps || (S.pending_swaps = new Map())).set(e._hash, { id: e._hash, e, by: e.author, station: b.station, status: 'pending', at: e.at,
+    expires_at: iso(ms(e.at) + days * DAY), give: b.give.map(g => ({ holding: g.holding, units: g.units })), want: b.want, loc: e.loc || null });
+  return '';
+}
+
+function ackSwap(ctx, e) {
+  const { S } = ctx;
+  const p = S.pending_swaps?.get(e.body.swap);
+  if (!p || e.other_parent !== e.body.swap) return 'other_parent must be the pending swap';
+  if (p.status !== 'pending') return `swap is ${p.status}`;
+  if (e.at > p.expires_at) { p.status = 'expired'; return 'swap expired'; }
+  if (e.author === p.by) return 'a station acks someone else\'s swap';
+  if (!owner(ctx, e.author)) return 'station is not a member';
+  if (p.station !== 'any' && p.station !== e.author) return 'this swap waits for another station';
+  p.status = 'running';                       // its own reservation is released while it runs
+  const why = runSwap(ctx, p.e, ms(e.at), e);
+  if (why) { p.status = 'pending'; p.last_error = why; return why; }
+  p.status = 'done'; p.done_at = e.at; p.station_ack = e._hash; p.acked_by = e.author;
+  return '';
+}
+
+// check: validate the body and the free units only (a swap waiting for a station)
+function runSwap(ctx, e, at, ack, { check = false } = {}) {
+  const { S, R, catalog } = ctx;
+  const me = e.author, b = e.body;
+  if (!barter(R)) return 'swap is a barter event (rules.trade.settlement = barter)';
+  if (!owner(ctx, me)) return 'author is not a member';
+  if (!Array.isArray(b.give) || !b.give.length || b.give.length > 8) return 'swap: give 1..8 items';
+  if (!Array.isArray(b.want) || !b.want.length || b.want.length > 8) return 'swap: want 1..8 items';
+  const pool = b.pool === undefined ? POOL(regionOf(ctx, e)) : b.pool;
+  if (!isPool(pool) || pool.length > 60) return 'swap: pool must be pool:<region>';
+  const maxTol = R.trade?.barter_tolerance_pct ?? R.speculation.tolerance_pct;
+  const tolPct = b.tolerance_pct === undefined ? maxTol : b.tolerance_pct;
+  if (!Number.isFinite(tolPct) || tolPct < 0 || tolPct > maxTol) return `swap: tolerance_pct 0..${maxTol}`;
+  const tol = tolPct / 100;
+  const within = (x, y) => Math.abs(x - y) <= tol * Math.max(x, y);
+  const val = (h, units) => marketOf(ctx, h.def).value * units;
+  // planned moves (nothing changes until the whole swap fits)
+  const planned = new Map();   // `${holding}|${owner}` → units already planned out of it
+  const plan = (h, who, n) => planned.set(`${h.id}|${who}`, (planned.get(`${h.id}|${who}`) || 0) + n);
+  const free = (h, who) => unitsOf(h, who) - (planned.get(`${h.id}|${who}`) || 0) - (isPool(who) ? 0 : reserved(S, h.id, who));
+  const left = [];             // my give vouchers not handed over yet: { h, units }
+  for (const g of b.give) {
+    const h = S.holdings.get(g?.holding);
+    if (!h || h.revoked) return 'swap: no such holding';
+    if (!Number.isInteger(g.units) || g.units < 1) return 'swap: bad units';
+    if (h.gsp === 'good' && !h.minted) return 'swap: a new Good must be attested first';
+    if (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) return 'swap: promise is closed';
+    const l = left.find(x => x.h === h);
+    if (l) l.units += g.units; else left.push({ h, units: g.units });
+  }
+  for (const l of left) if (unitsOf(l.h, me) - reserved(S, l.h.id, me) < l.units) return `swap: not enough free units of ${l.h.def.id}`;
+  const G = left.reduce((a, l) => a + val(l.h, l.units), 0);
+  const wants = [];
+  for (const w of b.want) {
+    const d = catalog.resolve(w?.def);
+    if (!d || !Number.isInteger(w.units) || w.units < 1) return 'swap: bad want item';
+    const x = wants.find(y => y.d.id === d.id);
+    if (x) x.units += w.units; else wants.push({ d, units: w.units });
+  }
+  if (check) return '';
+  // take `n` units of def `id` out of `left` (tentatively) → legs, or null
+  const takeLeft = (id, n, dry) => {
+    const legs = [];
+    for (const l of left) { if (n <= 0) break; if (l.h.def.id !== id || l.units <= 0) continue; const k = Math.min(n, l.units); legs.push({ h: l.h, units: k, l }); n -= k; }
+    if (n > 0) return null;
+    if (!dry) for (const g of legs) g.l.units -= g.units;
+    return legs.map(({ h, units }) => ({ h, units }));
+  };
+  const partners = [], fromPool = [];
+  const byAge = (x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id < y.id ? -1 : 1);
+  for (const w of wants) {
+    let need = w.units;
+    for (const o of [...S.offers.values()].filter(o => o.open && o.want && o.def === w.d.id && o.seller !== me && (!o.to || o.to === me) && ms(o.expires_at) >= at).sort(byAge)) {
+      if (need <= 0) break;
+      const h = S.holdings.get(o.holding);
+      if (!h || h.revoked) continue;
+      const per = o.per || 1, done = partners.filter(p => p.o === o).reduce((a, p) => a + p.units, 0);
+      let k = Math.floor(Math.min(need, o.units_left - done, free(h, o.seller)) / per);
+      for (; k > 0; k--) {
+        const n = k * per;
+        const ok = o.want.every(x => takeLeft(x.def, x.units * k, true));
+        if (!ok) continue;
+        const counter = o.want.flatMap(x => takeLeft(x.def, x.units * k, true));
+        if (!within(val(h, n), counter.reduce((a, l) => a + val(l.h, l.units), 0))) continue;
+        const legs = o.want.flatMap(x => takeLeft(x.def, x.units * k, false));
+        partners.push({ o, h, units: n, legs }); plan(h, o.seller, n); need -= n;
+        break;
+      }
+    }
+    if (need > 0 && w.d.gsp !== 'promise') {
+      for (const h of [...S.holdings.values()].filter(h => h.def.id === w.d.id && !h.revoked && free(h, pool) > 0).sort((x, y) => (x.id < y.id ? -1 : 1))) {
+        if (need <= 0) break;
+        const n = Math.min(need, free(h, pool));
+        fromPool.push({ h, units: n }); plan(h, pool, n); need -= n;
+      }
+    }
+    if (need > 0) return `swap: nobody offers it and ${pool} holds no more ${w.d.id} (${need} missing)`;
+  }
+  const stored = left.filter(l => l.units > 0);
+  const W = partners.reduce((a, p) => a + val(p.h, p.units), 0) + fromPool.reduce((a, p) => a + val(p.h, p.units), 0);
+  const poolIn = stored.reduce((a, l) => a + val(l.h, l.units), 0), poolOut = fromPool.reduce((a, p) => a + val(p.h, p.units), 0);
+  if (!within(G, W)) return `swap: you give ${G} for ${W} (gL minor units) — outside the ±${tolPct}% tolerance`;
+  if (poolOut > poolIn * (1 + tol)) return `swap: ${pool} would give ${poolOut} for ${poolIn} — outside the ±${tolPct}% tolerance`;
+  // apply: people (each as an accept of their offer), then the pool
+  partners.forEach((p, i) => { const why = acceptBarter(ctx, { ...e, at: iso(at), _hash: `${e._hash}:${i}` }, p.o, p.h, marketOf(ctx, p.h.def), p.legs, p.units); if (why) S.totals.swap_partner_skipped = (S.totals.swap_partner_skipped || 0) + 1; });   // planned above: cannot fail
+  for (const p of fromPool) moveUnits(p.h, pool, me, p.units);
+  for (const l of stored) moveUnits(l.h, me, pool, l.units);
+  const wl = S.wishes.get(me);
+  for (const p of fromPool) if (wl?.has(p.h.def.id)) { const wsh = wl.get(p.h.def.id); wsh.units -= p.units; if (wsh.units <= 0) wl.delete(p.h.def.id); }
+  const leg = (h, units) => ({ holding: h.id, def: h.def.id, units, value: marketOf(ctx, h.def).value });
+  (S.swaps || (S.swaps = new Map())).set(e._hash, {
+    id: e._hash, by: me, pool, station: ack ? ack.author : null, station_ack: ack ? ack._hash : null, at: ack ? ack.at : e.at, loc: (ack || e).loc || null, tolerance_pct: tolPct,
+    gave: [...partners.flatMap(p => p.legs.map(l => ({ ...leg(l.h, l.units), to: p.o.seller }))), ...stored.map(l => ({ ...leg(l.h, l.units), to: pool }))],
+    got: [...partners.map(p => ({ ...leg(p.h, p.units), from: p.o.seller, offer: p.o.id })), ...fromPool.map(p => ({ ...leg(p.h, p.units), from: pool }))],
+    measured: { give: G, take: W }, partners: partners.length, pool_in: poolIn, pool_out: poolOut,
+  });
   return '';
 }
 
@@ -877,6 +1025,7 @@ export function personView(S, id) {
     offers: [...S.offers.values()].filter(o => o.seller === id && o.open && (!S.as_of || o.expires_at >= S.as_of)),
     measured_value: measured,
     rings: [...(S.rings?.values() || [])].filter(r => r.parties.includes(id)).slice(-50),
+    swaps: [...(S.swaps?.values() || [])].filter(s => s.by === id || s.gave.some(l => l.to === id) || s.got.some(l => l.from === id)).slice(-50),
     ratings: S.ratings.view(id), rich: p ? wealth > S.rules.expiry.rich_multiple * S.rules.start_pack.amount : false,
     debts: S.debts.get(id) || [], notices: S.notices.filter(n => n.to === id).slice(-50),
   };
