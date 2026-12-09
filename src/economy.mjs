@@ -487,17 +487,21 @@ export function provenanceTree(S, hid, { depth = 12, seen = new Set() } = {}) {
  *   hops    every move between two places: { part, depth, from, to, from_at, to_at, hours, km, what, names }
  *           (kind 'into': an input's last place → where the product was made)
  *   stages  every production: { part, at, inputs_value, output_value, added, added_pct } — output at today's measure
- *   bars    one per part for the time graph: { part, name, depth, parent, start, end, steps:[at…] } — an input ends
+ *   value   the build-up: raw materials + labour + what each stage added (scaled to the share used) = its value
+ *   bars    one per part for the time graph: { part, holding, name, depth, parent, start, end, steps:[at…] } — an input ends
  *           where its product was made (it was used up there); the product ends at its last step
  * Pure: reads only the tree.
  */
 export function supplyChain(t) {
-  const hops = [], stages = [], bars = [], seenHop = new Set();
+  const hops = [], stages = [], bars = [], seenHop = new Set(), build = [];
   // only Goods travel (a service hour or a project share changing hands is not a trip), each trip once even when one
   // lot went into several parts, and only up to when the part was used
   const addHop = (n, h) => { const k = `${n.holding}|${h.kind}|${h.from_at}|${h.to_at}`; if (n.gsp !== 'good' || seenHop.has(k)) return; seenHop.add(k); hops.push(h); };
   const hrs = (a, b) => Math.round(((Date.parse(b) - Date.parse(a)) / 3600e3) * 10) / 10;
-  const walk = (n, depth, parent, end, key) => {
+  const r2 = (x) => Math.round(x * 100) / 100;
+  // f: the share of n's batch that ends up in the top product; out: n's batch value (now for the top, else when it
+  // was used). The value build-up telescopes: raw materials + labour + what each stage added = the product's value.
+  const walk = (n, depth, parent, end, key, f, out) => {
     const located = n.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && (!end || s.at <= end));
     for (let i = 1; i < located.length; i++) {
       const a = located[i - 1], b = located[i];
@@ -505,12 +509,13 @@ export function supplyChain(t) {
       addHop(n, { part: key, holding: n.holding, name: n.name, depth, kind: 'move', from: a.loc, to: b.loc, from_at: a.at, to_at: b.at, hours: hrs(a.at, b.at), km: Math.round(kmBetween(a.loc, b.loc) * 10) / 10, what: b.what, names: { from: a.names?.by || a.names?.from || a.names?.to || null, to: b.names?.to || b.names?.station || b.names?.by || null } });
     }
     const last = n.steps.filter(s => s.at <= (end || '~')).at(-1) || n.steps.at(-1);
-    bars.push({ part: key, name: n.name, depth, parent, start: n.at, end: end || last?.at || n.at, steps: n.steps.map(s => s.at), produced: n.produced });
+    bars.push({ part: key, holding: n.holding, name: n.name, gsp: n.gsp, depth, parent, start: n.at, end: end || last?.at || n.at, steps: n.steps.map(s => s.at), produced: n.produced, project: !!n.project });
+    const inputs_value = r2(n.inputs.reduce((a, x) => a + (x.used_value || 0), 0));
     if (n.produced) {
-      const inputs_value = Math.round(n.inputs.reduce((a, x) => a + (x.used_value || 0), 0) * 100) / 100;
-      const output_value = n.value == null ? null : Math.round(n.value * n.units * 100) / 100;
-      const added = output_value == null ? null : Math.round((output_value - inputs_value) * 100) / 100;
-      stages.push({ part: key, name: n.name, depth, at: n.at, loc: n.loc, inputs: n.inputs.length, inputs_value, output_value, added, added_pct: added == null || !inputs_value ? null : Math.round((added / inputs_value) * 1000) / 10 });
+      const output_value = n.value == null ? null : r2(n.value * n.units);
+      const added = output_value == null ? null : r2(output_value - inputs_value);
+      stages.push({ part: key, holding: n.holding, name: n.name, depth, at: n.at, loc: n.loc, units: n.units, inputs: n.inputs.length, inputs_value, output_value, added, added_pct: added == null || !inputs_value ? null : Math.round((added / inputs_value) * 1000) / 10 });
+      if (out != null) build.push({ kind: 'stage', part: key, name: n.name, depth, amount: r2(f * (out - inputs_value)) });
     }
     n.inputs.forEach((x, i) => {
       const k = `${key}.${i + 1}`;
@@ -518,14 +523,21 @@ export function supplyChain(t) {
       const xl = x.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && s.at <= at).at(-1);
       if (xl && where && Number.isFinite(where.lat) && (xl.loc.lat !== where.lat || xl.loc.lon !== where.lon))
         addHop(x, { part: k, holding: x.holding, name: x.name, depth: depth + 1, kind: 'into', from: xl.loc, to: where, from_at: xl.at, to_at: at, hours: hrs(xl.at, at), km: Math.round(kmBetween(xl.loc, where) * 10) / 10, what: x.delivered ? `delivered by ${n.name}` : `into ${n.name}`, names: { from: xl.names?.by || xl.names?.to || null, to: n.issuer_name || null } });
-      walk(x, depth + 1, key, at, k);
+      const fx = x.units ? f * (x.used_units ?? x.units) / x.units : f;
+      if (x.produced && x.inputs.length) walk(x, depth + 1, key, at, k, fx, x.used_value != null && x.used_units ? (x.used_value / x.used_units) * x.units : null);
+      else {
+        build.push({ kind: x.produced ? 'other' : x.gsp === 'service' ? 'labour' : x.gsp === 'good' ? 'raw' : 'other', part: k, name: x.name, depth: depth + 1, amount: r2(f * (x.used_value || 0)) });
+        walk(x, depth + 1, key, at, k, fx, null);
+      }
     });
   };
-  walk(t, 0, null, null, '1');
+  walk(t, 0, null, null, '1', 1, t.produced && t.value != null ? t.value * t.units : null);
   hops.sort((a, b) => (a.to_at < b.to_at ? -1 : a.to_at > b.to_at ? 1 : 0));
   const times = bars.flatMap(b => [b.start, b.end]).sort();
+  const sum = (k) => r2(build.filter(x => x.kind === k).reduce((a, x) => a + x.amount, 0));
   return { hops, stages, bars, start: times[0] || null, end: times.at(-1) || null,
-    total_km: Math.round(hops.reduce((a, h) => a + h.km, 0) * 10) / 10, total_added: Math.round(stages.reduce((a, s) => a + (s.added || 0), 0) * 100) / 100 };
+    total_km: Math.round(hops.reduce((a, h) => a + h.km, 0) * 10) / 10, total_added: r2(stages.reduce((a, s) => a + (s.added || 0), 0)),
+    value: { raw: sum('raw'), labour: sum('labour'), other: sum('other'), added: sum('stage'), total: r2(build.reduce((a, x) => a + x.amount, 0)), parts: build } };
 }
 
 function member(ctx, id) {

@@ -513,6 +513,9 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(C.stages.length === 4 && C.bars.length === P.parts, `4 production stages, one bar per part (${C.stages.length}, ${C.bars.length})`);
   const bb = C.bars.find(x => x.part === '1.1');
   ok(bb.end === S.holdings.get(prj).fulfilled && C.bars.find(x => x.name === 'Wheel').end === S.holdings.get(bike).at, 'a delivered input ends at the delivery, a made-into one where its product was made');
+  const VB = supplyChain(T).value, VP = C.value;
+  ok(Math.abs(VB.total - T.value * T.units) < 0.05 && VB.raw > 0 && VB.labour > 0 && VB.parts.filter(x => x.kind === 'stage').length === 4, `the value build-up adds up to the bicycles' value: raw ${VB.raw} + labour ${VB.labour} + added ${VB.added} = ${VB.total}`);
+  ok(Math.abs(VP.total - P.inputs.reduce((a2, x) => a2 + x.used_value, 0)) < 0.05 && VP.raw < VB.raw + 0.01, `and the project's to what it delivered (${VP.total})`);
   ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 

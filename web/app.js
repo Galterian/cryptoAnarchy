@@ -597,41 +597,143 @@ function treeMap(t) {
   });
   return s + '</svg>';
 }
-// the supply chain: every hop (from → to, how far, how long), the value each production stage added, and a time graph
-const hrsFmt = (h) => (h < 48 ? `${Math.round(h * 10) / 10} h` : `${Math.round(h / 2.4) / 10} days`);
+// the supply chain: a diagram of boxes (raw materials on the left → parts → the product on the right, each box with who,
+// where, when and the value it added; the arrows carry the trip), where the value comes from, and a timeline whose
+// bars show when each part was held, when it travelled and when it was made into the next
+const REGION = { 'BG-01': 'Blagoevgrad', 'BG-02': 'Burgas', 'BG-03': 'Varna', 'BG-04': 'Veliko Tarnovo', 'BG-13': 'Pazardzhik', 'BG-16': 'Plovdiv', 'BG-18': 'Ruse', 'BG-22': 'Sofia', 'BG-24': 'Stara Zagora' };
+const placeName = (l) => (l ? REGION[l.region] || l.region || `${Number(l.lat).toFixed(2)}, ${Number(l.lon).toFixed(2)}` : '?');
+const hrsFmt = (h) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} d`);
+const clip = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
+const gn = (minor) => (minor == null ? '—' : nf.format(minor / 100));   // a gL amount without the unit
+const SVG_TXT = 'font-family="system-ui, sans-serif"';
+const KIND_COL = { project: '#9b7bea', product: '#4f9be8', raw: '#c98a3d', other: '#8a8a85' };
+const kindOf = (n) => (n.project ? 'project' : n.produced ? 'product' : n.gsp === 'good' ? 'raw' : 'other');
+const pctTxt = (p) => (p == null ? '' : `${p >= 0 ? '+' : ''}${p} %`);
+
 function chainView(t) {
   const c = t.chain;
   if (!c) return '';
-  const hops = c.hops.map(h => `<tr><td class="mono">${whenFmt(h.from_at)} → ${whenFmt(h.to_at)}</td><td>${'· '.repeat(h.depth)}${esc(h.name)}</td>
-    <td>${esc(h.names?.from || '')} ${place(h.from)}</td><td>→ ${esc(h.names?.to || '')} ${place(h.to)}</td><td class="mono">${h.km} km</td><td class="mono">${hrsFmt(h.hours)}</td><td class="small muted">${esc(h.what)}</td></tr>`).join('');
-  const stages = c.stages.map(s => `<tr><td class="mono">${whenFmt(s.at)}</td><td>${'· '.repeat(s.depth)}<b>${esc(s.name)}</b> <span class="muted small">from ${s.inputs} input${s.inputs > 1 ? 's' : ''} · ${place(s.loc)}</span></td>
-    <td class="mono">${glb(s.inputs_value)}</td><td class="mono">${s.output_value == null ? '—' : glb(s.output_value)}</td>
-    <td class="mono ${s.added < 0 ? 'err' : 'ok'}">${s.added == null ? '—' : `${s.added >= 0 ? '+' : ''}${gl(s.added)}`}${s.added_pct == null ? '' : ` <span class="small">(${s.added_pct >= 0 ? '+' : ''}${s.added_pct} %)</span>`}</td></tr>`).join('');
-  return `<h4>Supply chain <span class="muted small">${c.hops.length} hops · ${c.total_km} km · ${c.stages.length} production stage${c.stages.length === 1 ? '' : 's'}${c.stages.length ? ` · value added ${gl(c.total_added)}` : ''} · ${day(c.start)} → ${day(c.end)}</span></h4>
-    ${timeGraph(c)}
-    ${c.stages.length ? `<table class="tl"><thead><tr><th>made</th><th>stage</th><th>inputs (at the time)</th><th>output (today's measure)</th><th>value added</th></tr></thead><tbody>${stages}</tbody></table>` : ''}
-    ${c.hops.length ? `<details ${c.hops.length <= 12 ? 'open' : ''}><summary class="small">hops</summary><table class="tl"><thead><tr><th>when</th><th>part</th><th>from</th><th>to</th><th>km</th><th>took</th><th></th></tr></thead><tbody>${hops}</tbody></table></details>` : '<div class="empty small">no moves between places recorded</div>'}`;
+  const v = c.value;
+  return `<h4>Supply chain <span class="muted small">${c.bars.length} parts · ${c.hops.length} trips · ${c.total_km} km · ${c.stages.length} production step${c.stages.length === 1 ? '' : 's'} · ${day(c.start)} → ${day(c.end)}</span></h4>
+    <div class="chainbox">${chainDiagram(t, c)}</div>
+    ${v && v.parts.length ? `<h4>Where the value comes from <span class="muted small">raw materials ${gl(v.raw)} + labour ${gl(v.labour)}${v.other ? ` + other ${gl(v.other)}` : ''} + added by the makers ${gl(v.added)} = ${gl(v.total)}</span></h4><div class="chainbox">${valueBuild(v)}</div>` : ''}
+    <h4>Timeline <span class="muted small">held · <span style="color:#f0a030">travelling</span> · ◆ made into the next part</span></h4>
+    <div class="chainbox">${timeGraph(c)}</div>
+    ${c.stages.length ? `<details><summary class="small">production steps (${c.stages.length})</summary><table class="tl"><thead><tr><th>made</th><th>step</th><th>inputs (at the time)</th><th>output (today's measure)</th><th>value added</th></tr></thead><tbody>${c.stages.map(s => `<tr><td class="mono">${whenFmt(s.at)}</td><td>${'· '.repeat(s.depth)}<b>${esc(s.name)}</b> ×${s.units} <span class="muted small">from ${s.inputs} input${s.inputs > 1 ? 's' : ''} · ${esc(placeName(s.loc))}</span></td>
+      <td class="mono">${glb(s.inputs_value)}</td><td class="mono">${s.output_value == null ? '—' : glb(s.output_value)}</td><td class="mono ${s.added < 0 ? 'err' : 'ok'}">${s.added == null ? '—' : `${s.added >= 0 ? '+' : ''}${gl(s.added)}`} <span class="small">${pctTxt(s.added_pct)}</span></td></tr>`).join('')}</tbody></table></details>` : ''}
+    ${c.hops.length ? `<details><summary class="small">trips (${c.hops.length})</summary><table class="tl"><thead><tr><th>when</th><th>part</th><th>from</th><th>to</th><th>km</th><th>took</th><th></th></tr></thead><tbody>${c.hops.map(h => `<tr><td class="mono">${whenFmt(h.from_at)} → ${whenFmt(h.to_at)}</td><td>${esc(h.name)}</td>
+      <td>${esc(h.names?.from || '')} ${place(h.from)}</td><td>→ ${esc(h.names?.to || '')} ${place(h.to)}</td><td class="mono">${h.km} km</td><td class="mono">${hrsFmt(h.hours)}</td><td class="small muted">${esc(h.what)}</td></tr>`).join('')}</tbody></table></details>` : ''}
+    <details><summary class="small">the route on a map</summary>${treeMap(t)}</details>`;
 }
-// one bar per part from when it was registered to when it was used up (or its last step), ticks at its steps,
-// a line from each input's end into its product
+
+// boxes: the Goods and the project; service hours fold into the box of what they made, as its labour
+function chainDiagram(t, c) {
+  const stage = new Map(c.stages.map(s => [s.part, s]));
+  const nodes = [];
+  let leaf = 0;
+  const lay = (n, depth, key) => {
+    const node = { n, key, depth, labour: n.inputs.filter(x => x.gsp === 'service'), kids: [] };
+    nodes.push(node);
+    n.inputs.forEach((x, i) => { if (x.gsp !== 'service') node.kids.push(lay(x, depth + 1, `${key}.${i + 1}`)); });
+    node.y = node.kids.length ? (node.kids[0].y + node.kids.at(-1).y) / 2 : leaf++;
+    return node;
+  };
+  lay(t, 0, '1');
+  const maxD = Math.max(...nodes.map(x => x.depth));
+  for (const nd of nodes) nd.col = nd.kids.length ? nd.depth : maxD;   // raw materials all in the first column
+  const BW = 228, BH = 78, CW = 378, RH = 92, P = 14;
+  const W = P * 2 + maxD * CW + BW, H = P * 2 + Math.max(0, leaf - 1) * RH + BH;
+  const X = (d) => P + (maxD - d) * CW, Y = (y) => P + y * RH;
+  let s = `<svg width="${W}" viewBox="0 0 ${W} ${H}" role="img" aria-label="how it was made" ${SVG_TXT}>
+    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#888"/></marker></defs>`;
+  // arrows first (under the boxes), each labelled with the part's trip before it was used
+  for (const nd of nodes) for (const k of nd.kids) {
+    const x1 = X(k.col) + BW, y1 = Y(k.y) + BH / 2, x2 = X(nd.col) - 2, y2 = Y(nd.y) + BH / 2, mx = (x1 + x2) / 2;
+    const used = k.n.used_at || nd.n.at;
+    const trips = c.hops.filter(h => h.holding === k.n.holding && h.to_at <= used);
+    const km = Math.round(trips.reduce((a, h) => a + h.km, 0) * 10) / 10, took = (Date.parse(used) - Date.parse(k.n.at)) / 3600e3;
+    const label = `×${k.n.used_units ?? k.n.units}${k.n.delivered ? ' delivered' : ''}${km ? ` · ${km} km` : ''} · ${hrsFmt(Math.max(0, took))}`;
+    s += `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="#777" stroke-width="1.5" marker-end="url(#arr)"><title>${esc(k.n.name)} → ${esc(nd.n.name)}: ${trips.length} trip${trips.length === 1 ? '' : 's'}, ${km} km, ${hrsFmt(Math.max(0, took))} from made to used</title></path>`;
+    const lw = label.length * 6 + 10, lc = x1 + 8 + lw / 2, lx = lc - lw / 2, ly = y1 - 8.5;   // on the arrow's own start: no pile-up where arrows meet
+    s += `<rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lw}" height="17" rx="8" fill="#1b1b1a" stroke="#444"/><text x="${lc.toFixed(1)}" y="${(ly + 12).toFixed(1)}" font-size="10.5" fill="#cfcfca" text-anchor="middle">${esc(label)}</text>`;
+  }
+  for (const nd of nodes) {
+    const n = nd.n, x = X(nd.col), y = Y(nd.y), kind = kindOf(n), col = KIND_COL[kind], st = stage.get(nd.key);
+    const who = n.issuer_name || '?', when = day(n.at);
+    const valLine = st ? `${gn(st.inputs_value)} → ${gl(st.output_value)} · ${pctTxt(st.added_pct)}`
+      : n.project ? `project · delivered ${n.inputs.reduce((a, i) => a + (i.used_units || 0), 0)}${n.fulfilled ? ` on ${day(n.fulfilled)}` : ''}`
+      : `${kind === 'raw' ? 'raw material' : esc(VOUCHER_LABEL[n.voucher] || n.voucher)} · ≈ ${gl(n.used_value ?? (n.value || 0) * n.units)}`;
+    const lab = nd.labour.length ? `⚒ ${nd.labour.reduce((a, l) => a + (l.used_units || 0), 0)} h · ${nd.labour.map(l => l.issuer_name || '').filter(Boolean).join(', ')}` : '';
+    const link = n.voucher_radicle?.explorer;
+    s += `${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">` : ''}<g><title>${esc(n.name)} ×${n.used_units ?? n.units}${n.used_units != null && n.used_units !== n.units ? ` (of ${n.units})` : ''}
+by ${esc(who)} · ${esc(placeName(n.loc))} ${n.loc ? `${n.loc.lat}, ${n.loc.lon}` : ''} · ${esc(String(n.at).slice(0, 16).replace('T', ' '))}${nd.labour.map(l => `\nlabour: ${esc(l.name)} ×${l.used_units} (${esc(l.issuer_name || '')})`).join('')}${link ? '\nclick: the voucher on Radicle' : ''}</title>
+      <rect x="${x}" y="${y}" width="${BW}" height="${BH}" rx="7" fill="#242423" stroke="${col}" stroke-width="${nd.depth === 0 ? 2.5 : 1.2}"/>
+      <rect x="${x}" y="${y}" width="6" height="${BH}" rx="3" fill="${col}"/>
+      <text x="${x + 13}" y="${y + 17}" font-size="12.5" font-weight="600" fill="#f2f2ee">${esc(clip(n.name, 26))} <tspan fill="#aaa" font-weight="400">×${n.used_units ?? n.units}</tspan></text>
+      <text x="${x + 13}" y="${y + 34}" font-size="11" fill="#bdbdb7">${esc(clip(`${who} · ${placeName(n.loc)} · ${when}`, 36))}</text>
+      <text x="${x + 13}" y="${y + 51}" font-size="11" fill="${st ? (st.added < 0 ? '#e8795a' : '#6fcf8e') : '#c8c8c2'}">${esc(clip(valLine, 36))}</text>
+      ${lab ? `<text x="${x + 13}" y="${y + 68}" font-size="10.5" fill="#9fb4c8">${esc(clip(lab, 38))}</text>` : ''}
+    </g>${link ? '</a>' : ''}`;
+  }
+  return s + '</svg>';
+}
+
+// waterfall: each raw material, each kind of labour, what each step added (summed by name) → the product's value
+function valueBuild(v) {
+  const agg = new Map();
+  for (const p of v.parts) {
+    const k = `${p.kind}|${p.name}`;
+    const x = agg.get(k) || agg.set(k, { kind: p.kind, name: p.name, amount: 0, depth: p.depth }).get(k);
+    x.amount += p.amount; x.depth = Math.max(x.depth, p.depth);
+  }
+  const order = { raw: 0, other: 1, labour: 2, stage: 3 };
+  const rows = [...agg.values()].sort((a, b) => order[a.kind] - order[b.kind] || (a.kind === 'stage' ? b.depth - a.depth : b.amount - a.amount));
+  const W = 1100, L = 250, R = 170, RH = 21, H = (rows.length + 1) * RH + 12;
+  let cum = 0, lo = 0, hi = 0;
+  for (const r of rows) { r.from = cum; cum += r.amount; r.to = cum; lo = Math.min(lo, r.from, r.to); hi = Math.max(hi, r.from, r.to); }
+  const sx = (x) => L + ((x - lo) / Math.max(1e-9, hi - lo)) * (W - L - R);
+  const col = { raw: '#c98a3d', other: '#8a8a85', labour: '#6f9fd0', stage: '#4caf72' };
+  const lbl = { raw: 'raw', other: 'part', labour: 'labour', stage: 'added by' };
+  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="where the value comes from" ${SVG_TXT}>`;
+  rows.forEach((r, i) => {
+    const y = 6 + i * RH, x0 = sx(Math.min(r.from, r.to)), x1 = sx(Math.max(r.from, r.to)), neg = r.amount < 0;
+    s += `<text x="${L - 8}" y="${y + 14}" font-size="11.5" fill="#cfcfca" text-anchor="end"><tspan fill="#888">${lbl[r.kind]}</tspan> ${esc(clip(r.name, 30))}</text>`;
+    s += `<rect x="${x0.toFixed(1)}" y="${y + 3}" width="${Math.max(1.5, x1 - x0).toFixed(1)}" height="${RH - 6}" rx="2" fill="${neg ? '#d9592a' : col[r.kind]}"><title>${esc(r.name)}: ${r.amount >= 0 ? '+' : ''}${gl(r.amount)}</title></rect>`;
+    if (i) s += `<line x1="${sx(r.from).toFixed(1)}" y1="${y - RH + 3 + RH - 6}" x2="${sx(r.from).toFixed(1)}" y2="${y + 3}" stroke="#555" stroke-dasharray="2 2"/>`;
+    s += `<text x="${(x1 + 6).toFixed(1)}" y="${y + 14}" font-size="11" fill="${neg ? '#e8795a' : '#bdbdb7'}">${r.amount >= 0 ? '+' : ''}${gn(r.amount)} <tspan fill="#888">(${v.total ? Math.round((1000 * r.amount) / v.total) / 10 : 0} %)</tspan></text>`;
+  });
+  const y = 6 + rows.length * RH;
+  s += `<text x="${L - 8}" y="${y + 14}" font-size="12" font-weight="600" fill="#f2f2ee" text-anchor="end">= its value</text><rect x="${sx(0).toFixed(1)}" y="${y + 3}" width="${Math.max(1.5, sx(v.total) - sx(0)).toFixed(1)}" height="${RH - 6}" rx="2" fill="#d9b23a"/><text x="${(sx(v.total) + 6).toFixed(1)}" y="${y + 14}" font-size="11.5" font-weight="600" fill="#f2f2ee">${gl(v.total)}</text>`;
+  return s + '</svg>';
+}
+
+// one row per Good / project: the bar is the time it was held, orange where it travelled (with from → to), a diamond
+// where it was made into the next part (dashed line up to that part's row), the added value at each made part
 function timeGraph(c) {
-  if (!c.bars.length || !c.start) return '';
+  const bars = c.bars.filter(b => b.gsp !== 'service');
+  if (!bars.length || !c.start) return '';
   const t0 = Date.parse(c.start), t1 = Math.max(Date.parse(c.end), t0 + 3600e3);
-  const W = 940, L = 210, rowH = 20, H = c.bars.length * rowH + 26;
-  const X = (t) => L + ((Date.parse(t) - t0) / (t1 - t0)) * (W - L - 12);
-  const row = new Map(c.bars.map((b, i) => [b.part, i]));
-  const col = ['#3987e5', '#d95926', '#3fae6a', '#c9a227', '#9b59b6', '#2bb3b3'];
-  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="time graph of the supply chain"><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/>`;
-  const days = (t1 - t0) / 864e5, step = days > 60 ? 14 : days > 20 ? 7 : days > 5 ? 1 : 0.25;
-  for (let t = t0; t <= t1; t += step * 864e5) { const x = X(new Date(t).toISOString()); s += `<line x1="${x.toFixed(1)}" y1="4" x2="${x.toFixed(1)}" y2="${H - 18}" stroke="#333"/><text x="${x.toFixed(1)}" y="${H - 5}" font-size="9" fill="#888" text-anchor="middle">${new Date(t).toISOString().slice(5, step < 1 ? 13 : 10).replace('T', ' ')}</text>`; }
-  c.bars.forEach((b, i) => {
-    const y = 6 + i * rowH, color = col[b.depth % col.length], x0 = X(b.start), x1 = Math.max(X(b.end), x0 + 3);
-    s += `<text x="${8 + b.depth * 10}" y="${y + 12}" font-size="11" fill="${color}">${esc(String(b.name).slice(0, 26 - b.depth))}</text>`;
-    s += `<rect x="${x0.toFixed(1)}" y="${y + 3}" width="${(x1 - x0).toFixed(1)}" height="${rowH - 8}" rx="3" fill="${color}" opacity="0.55"><title>${esc(b.name)}: ${esc(String(b.start).slice(0, 16).replace('T', ' '))} → ${esc(String(b.end).slice(0, 16).replace('T', ' '))}</title></rect>`;
-    for (const at of b.steps) if (at >= b.start && at <= b.end) s += `<line x1="${X(at).toFixed(1)}" y1="${y + 2}" x2="${X(at).toFixed(1)}" y2="${y + rowH - 4}" stroke="#fff" stroke-width="1.5"/>`;
+  const W = 1180, L = 250, RH = 24, H = bars.length * RH + 30;
+  const X = (t) => L + ((Date.parse(t) - t0) / (t1 - t0)) * (W - L - 70);
+  const row = new Map(bars.map((b, i) => [b.part, i]));
+  const stage = new Map(c.stages.map(s => [s.part, s]));
+  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="timeline of the supply chain" ${SVG_TXT}><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/>`;
+  const days = (t1 - t0) / 864e5, step = days > 90 ? 14 : days > 30 ? 7 : days > 8 ? 2 : days > 3 ? 1 : 0.25;
+  for (let t = Math.ceil(t0 / (step * 864e5)) * step * 864e5; t <= t1; t += step * 864e5) { const x = X(new Date(t).toISOString()); s += `<line x1="${x.toFixed(1)}" y1="4" x2="${x.toFixed(1)}" y2="${H - 20}" stroke="#2e2e2c"/><text x="${x.toFixed(1)}" y="${H - 7}" font-size="10" fill="#888" text-anchor="middle">${new Date(t).toISOString().slice(5, step < 1 ? 13 : 10).replace('T', ' ')}</text>`; }
+  bars.forEach((b, i) => {
+    const y = 6 + i * RH, kind = b.project ? 'project' : b.produced ? 'product' : 'raw', col = KIND_COL[kind], x0 = X(b.start), x1 = Math.max(X(b.end), x0 + 3), st = stage.get(b.part);
+    s += `<text x="${8 + b.depth * 12}" y="${y + 15}" font-size="11.5" fill="${col}">${esc(clip(b.name, 34 - b.depth * 2))}</text>`;
+    s += `<rect x="${x0.toFixed(1)}" y="${y + 6}" width="${(x1 - x0).toFixed(1)}" height="${RH - 12}" rx="3" fill="${col}" opacity="0.45"><title>${esc(b.name)}: held ${esc(String(b.start).slice(0, 16).replace('T', ' '))} → ${esc(String(b.end).slice(0, 16).replace('T', ' '))}</title></rect>`;
+    for (const h of c.hops.filter(h => h.holding === b.holding && h.to_at <= b.end && h.from_at >= b.start)) {
+      const a = X(h.from_at), z = Math.max(X(h.to_at), a + 3), txt = `${placeName(h.from)} → ${placeName(h.to)} · ${h.km} km`;
+      s += `<rect x="${a.toFixed(1)}" y="${y + 3}" width="${(z - a).toFixed(1)}" height="${RH - 6}" rx="3" fill="#f0a030"><title>${esc(h.name)}: ${esc(txt)} · ${hrsFmt(h.hours)} · ${esc(h.what)}</title></rect>`;
+      const fit = [txt, `→ ${placeName(h.to)} · ${h.km} km`, `${h.km} km`].find(x => z - a > x.length * 5.6 + 6);   // the longest label that fits
+      if (fit) s += `<text x="${((a + z) / 2).toFixed(1)}" y="${y + 15.5}" font-size="10" fill="#1a1a19" text-anchor="middle">${esc(fit)}</text>`;
+    }
+    if (st) s += `<text x="${(x0 + 4).toFixed(1)}" y="${y + 3}" font-size="9.5" fill="${st.added < 0 ? '#e8795a' : '#6fcf8e'}">made ${pctTxt(st.added_pct)}</text>`;
     if (b.parent && row.has(b.parent)) {
-      const py = 6 + row.get(b.parent) * rowH + rowH / 2;
-      s += `<path d="M${x1.toFixed(1)},${y + rowH / 2} L${(x1 + 6).toFixed(1)},${y + rowH / 2} L${(x1 + 6).toFixed(1)},${py}" fill="none" stroke="${color}" stroke-dasharray="3 2"><title>used in the product</title></path>`;
+      const py = 6 + row.get(b.parent) * RH + RH / 2;
+      s += `<path d="M${x1.toFixed(1)},${y + RH / 2} L${x1.toFixed(1)},${py}" fill="none" stroke="${col}" stroke-dasharray="3 2" opacity="0.8"/><path d="M${x1.toFixed(1)},${py - 5} l5,5 l-5,5 l-5,-5 z" fill="#f2f2ee"><title>${esc(b.name)} made into the next part ${esc(String(b.end).slice(0, 16).replace('T', ' '))}</title></path>`;
     }
   });
   return s + '</svg>';
@@ -648,7 +750,7 @@ async function openTree(holding) {
     $('#treeTitle').textContent = t.name;
     const branch = t.voucher_radicle?.branch || t.steps.find(s => s.radicle)?.radicle.branch;
     $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.chain?.total_km ?? t.total_km} km of goods travel · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
-    $('#treeMap').innerHTML = treeMap(t);
+    $('#treeMap').innerHTML = '';
     $('#treeChain').innerHTML = chainView(t);
     $('#treeBody').innerHTML = treeNode(t);
     $('#treeClose').onclick = () => d.close();
