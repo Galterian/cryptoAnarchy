@@ -370,6 +370,19 @@ function measureWealth(ctx, at) {
   const mean = by.size ? [...by.values()].reduce((a, b) => a + b, 0) / by.size : 0;
   S.wealth = { month: monthKey(at - 1), at: iso(at), mean: Math.round(mean), by };
 }
+// A proven provider may ask more (S-09 Proposal B; essay 3.3: "a 'better' person actually is a better provider"):
+// the seller's tolerance grows with their trade rating over the neutral 50 (3 stars), up to (1 + provider_premium) ×
+// at 5 stars. The Bayesian prior (5 virtual 3-star ratings) keeps a few friendly stars from buying much.
+export function providerFactor(S, id) {
+  const p = S.rules.trade?.provider_premium ?? 1;
+  const t = S.ratings?.view(id)?.trade ?? 50;
+  return 1 + p * Math.max(0, (t - 50) / 50);
+}
+/** The barter tolerance (fraction) of a person as the seller and as the taker. */
+export function tolerances(S, id) {
+  const tol = (S.rules.trade?.barter_tolerance_pct ?? S.rules.speculation?.tolerance_pct ?? 15) / 100, w = wealthShare(S, id);
+  return { seller: tol * w * providerFactor(S, id), taker: tol * w };
+}
 /** 0..1: a person's share of the package and of the barter tolerance (1 = at or under the average). */
 export function wealthShare(S, id) {
   const W = S.wealth;
@@ -1119,9 +1132,9 @@ function acceptBarter(ctx, e, o, h, m, legs, units) {
   for (const l of legs) moveUnits(l.h, me, o.seller, l.units);
   moveUnits(h, o.seller, me, units);
   const take = m.value * units, give = measure(ctx, legs);
-  const tol = (R.trade?.barter_tolerance_pct ?? R.speculation.tolerance_pct) / 100;
-  // the side the deal favours is greedy past its tolerance; the richer it is, the smaller (wealthShare)
-  const tolS = tol * wealthShare(S, o.seller), tolB = tol * wealthShare(S, me);
+  // the side the deal favours is greedy past its tolerance; the richer it is, the smaller (wealthShare); a well-rated
+  // seller's is larger (providerFactor)
+  const tolS = tolerances(S, o.seller).seller, tolB = tolerances(S, me).taker;
   const pctTxt = (x) => `±${Math.round(x * 1000) / 10} %`;
   const greedy = legs.length > 0 && give > take * (1 + tolS);
   const greedyBuyer = legs.length > 0 && take > give * (1 + tolB);
@@ -1579,7 +1592,7 @@ const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militi
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
 const RULE_BOUNDS = { 'trade.delivery_days': [0.1, 30], 'trade.delivery_max_days': [1, 60], 'trade.delivery_fail_days': [1, 365], 'ratings.late_delivery': [0, 10], 'ratings.point_value': [100, 1e8], 'ratings.max_points_per_event': [0, 100], 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
-  'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650], 'vouchers.expire_days_short': [1, 3650], 'vouchers.expire_days_long': [1, 3650], 'vouchers.expire_days_lasting': [1, 36500], 'vouchers.keep_clock_rich': [1, 100], 'wealth.halving': [0.1, 100], 'wealth.greedy_from': [1, 100],
+  'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650], 'vouchers.expire_days_short': [1, 3650], 'vouchers.expire_days_long': [1, 3650], 'vouchers.expire_days_lasting': [1, 36500], 'vouchers.keep_clock_rich': [1, 100], 'wealth.halving': [0.1, 100], 'trade.provider_premium': [0, 5], 'wealth.greedy_from': [1, 100],
   'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
 function ruleLeaf(R, p) {
   if (typeof p !== 'string' || !/^[a-z_]+(\.[a-z_]+)+$/.test(p) || RULE_PROTECTED.some(x => p === x || p.startsWith(x + '.'))) return null;
@@ -1777,7 +1790,7 @@ export function personView(S, id) {
     offers: [...S.offers.values()].filter(o => o.seller === id && o.open && (!S.as_of || o.expires_at >= S.as_of)),
     measured_value: measured,
     wealth: barter(S.rules) ? { value: measured, mean: S.wealth?.mean ?? null, month: S.wealth?.month ?? null, share: Math.round(wealthShare(S, id) * 1000) / 1000,
-      tolerance_pct: Math.round((S.rules.trade?.barter_tolerance_pct ?? 15) * wealthShare(S, id) * 10) / 10 } : null,
+      tolerance_pct: Math.round(tolerances(S, id).taker * 1000) / 10, seller_tolerance_pct: Math.round(tolerances(S, id).seller * 1000) / 10 } : null,
     expiring: barter(S.rules) ? [...S.holdings.values()].filter(h => (h.owners.get(id) || 0) > 0).map(h => ({ holding: h.id, name: h.title, units: h.owners.get(id), at: expiresAt(S, h, id) })).filter(x => x.at !== null).sort((a, b) => a.at - b.at).slice(0, 30).map(x => ({ ...x, at: iso(x.at) })) : [],
     expired: (S.expired || []).filter(x => x.from === id).slice(-30),
     rings: [...(S.rings?.values() || [])].filter(r => r.parties.includes(id)).slice(-50),

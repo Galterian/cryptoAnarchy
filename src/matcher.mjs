@@ -40,8 +40,9 @@ export function suggestions(S, person, { where = new Map(), limit = 20 } = {}) {
       const loc = where.get(o.seller) || o.loc;
       out.push({ wish: wish.def, offer: o.id, seller: o.seller, units, price: o.price, value: S.market.get(o.def)?.value ?? o.price, want: o.want,
         pay_with: o.want ? 'barter' : barterMode ? 'gift' : 'lions', give: o.want ? o.want.map(w => ({ def: w.def, units: w.units * units / per, from: give.get(w.def) || [] })) : [], per,
-        affordable: barterMode ? barterOk : o.price * units <= bal && barterOk, distance_km: km(me, loc) });
+        affordable: barterMode ? barterOk : o.price * units <= bal && barterOk, distance_km: km(me, loc), seller_trade: S.ratings?.view(o.seller)?.trade ?? 50 });
     }
   }
-  return out.sort((a, b) => (b.affordable - a.affordable) || (a.price - b.price) || ((a.distance_km ?? 1e9) - (b.distance_km ?? 1e9))).slice(0, limit);
+  // the better-rated provider first at the same price (S-09: "rank by the seller's trade score")
+  return out.sort((a, b) => (b.affordable - a.affordable) || (a.price - b.price) || (b.seller_trade - a.seller_trade) || ((a.distance_km ?? 1e9) - (b.distance_km ?? 1e9))).slice(0, limit);
 }

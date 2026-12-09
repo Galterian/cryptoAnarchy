@@ -221,9 +221,9 @@ Entries below say **In barter** where the answer differs. See `ECONOMY.md` → "
 
 **Proposed.** **Gap:** the speculation fee compares the price with the *def's* market value. A Picasso registered as `good_painting` (ref 50000) and sold for 100× would pay a huge fee. Two proposals:
 - **Proposal A (unique items):** a def flag `unique: true`. Each registered unit gets its own market entry (`def.id + holding id`), with the starting value set by attesters' appraisal (`attest { holding, value }`, median of attests). Repricing then follows that item's own trades.
-- **Proposal B (provider premium):** the speculation tolerance grows with the seller's trade score, e.g. `tolerance_pct × (1 + trade_score/100)`, so a proven provider can charge somewhat more without a fee. This is Gallin's "a 'better' person actually is a better provider" (essay 3.3).
+- **Proposal B (provider premium), implemented 2026-12-09 (barter):** the seller's tolerance grows with their trade rating over the neutral 50: × (1 + `trade.provider_premium` × (trade − 50) / 50), so at 5 stars a provider may ask twice the tolerance before the greedy mark. A bad rating never shrinks it under the base (the score and greedy do that). The taker's tolerance is unchanged. `tolerances()`, chain-check 18; the wallet shows both. This is Gallin's "a 'better' person actually is a better provider" (essay 3.3).
 
-Also: the matcher (`suggestions`) should rank by the seller's trade score, not only by price and distance. **Proposal**, a small change.
+Also: the matcher (`suggestions`) ranks by the seller's trade score at the same price, before distance (**implemented 2026-12-09**; each suggestion carries `seller_trade`).
 
 **2026-12-09.** Two parts of the Picasso critique are now answered in the fold, the price part still is not:
 - a painting (category `art`) and gold are *lasting*: they expire only after `vouchers.expire_days_lasting` (100 years), so "a coupon for gold or a Picasso practically cannot expire in your lifetime" (Gallin's reply in 2.5) holds;
@@ -471,7 +471,7 @@ This is "бедния играе с по добри параметри, а бо�
 | Rating params ("Promissing", "Social service", "Common good") | **Implemented**: `src/ratings.mjs`. |
 | (4) Stronger voting weight | **Implemented**: `votingPower` 0.5..3, used in `tally`. |
 | (1) Joining projects | **Not implemented.** **Proposal:** a project's `party` may set `min_score`; the matcher and UI filter candidates by it. It is advisory, since joining a group is the group admin's choice. |
-| (2) Better providers command higher prices | **Not implemented.** Proposal B in S-09: the tolerance (fee or, in barter, the greedy mark) grows with the trade score. |
+| (2) Better providers command higher prices | **Implemented (barter)**: S-09 Proposal B, the seller's greedy tolerance grows with the trade rating; the matcher ranks the better-rated first. |
 | (3) Access to critical resources | **Not implemented.** **Proposal:** evaluate the infrastructure defs' `logic.can_use` / `priority` (JsonLogic with `cond`; `src/jsonlogic.mjs` already exists) against `{ person: { start_paid, ratings, … } }` when booking a pool service. A booking is an `accept` on an offer from the pool's operator group. |
 
 **Limits.**
@@ -693,13 +693,14 @@ Personal (an anniversary poem). Not a problem to solve; intentionally not covere
 | 1.1 / 2.3 | "where the handles were made and where the wood was cut" | every made good's supply chain, click a part for its own (S-02) |
 | 1.3 / 2.2 / 3.4 | owners, not wage bosses; a % Promise for participants | projects with backers' shares and their effort hours, the Projects tab (S-04, S-20) |
 | 2.3 | "why should I care who the person in front of me is?" | each rating has its reasons (click a Param); the market shows what I lack for each offer, and demo members answer fair offers |
-| 2.3 | Picasso vs my painting | lasting (art, gold): ~100 years; issuer quality still a proposal (S-09) |
+| 2.3 | Picasso vs my painting | lasting (art, gold): ~100 years; a proven provider may ask more (Proposal B); unique-item appraisal still a proposal (S-09) |
+| 3.3 | "a 'better' person actually is a better provider" | the seller tolerance grows with the trade rating; the matcher ranks by it (S-09, S-19) |
 | 2.5 | expiring coupons, saving for black days | voucher expiry 30 / 365 / 36500 days; the pool package (S-13) |
 | 2.5 / 2.7 / 3.6 | the rich stay rich | the wealth share: package, tolerance, greedy; poorest first; rich keep the clock (S-15) |
 | 3.2 | consume more than you provide | the voted monthly package; an advance is a proposal (S-18) |
 | 4.2 | rich-to-rich transfers must not restart the clock | `keepsClock`, chain-check 17 |
 
-Still open from the tree, by weight: issuer quality and unique items (2.3, S-09); the package advance (3.2, S-18); access to critical resources by rating and need (3.3, S-19); recall and appeals for the elected officers and militia mandates (1.4 / 3.5, S-05, S-21); several networks with their own rulebooks (1.1, S-01).
+Still open from the tree, by weight: unique items with appraisal (2.3, S-09 Proposal A); the package advance (3.2, S-18); access to critical resources by rating and need (3.3, S-19); recall and appeals for the elected officers and militia mandates (1.4 / 3.5, S-05, S-21); several networks with their own rulebooks (1.1, S-01).
 
 ## Prioritised open work
 
@@ -723,7 +724,7 @@ Barter-mode gaps come first, because barter is now the default:
 1. **Finish per-def governance**: `zone.min_rating` and a stricter quorum for `rule_change` itself (S-05, S-20, S-23).
 2. **Quality and unique items**: the `unique: true` def flag with appraisal by attesters, and a rating-aware tolerance (S-09). Without this, the greedy mark (barter) or the speculation fee ("lions") punishes skilled artists.
 3. **Location privacy defaults** (cross-cutting): region-only `loc` by default.
-4. **Matcher uses ratings** and a basket solver for `accept.give` (S-02, S-09).
+4. ~~Matcher uses ratings~~ (done); a basket solver for `accept.give` (S-02).
 5. **Sybil hardening**: a vouch rate limit, attests near the Good, an `accept`-after-`offer` time check (S-10, cross-cutting).
 6. **Officers**: recall, appeals, residency check for district votes, expiry of genesis officers (S-21).
 7. **Critical-resource access** through infrastructure `logic.can_use` / `priority` with `src/jsonlogic.mjs` (S-19).

@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
@@ -677,6 +677,20 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(order.every((v, i) => !i || order[i - 1] <= v), `the package went out poorest first (${order.join(' ≤ ')})`);
   ok(log[0].got.reduce((x, g) => x + g.units, 0) === 2 && log.slice(1).every(x => !x.got.length), 'only 2 loaves in the pool: the poorest member got them');
   ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 18. a proven provider may ask more (S-09 Proposal B, essay 3.3): the seller's tolerance grows with the trade rating
+{
+  const { w, a, b, fold } = setup();
+  w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 1 }, { loc: SOF });
+  const S = fold();
+  const t0 = tolerances(S, b.id);
+  for (let i = 0; i < 5; i++) S.ratings.trade(b.id, 5);                 // five 5-star trades: (5×3 + 5×5) / 10 = 4 stars → 75
+  const t1 = tolerances(S, b.id), ta = tolerances(S, a.id);
+  ok(Math.abs(t0.seller - 0.15) < 1e-9 && Math.abs(t1.seller - 0.225) < 1e-9 && Math.abs(t1.taker - 0.15) < 1e-9 && Math.abs(ta.seller - 0.15) < 1e-9,
+    `boris, rated 4★ after five 5★ trades, may ask ±${(t1.seller * 100).toFixed(1)} % as a seller; as a taker, and ana, ±15 %`);
+  for (let i = 0; i < 3; i++) S.ratings.trade(a.id, 1);
+  ok(Math.abs(tolerances(S, a.id).seller - 0.15) < 1e-9, 'a bad rating never shrinks it under the base tolerance (the greedy mark and the score do that)');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
