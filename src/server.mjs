@@ -79,7 +79,7 @@ export function views(node) {
       const { S, profiles } = st();
       const name = (id) => profiles.get(id)?.handle || profiles.get(id)?.name || id.slice(0, 12);
       return plain({
-        offers: [...S.offers.values()].filter(o => o.open && o.expires_at >= S.as_of).map(o => ({ ...o, seller_name: name(o.seller), title: S.holdings.get(o.holding)?.title, value: S.market.get(o.def)?.value, made_of: S.holdings.get(o.holding)?.made_from?.length || 0 })),
+        offers: [...S.offers.values()].filter(o => o.open && o.expires_at >= S.as_of).map(o => ({ ...o, seller_name: name(o.seller), title: S.holdings.get(o.holding)?.title, value: S.market.get(o.def)?.value, made_of: S.holdings.get(o.holding)?.made_from?.length || 0, project: S.holdings.get(o.holding)?.gsp === 'promise' })),
         values: [...S.market.values()].map(m => ({ id: m.id, gsp: m.gsp, value: m.value })),
         wishes: [...S.wishes].flatMap(([who, wl]) => [...wl.values()].map(w => ({ ...w, who, who_name: name(who) }))),
       });

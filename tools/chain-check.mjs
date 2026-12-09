@@ -32,7 +32,16 @@ catalog.add('goods', { id: 'good_gift_basket', name: 'Gift basket', gsp: 'good',
 catalog.add('services', { id: 'svc_cooking_hour', name: 'Cooking (hour)', gsp: 'service', ref_value: 1369 });
 catalog.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
 catalog.add('infrastructure', { id: 'infra_road_work_hour', name: 'Road work (hour)', gsp: 'service', ref_value: 1369, voucher: 'infrastructure_participation' });
-const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : 'goods', id });
+// a bicycle from factory parts: ore → parts → wheel → bicycle, and a project that delivers bicycles
+catalog.add('goods', { id: 'good_steel_kg', name: 'Steel (kg)', gsp: 'good', ref_value: 350, lifespan: 'long', raw_material: true });
+catalog.add('goods', { id: 'good_rubber_kg', name: 'Rubber (kg)', gsp: 'good', ref_value: 400, lifespan: 'long', raw_material: true });
+catalog.add('industry', { id: 'prod_bike_frame', name: 'Frame', gsp: 'good', ref_value: 7000, lifespan: 'long', inputs: [{ def: { repo: 'goods', id: 'good_steel_kg' }, units: 3 }], labour_hours: 4 });
+catalog.add('industry', { id: 'prod_bike_tyre', name: 'Tyre', gsp: 'good', ref_value: 1100, lifespan: 'long', inputs: [{ def: { repo: 'goods', id: 'good_rubber_kg' }, units: 0.8 }], labour_hours: 0.5 });
+catalog.add('industry', { id: 'prod_bike_wheel', name: 'Wheel', gsp: 'good', ref_value: 6500, lifespan: 'long', inputs: [{ def: { repo: 'industry', id: 'prod_bike_tyre' }, units: 1 }, { def: { repo: 'goods', id: 'good_steel_kg' }, units: 1 }], labour_hours: 1.5 });
+catalog.add('goods', { id: 'good_bicycle_built', name: 'Bicycle', gsp: 'good', ref_value: 34000, lifespan: 'long', inputs: [{ def: { repo: 'industry', id: 'prod_bike_frame' }, units: 1 }, { def: { repo: 'industry', id: 'prod_bike_wheel' }, units: 2 }], labour_hours: 6 });
+catalog.add('industry', { id: 'prod_bicycle_assembly_hour', name: 'Assembly (hour)', gsp: 'service', ref_value: 1600, voucher: 'industry_effort' });
+catalog.add('projects', { id: 'prj_community_bikes', name: 'Community bicycles', gsp: 'promise', ref_value: 34000, promise: { deliver_days: 45, delivers: { repo: 'goods', id: 'good_bicycle_built' } } });
+const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : id.startsWith('prod_') ? 'industry' : id.startsWith('prj_') ? 'projects' : 'goods', id });
 const GARDEN = { lat: 42.7512, lon: 23.2105, region: 'BG-22' }, ROAD = { lat: 42.7203, lon: 23.2711, region: 'BG-22' }, KITCHEN = { lat: 42.6651, lon: 23.3502, region: 'BG-22' };
 const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
 const POOL = 'pool:BG-22';
@@ -449,6 +458,62 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(!recs.get('cryptoAnarchy-Goods').get('demo-ana')?.files[`vouchers/${bas._h}.json`] && recs.get('cryptoAnarchy-Services').get('demo-cveta')?.files[`vouchers/${cook}.json`] !== undefined === (S.holdings.get(cook).author === c.id), 'each voucher on its issuer\'s branch only');
   ok(JSON.stringify([...recs.get('cryptoAnarchy-Profiles').get('demo-ana').files['profile.json']]) === JSON.stringify([...JSON.stringify(profiles.find(p => p.id === a.id), null, 1) + '\n']), 'the signed profile, as it is');
   ok(JSON.stringify([...demoRecords({ events: w.events, profiles, rules }, catalog)].map(([r, m]) => [r, [...m]])) === JSON.stringify([...recs].map(([r, m]) => [r, [...m]])), 'publishing is deterministic: re-publishing changes nothing');
+}
+
+// 12. a bicycle from factory parts, and a project that delivers bicycles: the tree goes from the project down to the ore
+{
+  const { w, a, b, c, fold } = setup();
+  const MINE = { lat: 42.4258, lon: 25.6345, region: 'BG-24' }, FACTORY = { lat: 42.159, lon: 24.773, region: 'BG-16' }, SHOP = { lat: 42.7017, lon: 23.31, region: 'BG-22' };
+  const steel = w.emit('cveta', 'gsp_register', { def: G('good_steel_kg'), units: 20 }, { loc: MINE })._h;
+  const rubber = w.emit('cveta', 'gsp_register', { def: G('good_rubber_kg'), units: 4 }, { loc: MINE })._h;
+  w.emit('cveta', 'give', { holding: steel, units: 20, to: b.id }, { loc: MINE });
+  w.emit('cveta', 'give', { holding: rubber, units: 4, to: b.id }, { loc: MINE });
+  w.emit('boris', 'move', { holding: steel, note: 'truck' }, { loc: FACTORY });
+  w.emit('boris', 'move', { holding: rubber, note: 'truck' }, { loc: FACTORY });
+  const hrs = w.emit('boris', 'gsp_register', { def: G('prod_bicycle_assembly_hour'), units: 40 }, { loc: FACTORY })._h;
+  w.days(1);
+  const frame = w.emit('boris', 'produce', { def: G('prod_bike_frame'), units: 2, inputs: [{ holding: steel, units: 6 }, { holding: hrs, units: 8 }] }, { loc: FACTORY })._h;
+  const tyre = w.emit('boris', 'produce', { def: G('prod_bike_tyre'), units: 4, inputs: [{ holding: rubber, units: 4 }, { holding: hrs, units: 2 }] }, { loc: FACTORY })._h;
+  w.days(1);
+  const wheel = w.emit('boris', 'produce', { def: G('prod_bike_wheel'), units: 4, inputs: [{ holding: tyre, units: 4 }, { holding: steel, units: 4 }, { holding: hrs, units: 6 }] }, { loc: FACTORY })._h;
+  w.days(1);
+  const bike = w.emit('boris', 'produce', { def: G('good_bicycle_built'), units: 2, inputs: [{ holding: frame, units: 2 }, { holding: wheel, units: 4 }, { holding: hrs, units: 12 }] }, { loc: FACTORY })._h;
+  // the project: Ana and the station back one bicycle each, paying with potatoes; Boris runs it
+  const pot = w.emit('ana', 'gsp_register', { def: G('good_potato_kg'), units: 400 }, { loc: SOF })._h;
+  const prj = w.emit('boris', 'gsp_register', { def: G('prj_community_bikes'), units: 5, title: 'Community bicycles for Sofia' }, { loc: FACTORY })._h;
+  const o = w.emit('boris', 'offer', { holding: prj, units: 2, want: [{ def: G('good_potato_kg'), units: 140 }], days: 20 }, { loc: FACTORY });
+  w.emit('ana', 'accept', { offer: o._h, units: 1, give: [{ holding: pot, units: 140 }] }, { other_parent: o._h, loc: SOF });
+  w.emit('ana', 'give', { holding: pot, units: 140, to: c.id }, { loc: SOF });
+  w.emit('cveta', 'accept', { offer: o._h, units: 1, give: [{ holding: pot, units: 140 }] }, { other_parent: o._h, loc: SOF });
+  w.days(2);
+  const badDef = w.emit('boris', 'promise_fulfil', { holding: prj, deliver: [{ holding: frame, units: 2 }] }, { loc: FACTORY });
+  const badN = w.emit('boris', 'promise_fulfil', { holding: prj, deliver: [{ holding: bike, units: 1 }] }, { loc: FACTORY });
+  const tooMany = w.emit('boris', 'promise_fulfil', { holding: prj, deliver: [{ holding: bike, units: 2 }, { holding: bike, units: 1 }] }, { loc: FACTORY });
+  const ful = w.emit('boris', 'promise_fulfil', { holding: prj, deliver: [{ holding: bike, units: 2 }] }, { loc: SHOP });
+  let S = fold();
+  ok([frame, tyre, wheel, bike].every(h => S.holdings.get(h)?.made_from), 'parts, a wheel from parts, a bicycle from parts: all produced');
+  ok(/delivers good_bicycle_built/.test(why(S, badDef)), `a project delivers what it promised (${why(S, badDef)})`);
+  ok(/exactly 2 units/.test(why(S, badN)) && /not enough free units|exactly/.test(why(S, tooMany)), `one delivered unit per backed unit (${why(S, badN)} / ${why(S, tooMany)})`);
+  ok(!why(S, ful), `delivered (${why(S, ful)})`);
+  ok(units(S, bike, a.id) === 1 && units(S, bike, c.id) === 1 && units(S, bike, b.id) === 0 && S.holdings.get(prj).fulfilled, 'each backer now holds a real bicycle from the factory');
+  ok(![...S.holdings.keys()].some(k => k.startsWith(`${ful._h}:`)), 'no voucher out of thin air: the delivered ones are the made ones');
+  const T = provenanceTree(S, bike);
+  const names = (n) => [n.name, ...n.inputs.flatMap(names)];
+  ok(T.parts === 11 && ['Frame', 'Wheel', 'Tyre', 'Steel (kg)', 'Rubber (kg)', 'Assembly (hour)'].every(x => names(T).includes(x)), `the bicycle's tree: frame, wheels ← tyres ← rubber, steel, hours (${T.parts} parts)`);
+  const wn = T.inputs.find(x => x.name === 'Wheel'), tn = wn.inputs.find(x => x.name === 'Tyre'), rn = tn.inputs.find(x => x.name === 'Rubber (kg)');
+  ok(rn.loc.lat === MINE.lat && rn.steps.some(x => x.what === 'moved' && x.loc.lat === FACTORY.lat), 'the rubber: from the mine, by truck to the factory');
+  ok(T.steps.some(x => /delivered for the project Community bicycles/.test(x.what) && x.to === a.id), "the bicycle's own timeline shows the project's delivery");
+  const P = provenanceTree(S, prj);
+  ok(P.project && P.inputs.length === 1 && P.inputs[0].holding === bike && P.inputs[0].delivered && P.inputs[0].used_units === 2 && P.parts === 1 + T.parts, `the project's tree continues into what it delivered (${P.parts} parts)`);
+  ok(P.steps.some(x => /delivered Bicycle ×1 \(project fulfilled\)/.test(x.what)), 'and its timeline lists the deliveries');
+  const C = supplyChain(P);
+  ok(C.hops.every(h => S.holdings.get(h.holding)?.gsp === 'good'), 'only Goods travel: no hops for hours or project shares');
+  ok(new Set(C.hops.map(h => `${h.holding}|${h.kind}|${h.from_at}|${h.to_at}`)).size === C.hops.length && C.hops.filter(h => h.holding === steel && h.kind === 'move').length === 1, 'one steel lot in two parts travels once');
+  ok(C.hops.some(h => h.holding === bike && h.to.lat === SHOP.lat && /delivered for the project/.test(h.what)), 'the last hop: the bicycles to where the project delivered them');
+  ok(C.stages.length === 4 && C.bars.length === P.parts, `4 production stages, one bar per part (${C.stages.length}, ${C.bars.length})`);
+  const bb = C.bars.find(x => x.part === '1.1');
+  ok(bb.end === S.holdings.get(prj).fulfilled && C.bars.find(x => x.name === 'Wheel').end === S.holdings.get(bike).at, 'a delivered input ends at the delivery, a made-into one where its product was made');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

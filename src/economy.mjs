@@ -463,12 +463,19 @@ export function provenanceTree(S, hid, { depth = 12, seen = new Set() } = {}) {
   const h = S.holdings.get(hid);
   const { km, route } = routeOf(t.steps);
   const node = { holding: hid, def: h.def.id, repo: h.def.repo || null, name: h.title, gsp: h.gsp, voucher: h.def.voucher || h.def.raw?.voucher || h.gsp, issuer: h.author, units: h.units,
-    outstanding: t.outstanding, at: h.at, loc: h.loc, value: S.market.get(h.def.id)?.value ?? null, produced: !!h.made_from, recipe: h.recipe || null, steps: t.steps, km, route, stocked_at: t.stocked_at, inputs: [] };
-  if (seen.has(hid) || depth <= 0) return { ...node, truncated: !!h.made_from };
+    outstanding: t.outstanding, at: h.at, loc: h.loc, value: S.market.get(h.def.id)?.value ?? null, produced: !!h.made_from, recipe: h.recipe || null, steps: t.steps, km, route, stocked_at: t.stocked_at, inputs: [],
+    ...(h.gsp === 'promise' ? { project: true, fulfilled: h.fulfilled || null } : {}) };
+  if (seen.has(hid) || depth <= 0) return { ...node, truncated: !!(h.made_from || h.delivered) };
   seen.add(hid);
   for (const m of h.made_from || []) {
     const sub = provenanceTree(S, m.holding, { depth: depth - 1, seen });
-    if (sub) node.inputs.push({ ...sub, used_units: m.units, used_value: m.value });
+    if (sub) node.inputs.push({ ...sub, used_units: m.units, used_value: m.value, used_at: h.at, used_loc: h.loc });
+  }
+  const dl = new Map();
+  for (const d of h.delivered || []) { const x = dl.get(d.holding) || dl.set(d.holding, { units: 0, value: 0, at: d.at, loc: d.loc }).get(d.holding); x.units += d.units; x.value += d.value; }
+  for (const [id, x] of dl) {
+    const sub = provenanceTree(S, id, { depth: depth - 1, seen });
+    if (sub) node.inputs.push({ ...sub, used_units: x.units, used_value: x.value, used_at: x.at, used_loc: x.loc, delivered: true });
   }
   node.total_km = Math.round((node.km + node.inputs.reduce((a, x) => a + (x.total_km || 0), 0)) * 10) / 10;
   node.parts = 1 + node.inputs.reduce((a, x) => a + (x.parts || 1), 0);
@@ -485,14 +492,17 @@ export function provenanceTree(S, hid, { depth = 12, seen = new Set() } = {}) {
  * Pure: reads only the tree.
  */
 export function supplyChain(t) {
-  const hops = [], stages = [], bars = [];
+  const hops = [], stages = [], bars = [], seenHop = new Set();
+  // only Goods travel (a service hour or a project share changing hands is not a trip), each trip once even when one
+  // lot went into several parts, and only up to when the part was used
+  const addHop = (n, h) => { const k = `${n.holding}|${h.kind}|${h.from_at}|${h.to_at}`; if (n.gsp !== 'good' || seenHop.has(k)) return; seenHop.add(k); hops.push(h); };
   const hrs = (a, b) => Math.round(((Date.parse(b) - Date.parse(a)) / 3600e3) * 10) / 10;
   const walk = (n, depth, parent, end, key) => {
-    const located = n.steps.filter(s => s.loc && Number.isFinite(s.loc.lat));
+    const located = n.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && (!end || s.at <= end));
     for (let i = 1; i < located.length; i++) {
       const a = located[i - 1], b = located[i];
       if (a.loc.lat === b.loc.lat && a.loc.lon === b.loc.lon) continue;
-      hops.push({ part: key, name: n.name, depth, kind: 'move', from: a.loc, to: b.loc, from_at: a.at, to_at: b.at, hours: hrs(a.at, b.at), km: Math.round(kmBetween(a.loc, b.loc) * 10) / 10, what: b.what, names: { from: a.names?.by || a.names?.from || a.names?.to || null, to: b.names?.to || b.names?.station || b.names?.by || null } });
+      addHop(n, { part: key, holding: n.holding, name: n.name, depth, kind: 'move', from: a.loc, to: b.loc, from_at: a.at, to_at: b.at, hours: hrs(a.at, b.at), km: Math.round(kmBetween(a.loc, b.loc) * 10) / 10, what: b.what, names: { from: a.names?.by || a.names?.from || a.names?.to || null, to: b.names?.to || b.names?.station || b.names?.by || null } });
     }
     const last = n.steps.filter(s => s.at <= (end || '~')).at(-1) || n.steps.at(-1);
     bars.push({ part: key, name: n.name, depth, parent, start: n.at, end: end || last?.at || n.at, steps: n.steps.map(s => s.at), produced: n.produced });
@@ -504,10 +514,11 @@ export function supplyChain(t) {
     }
     n.inputs.forEach((x, i) => {
       const k = `${key}.${i + 1}`;
-      const xl = x.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && s.at <= n.at).at(-1);
-      if (xl && n.loc && Number.isFinite(n.loc.lat) && (xl.loc.lat !== n.loc.lat || xl.loc.lon !== n.loc.lon))
-        hops.push({ part: k, name: x.name, depth: depth + 1, kind: 'into', from: xl.loc, to: n.loc, from_at: xl.at, to_at: n.at, hours: hrs(xl.at, n.at), km: Math.round(kmBetween(xl.loc, n.loc) * 10) / 10, what: `into ${n.name}`, names: { from: xl.names?.by || xl.names?.to || null, to: n.issuer_name || null } });
-      walk(x, depth + 1, key, n.at, k);
+      const at = x.used_at || n.at, where = x.used_loc || n.loc;
+      const xl = x.steps.filter(s => s.loc && Number.isFinite(s.loc.lat) && s.at <= at).at(-1);
+      if (xl && where && Number.isFinite(where.lat) && (xl.loc.lat !== where.lat || xl.loc.lon !== where.lon))
+        addHop(x, { part: k, holding: x.holding, name: x.name, depth: depth + 1, kind: 'into', from: xl.loc, to: where, from_at: xl.at, to_at: at, hours: hrs(xl.at, at), km: Math.round(kmBetween(xl.loc, where) * 10) / 10, what: x.delivered ? `delivered by ${n.name}` : `into ${n.name}`, names: { from: xl.names?.by || xl.names?.to || null, to: n.issuer_name || null } });
+      walk(x, depth + 1, key, at, k);
     });
   };
   walk(t, 0, null, null, '1');
@@ -778,10 +789,44 @@ function applyEvent(ctx, e) {
       if (!h || h.gsp !== 'promise') return 'no such promise';
       if (h.author !== me) return 'only the promiser fulfils';
       if (h.fulfilled || h.defaulted) return 'promise is closed';
-      h.fulfilled = e.at;
       const holders = [...h.owners.entries()].filter(([o]) => o !== me);
+      // deliver: hand over real vouchers already made (the factory's bicycles), one unit per backed unit, so the
+      // project's supply chain continues into what was delivered and its inputs
+      let legs = null;
+      if (b.deliver !== undefined) {
+        if (!Array.isArray(b.deliver) || !b.deliver.length || b.deliver.length > 30) return 'promise_fulfil: deliver 1..30 vouchers';
+        const want = h.delivers ? catalog.resolve(h.delivers)?.id : null, need = new Map();
+        legs = [];
+        for (const x of b.deliver) {
+          const dh = S.holdings.get(x?.holding);
+          if (!dh || dh.gsp === 'promise' || dh.obligation || dh.revoked) return 'promise_fulfil: deliver Goods or services that exist';
+          if (want && dh.def.id !== want) return `promise_fulfil: the project delivers ${want}, not ${dh.def.id}`;
+          if (dh.gsp === 'good' && !dh.minted) return 'a new Good is given only after it is attested';
+          if (!Number.isInteger(x.units) || x.units < 1) return 'promise_fulfil: bad units';
+          need.set(dh.id, (need.get(dh.id) || 0) + x.units);
+          if (unitsOf(dh, me) - reserved(S, dh.id, me) < need.get(dh.id)) return 'not enough free units';
+          legs.push({ h: dh, units: x.units });
+        }
+        const owed = holders.reduce((a, [, u]) => a + u, 0), total = legs.reduce((a, l) => a + l.units, 0);
+        if (total !== owed) return `promise_fulfil: deliver exactly ${owed} units, one per backed unit (got ${total})`;
+      }
+      h.fulfilled = e.at;
       for (const [o] of holders) ratings.bump(me, 'promise', 1, `promise kept for ${o}`);
-      const def = b.delivered_def ? catalog.resolve(b.delivered_def) : (h.delivers ? catalog.resolve(h.delivers) : null);
+      const def = legs ? null : b.delivered_def ? catalog.resolve(b.delivered_def) : (h.delivers ? catalog.resolve(h.delivers) : null);
+      if (legs) {
+        h.delivered = [];
+        let li = 0;
+        for (const [o, units] of holders) {
+          let left = units;
+          while (left > 0) {
+            const l = legs[li], k = Math.min(left, l.units);
+            moveUnits(l.h, me, o, k);
+            h.delivered.push({ holding: l.h.id, name: l.h.title, units: k, to: o, at: e.at, loc: e.loc || null, event: e._hash, value: marketOf(ctx, l.h.def).value * k });
+            (l.h.for_promise || (l.h.for_promise = [])).includes(h.id) || l.h.for_promise.push(h.id);
+            l.units -= k; left -= k; if (!l.units) li++;
+          }
+        }
+      }
       if (def) {
         // The backers now hold what was promised; a delivered Good is attested by its holders like any new Good.
         for (const [o, units] of holders) {
@@ -1540,6 +1585,8 @@ export function voucherTrace(S, hid) {
   for (const p of S.package_log || []) for (const g of p.got) if (g.holding === hid && !g.obligation) out.push({ at: p.at, what: `monthly package ${p.month}`, from: g.from, to: p.person, units: g.units });
   for (const p of S.pickups || []) if (p.holding === hid) out.push({ at: p.at, what: 'taken home from a station (kept)', by: p.by, station: p.station, units: p.units, loc: p.loc, event: p.station_ack || p.with_swap || p.id });
   for (const d of S.deliveries?.values() || []) if (d.holding === hid) for (const x of d.history) out.push({ at: x.at, what: `delivery ${x.status.replace('_', ' ')}`, from: d.from, to: d.to || undefined, by: x.by, units: d.units, delivery: d.id, loc: x.loc || null, event: x.event || null, note: x.note });
+  for (const d of h.delivered || []) out.push({ at: d.at, what: `delivered ${d.name} ×${d.units} (project fulfilled)`, from: h.author, to: d.to, units: d.units, loc: d.loc, event: d.event });
+  for (const pid of h.for_promise || []) { const P = S.holdings.get(pid); for (const d of P?.delivered || []) if (d.holding === hid) out.push({ at: d.at, what: `delivered for the project ${P.title}`, from: P.author, to: d.to, units: d.units, loc: d.loc, event: d.event }); }
   for (const r of S.redemptions || []) if (r.holding === hid) out.push({ at: r.at, what: r.how, by: r.by, station: r.station, provider: r.provider, units: r.units, loc: r.loc, burned: true, event: r.station_ack || r.id });
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { holding: hid, def: h.def.id, name: h.title, gsp: h.gsp, issuer: h.author, units: h.units, outstanding: outstanding(h), burned: h.units - outstanding(h),

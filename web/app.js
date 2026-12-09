@@ -574,7 +574,7 @@ function treeNode(n, depth = 0) {
     <td>${s.names?.from ? esc(s.names.from) : s.names?.by ? esc(s.names.by) : ''}${s.names?.to ? ` → ${esc(s.names.to)}` : ''}${s.names?.station ? ` <span class="muted">@ ${esc(s.names.station)}</span>` : ''}</td>
     <td>${place(s.loc)}</td><td>${s.event ? `${s.radicle?.explorer ? `<a href="${esc(s.radicle.explorer)}" target="_blank" rel="noopener" title="on Radicle: ${esc(`${s.radicle.rid} · ${s.radicle.branch} · ${s.radicle.path}`)}">event ${esc(s.event.slice(0, 8))}</a>` : `event ${esc(s.event.slice(0, 8))}`} <a class="muted small" href="/api/event/${esc(s.event)}" target="_blank" title="the signed event as JSON from this node">json</a>` : ''}</td></tr>`).join('');
   return `<details ${depth < 2 ? 'open' : ''}><summary><b>${esc(n.name)}</b> ×${n.used_units ?? n.units} ${glb((n.value || 0) * (n.used_units ?? n.units))}<span class="kind">${esc(VOUCHER_LABEL[n.voucher] || n.voucher)}</span>
-    <span class="small muted">by ${esc(n.issuer_name || '?')} · from ${place(n.loc)} · ${n.km} km · ${n.steps.length} steps${n.produced ? ` · made of ${n.inputs.length}` : ''}${n.truncated ? ' · …' : ''}</span> ${n.voucher_radicle ? `<span class="small">${radLinks(n.voucher_radicle, 'voucher on Radicle')}</span>` : ''}</summary>
+    <span class="small muted">by ${esc(n.issuer_name || '?')} · from ${place(n.loc)} · ${n.km} km · ${n.steps.length} steps${n.produced ? ` · made of ${n.inputs.length}` : ''}${n.project ? ` · project${n.inputs.length ? `, delivered ${n.inputs.reduce((a, x) => a + x.used_units, 0)}` : ''}` : ''}${n.delivered ? ' · delivered by the project' : ''}${n.truncated ? ' · …' : ''}</span> ${n.voucher_radicle ? `<span class="small">${radLinks(n.voucher_radicle, 'voucher on Radicle')}</span>` : ''}</summary>
     ${n.recipe ? `<div class="small">recipe: ${n.recipe.map(r => `<span class="${r.ok ? '' : 'err'}">${r.ok ? '✓' : '✗'} ${esc(r.def === 'labour_hours' ? 'labour hours' : defName(r.def))} ${r.got}/${r.need}</span>`).join(' · ')}</div>` : ''}
     <table class="tl"><tbody>${steps}</tbody></table>${n.inputs.map(x => treeNode(x, depth + 1)).join('')}</details>`;
 }
@@ -647,7 +647,7 @@ async function openTree(holding) {
     const t = await api(`voucher/${encodeURIComponent(holding)}/tree`);
     $('#treeTitle').textContent = t.name;
     const branch = t.voucher_radicle?.branch || t.steps.find(s => s.radicle)?.radicle.branch;
-    $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.total_km} km in the whole chain · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
+    $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.chain?.total_km ?? t.total_km} km of goods travel · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
     $('#treeMap').innerHTML = treeMap(t);
     $('#treeChain').innerHTML = chainView(t);
     $('#treeBody').innerHTML = treeNode(t);
@@ -764,7 +764,7 @@ async function renderMarket() {
     $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
     if (B) {
       $('#offers').innerHTML = table([
-        { h: 'offer', f: o => `<a class="trace" data-tree="${esc(o.holding)}">${esc(o.title || defName(o.def))}</a> ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>${o.made_of ? ` <button class="small chain" data-tree="${esc(o.holding)}" title="its supply chain: hops, value added, time graph">made of ${o.made_of}</button>` : ''}` },
+        { h: 'offer', f: o => `<a class="trace" data-tree="${esc(o.holding)}">${esc(o.title || defName(o.def))}</a> ×${o.units_left} ${glb(takeV(o))}<span class="muted small"> per unit</span>${o.made_of || o.project ? ` <button class="small chain" data-tree="${esc(o.holding)}" title="its supply chain: hops, value added, time graph">${o.made_of ? `made of ${o.made_of}` : 'project chain'}</button>` : ''}` },
         { h: 'in exchange', f: o => (isGift(o) ? '<span class="flag passed">gift</span>'
           : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
