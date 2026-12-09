@@ -17,6 +17,7 @@ import { createWorld } from './world.mjs';
 import os from 'node:os';
 import { openNode } from '../src/node.mjs';
 import { verifyEvent } from '../src/events.mjs';
+import { validatePlan, templatePlan } from '../src/project-plan.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baseRules = JSON.parse(fs.readFileSync(path.join(here, '..', 'rules', 'economy.json'), 'utf8'));
@@ -46,6 +47,8 @@ catalog.add('industry', { id: 'prod_bike_wheel', name: 'Wheel', gsp: 'good', ref
 catalog.add('goods', { id: 'good_bicycle_built', name: 'Bicycle', gsp: 'good', ref_value: 34000, lifespan: 'long', inputs: [{ def: { repo: 'industry', id: 'prod_bike_frame' }, units: 1 }, { def: { repo: 'industry', id: 'prod_bike_wheel' }, units: 2 }], labour_hours: 6 });
 catalog.add('industry', { id: 'prod_bicycle_assembly_hour', name: 'Assembly (hour)', gsp: 'service', ref_value: 1600, voucher: 'industry_effort' });
 catalog.add('projects', { id: 'prj_community_bikes', name: 'Community bicycles', gsp: 'promise', ref_value: 34000, promise: { deliver_days: 45, delivers: { repo: 'goods', id: 'good_bicycle_built' } } });
+catalog.add('services', { id: 'svc_project_work_hour', name: 'Project work (hour)', gsp: 'service', ref_value: 1369, voucher: 'project_effort' });
+catalog.add('projects', { id: 'prj_school_garden', name: 'School garden', gsp: 'promise', ref_value: 20000, goal: 'a vegetable garden at the school', category: 'food', promise: { deliver_days: 150, delivers: { repo: 'goods', id: 'good_tomato_kg' }, units_per_share: 10 }, funding: { target: 200000, min_backers: 5, unit_price: 20000 }, party: { max_party: 10 } });
 const G = (id) => ({ repo: id.startsWith('svc') ? 'services' : id.startsWith('infra') ? 'infrastructure' : id.startsWith('prod_') ? 'industry' : id.startsWith('prj_') ? 'projects' : 'goods', id });
 const GARDEN = { lat: 42.7512, lon: 23.2105, region: 'BG-22' }, ROAD = { lat: 42.7203, lon: 23.2711, region: 'BG-22' }, KITCHEN = { lat: 42.6651, lon: 23.3502, region: 'BG-22' };
 const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
@@ -727,6 +730,37 @@ for (const on of [true, false]) {
     ok(!m(g3), 'with 2 fellow members the founding ends: ana\'s next good needs attests again');
     ok(invariant(S).drift === 0, 'founding: invariant drift 0');
   } else ok(!m(g1) && !m(g2) && !m(g3), 'founding_attest off (rules 1.1.0): nothing is attested without attests');
+}
+
+// 20. one vote each (rules 1.3.0 governance.one_vote): a vote is final — no changing it, no rating points twice
+for (const on of [true, false]) {
+  const { w, b, rules, fold } = setup();
+  rules.versions.at(-1).data.governance.one_vote = on;
+  const pr = w.emit('ana', 'proposal', { kind: 'text', title: 'A Saturday market day', text: 'Every Saturday.', vote_days: 2 }, { loc: SOF });
+  w.emit('boris', 'vote', { proposal: pr._h, value: 4 }, { other_parent: pr._h });
+  const S1 = fold(), gov1 = S1.ratings.view(b.id).governance;
+  const again = w.emit('boris', 'vote', { proposal: pr._h, value: -2, comment: 'changed my mind' }, { other_parent: pr._h });
+  const S = fold(), v = S.proposals.get(pr._h).votes.get(b.id);
+  if (on) ok(why(S, again) === 'already voted (a vote is final)' && v.value === 4 && S.ratings.view(b.id).governance === gov1, `one vote: boris's second vote is refused, his +4 stands, no rating for voting again (${why(S, again)})`);
+  else ok(!why(S, again) && v.value === -2, 'one_vote off (rules ≤ 1.2.0): the second vote replaces the first');
+}
+
+// 21. a new project, planned (user 2026-12-09 "start a new project", "use 8B to help me with the plan"): the 8B's plan is
+// checked against the catalog and made fair; no 8B → the template's plan. Its two events start a real project.
+{
+  ok(!validatePlan({ template: 'prj_moon_base' }, { catalog }).plan, 'a plan for a template that does not exist is dropped');
+  const { plan, problems } = validatePlan({ template: 'prj_school_garden', title: 'Garden at school 12', shares: 30, days: 3,
+    asks: [{ def: 'svc_project_work_hour', units: 20 }, { def: 'good_unicorn', units: 1 }, { def: 'good_tomato_kg', units: 2.5 }] }, { catalog });
+  ok(plan.shares === 10 && plan.days === 30, `shares clamped to the template's party (${plan.shares}), days to 30 (${plan.days})`);
+  ok(plan.asks.length === 1 && plan.asks[0].def.id === 'svc_project_work_hour', `unknown and half units dropped (${problems.join('; ')})`);
+  ok(plan.asks[0].units === 15 && plan.fair, `20 work hours (≈ 273.80 gL) for a 200 gL share scaled to ${plan.asks[0].units} h (≈ ${plan.ask_value / 100} gL)`);
+  const tp = validatePlan(templatePlan({ catalog, text: 'a garden for the school kids' }), { catalog }).plan;
+  ok(tp.template.id === 'prj_school_garden' && tp.asks[0].units === 15, 'no 8B: the template that matches the idea, work hours worth a share');
+  const { w, fold } = setup();
+  const reg = w.emit('ana', plan.events[0].type, plan.events[0].body, { loc: SOF });
+  const off = w.emit('ana', plan.events[1].type, { ...plan.events[1].body, holding: reg._h }, { loc: SOF });
+  const S = fold(), o = S.offers.get(off._h);
+  ok(!why(S, reg) && o?.open && o.units_left === 10 && o.want[0].def === 'svc_project_work_hour' && o.want[0].units === 15, `the plan's two events start the project: 10 shares, each for 15 work hours (${why(S, reg) || why(S, off)})`);
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

@@ -42,6 +42,18 @@ export function rulesData(rules) {
   return rules;
 }
 
+// Signature checks are half a fold (ed25519, 5,700 demo events ≈ 0.7 s; user 2026-12-09 "loading a wallet is really
+// slow"), and every act refolds everything. A person's own event verifies the same every time — the result depends on
+// the event alone (hash + sig) — so it is remembered. Group and device signers depend on profiles: always checked.
+const VERIFIED = new Map();
+function verifyCached(e, h, opts) {
+  if (!e || typeof e !== 'object' || (e.signer && e.signer !== e.author) || GROUP_RE.test(String(e.author))) return verifyEvent(e, opts);
+  const k = `${h}:${e.sig}`;
+  let why = VERIFIED.get(k);
+  if (why === undefined) { why = verifyEvent(e, opts); if (VERIFIED.size > 200_000) VERIFIED.clear(); VERIFIED.set(k, why); }
+  return why;
+}
+
 export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf = new Date().toISOString(), maxSkewMs = 5 * 60_000 } = {}) {
   const R = JSON.parse(JSON.stringify(rulesData(rules)));   // own copy: a passed rule_change edits it mid-fold
   const S = newState(R);
@@ -57,7 +69,7 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
   for (const e of events) {
     const h = eventHash(e);
     if (byHash.has(h)) continue;
-    const why = verifyEvent(e, { isMember, isDevice });
+    const why = verifyCached(e, h, { isMember, isDevice });
     if (why) { S.rejected.push({ hash: h, author: e?.author, type: e?.type, why }); continue; }
     if (ms(e.at) > ms(asOf) + maxSkewMs) { S.rejected.push({ hash: h, author: e.author, type: e.type, why: 'from the future' }); continue; }
     byHash.set(h, { ...e, _hash: h });
@@ -74,7 +86,7 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
       if (seq > 1 && (e.self_parent !== prev._hash || e.at < prev.at)) { S.rejected.push({ hash: e._hash, author, type: e.type, why: 'broken self_parent chain' }); break; }
       accepted.push(e); prev = e;
     }
-    const held = [...seqs.keys()].filter(s => !accepted.some(e => e.author === author && e.seq === s));
+    const last = prev ? prev.seq : 0, held = [...seqs.keys()].filter(s => s > last);   // the chain is 1..last
     if (held.length && !S.forks.some(f => f.author === author)) S.gaps.push({ author, waiting_for: Math.min(...held) - 1 });
   }
   accepted.sort(compareEvents);
@@ -218,9 +230,15 @@ function moveUnits(h, from, to, units) {
   }
 }
 // units promised elsewhere: open offers + swaps waiting for a station (until they expire)
-const reserved = (S, holding, seller) => [...S.offers.values()].filter(o => o.open && o.holding === holding && o.seller === seller).reduce((a, o) => a + o.units_left, 0)
-  + [...(S.pending_swaps?.values() || [])].filter(p => p.status === 'pending' && p.by === seller && ms(p.expires_at) >= S.clock.last)
-    .reduce((a, p) => a + p.give.filter(g => g.holding === holding).reduce((x, g) => x + g.units, 0), 0);
+function reserved(S, holding, seller) {      // plain loops: it runs for every give, offer and swap
+  let n = 0;
+  for (const o of S.offers.values()) if (o.open && o.holding === holding && o.seller === seller) n += o.units_left;
+  if (S.pending_swaps) for (const p of S.pending_swaps.values()) {
+    if (p.status !== 'pending' || p.by !== seller || ms(p.expires_at) < S.clock.last) continue;
+    for (const g of p.give) if (g.holding === holding) n += g.units;
+  }
+  return n;
+}
 const outstanding = (h) => [...h.owners.values()].reduce((a, b) => a + b, 0);
 
 // ---- time: expiry, month close, proposals, promise deadlines -------------------------------------------------
@@ -1041,6 +1059,7 @@ function applyEvent(ctx, e) {
       const G = R.governance;
       if (!Number.isInteger(b.value) || b.value < G.vote_min || b.value > G.vote_max) return `vote ${G.vote_min}..${G.vote_max}`;
       if (b.value < 0 && !String(b.comment || '').trim()) return 'a minus vote needs a comment';
+      if (G.one_vote && p.votes.has(me)) return 'already voted (a vote is final)';
       p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at });
       ratings.bump(me, 'governance', ratingConfig(R).governance.vote, `voted ${b.value > 0 ? '+' : ''}${b.value} on “${p.body?.title || p.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
       return '';

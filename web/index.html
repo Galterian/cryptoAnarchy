@@ -76,6 +76,8 @@
   </dialog>
 
   <section id="tab-market" class="tab">
+    <div class="panel"><h3>For my vouchers <span class="muted small">(what I can get for what I hold — take it now, or offer mine to the one who has it)</span></h3><div id="forMine"></div></div>
+    <details id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers, market values and their trend, wishes</span></summary>
     <div class="row">
       <input id="offerFilter" placeholder="filter offers (item, seller, region)" size="34">
       <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
@@ -86,6 +88,7 @@
       <div class="panel"><h3>Market values <span class="muted small">(monthly reprice)</span></h3><div id="values" class="scroll"></div></div>
     </div>
     <div class="panel"><h3>Wishes</h3><div id="wishes" class="scroll short"></div></div>
+    </details>
   </section>
 
   <section id="tab-barter" class="tab">
@@ -139,6 +142,11 @@
 
   <section id="tab-projects" class="tab">
     <div id="projCards" class="cards"></div>
+    <details id="newProj" class="panel"><summary><b>Start a new project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
+      <textarea id="npIdea" rows="3" placeholder="What do you want to make happen? e.g. a vegetable garden at our school, bicycles for the neighbourhood, solar panels on the community hall …"></textarea>
+      <div class="row"><button id="npPlan">Plan it with the 8B</button> <button id="npTpl" class="ghost" title="without the 8B: the project template that fits, work hours worth a share">from a template</button> <span id="npOut" class="small muted"></span></div>
+      <div id="npForm"></div>
+    </details>
     <div class="panel"><h3>Projects <span class="muted small">backers bring materials and their own work hours (project effort); the project makes what it promised from them and delivers it per share — open its supply chain to see every part, hour and hop</span></h3><div id="projects"></div></div>
   </section>
 

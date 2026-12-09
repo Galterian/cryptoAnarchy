@@ -51,7 +51,9 @@ const legendHtml = () => GROUPS.map(g => `<span><i style="background:${g.color}"
 
 // ---- shared state ----
 const S = { me: null, state: null, map: null, names: new Map(), demo: false, catalog: [], viewAs: null, marketValue: new Map() };
-const nameOf = (id) => (id ? S.names.get(id) || (String(id).startsWith('pool:') ? id : String(id).slice(0, 10) + '…') : '—');
+// a pool reads as its place (user 2026-12-09): pool:BG-22 → Sofia pool, pool:global → central pool
+const poolName = (id) => { const r = String(id).slice(5); return r === 'global' ? 'central pool' : `${REGION[r] || r} pool`; };
+const nameOf = (id) => (id ? S.names.get(id) || (String(id).startsWith('pool:') ? poolName(id) : String(id).slice(0, 10) + '…') : '—');
 const who = (id) => `<span title="${esc(id)}">${esc(nameOf(id))}</span>`;
 const shortHash = (h) => `<code title="${esc(h)}">${esc(String(h || '').slice(0, 10))}</code>`;
 // ---- tables: click a header to sort (again: reverse, a third time: off), search, groups -------------------------------
@@ -158,7 +160,61 @@ async function boot() {
 // =============================================================================================== projects
 // Every project (a promise in the Projects repo): who leads it, its backers and what each brought — materials and
 // project work hours (project effort vouchers) — what it delivers per share, its deliveries, and its supply chain.
+// Start a new project (user 2026-12-09): the 8B (or the template) drafts a plan, checked on the node (src/project-plan.mjs);
+// I edit it here and start it: gsp_register of the template (the shares) + an offer of the shares for what they ask.
+function setupNewProject() {
+  const out = $('#npOut'), form = $('#npForm');
+  const T = S.catalog.filter(d => d.repo === 'projects' && d.gsp === 'promise');
+  const ask = async (noLlm) => {
+    out.className = 'small muted'; out.textContent = noLlm ? 'planning…' : 'the 8B is planning… (up to a few minutes on the OCI gate)';
+    form.innerHTML = '';
+    try {
+      const r = await post('project-plan', { text: $('#npIdea').value.trim(), ...(noLlm ? { no_llm: true } : {}) });
+      if (!r.plan) { out.className = 'small err'; out.textContent = (r.problems || []).join('; ') || 'no plan'; return; }
+      out.className = 'small muted';
+      out.textContent = r.source === '8b' ? `the 8B's plan, checked (${Math.round(r.ms / 1000)} s)` : `the template's plan${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
+      drawPlan(r.plan, r.problems || []);
+    } catch (e) { out.className = 'small err'; out.textContent = e.message; }
+  };
+  const drawPlan = (p, problems) => {
+    form.innerHTML = `<div class="kv">
+      <span class="k">template</span><select name="np_t">${T.map(t => `<option value="${esc(t.id)}" ${t.id === p.template.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <span class="k">title</span><input name="np_title" value="${esc(p.title)}" maxlength="80">
+      <span class="k">backers (shares)</span><input name="np_shares" value="${p.shares}" size="4" inputmode="numeric">
+      <span class="k">open for days</span><input name="np_days" value="${p.days}" size="4" inputmode="numeric">
+      <span class="k">each backer brings</span><div data-rows="np_want"><div class="rowbox"></div><button type="button" class="small" id="npAdd">+ add</button></div>
+      <span class="k">measure</span><span>a share asks ${glb(p.ask_value)} for a share of ${glb(p.share_value)} ${p.fair ? '<span class="flag passed">fair</span>' : '<span class="flag yellow">check it</span>'}${p.delivers ? ` · each backer gets ${p.delivers.per_share} × ${esc(defName(p.delivers.id))}` : ''}</span>
+    </div>
+    ${p.steps.length ? `<h4>The plan</h4><ol class="small">${p.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+    ${p.why ? `<div class="muted small">${esc(p.why)}</div>` : ''}
+    ${problems.length ? `<div class="small">checked: ${problems.map(esc).join(' · ')}</div>` : ''}
+    <div class="row"><button id="npStart">Start the project</button> <span id="npRes" class="small"></span></div>`;
+    const box = $('[data-rows="np_want"] .rowbox', form);
+    p.asks.forEach(x => addRow(box, 'wants', { def: x.def, units: x.units }));
+    $('#npAdd').onclick = () => addRow(box, 'wants', {});
+    $('#npStart').onclick = async () => {
+      const res = $('#npRes'), t = T.find(x => x.id === $('[name=np_t]', form).value);
+      const shares = Number($('[name=np_shares]', form).value), days = Number($('[name=np_days]', form).value) || 30, title = $('[name=np_title]', form).value.trim();
+      const want = $$('.rowpair', box).map(r => { const [repo, id] = r.querySelector('[data-r=def]').value.split('/'); return { def: { repo, id }, units: Number(r.querySelector('[data-r=units]').value) }; }).filter(x => x.def.id && x.units > 0);
+      if (!t || !Number.isInteger(shares) || shares < 1 || !want.length) { res.className = 'small err'; res.textContent = 'a template, whole shares and at least one thing each backer brings'; return; }
+      res.className = 'small muted'; res.textContent = 'signing…';
+      try {
+        const reg = await post('act', { type: 'gsp_register', body: { def: { repo: t.repo, id: t.id }, units: shares, ...(title ? { title } : {}) } });
+        if (reg.applied === false) throw new Error(`register: ${reg.why}`);
+        const off = await post('act', { type: 'offer', body: { holding: reg.event._hash, units: shares, want, days } });
+        if (off.applied === false) throw new Error(`shares offer: ${off.why}`);
+        res.className = 'small ok'; res.textContent = `started: ${shares} shares open for ${days} days${reg.sandbox ? ' (sandbox)' : ''}`;
+        for (const k of ['projects', 'wallet', 'market']) loaded[k] = false;
+        setTimeout(() => renderProjects().catch(e => console.error(e)), 300);
+      } catch (e) { res.className = 'small err'; res.textContent = e.message; }
+    };
+  };
+  $('#npPlan').onclick = () => ask(false);
+  $('#npTpl').onclick = () => ask(true);
+}
+
 async function renderProjects() {
+  if (!$('#npForm').dataset.ready) { $('#npForm').dataset.ready = '1'; setupNewProject(); }
   const list = await api('projects');
   const B = isBarter();
   const flag = { delivered: 'passed', funding: 'fresh', 'in progress': 'yellow', defaulted: 'red' };
@@ -371,10 +427,10 @@ const ACTS = {
       ? 'Offer units of one of my vouchers in exchange for what I want (per unit), or give them away. The gL in brackets only measures.'
       : 'Offer units of one of my holdings for a price in gL; optional barter items.'),
     fields: () => (isBarter()
-      ? [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['want', 'I want in exchange (per unit)', 'wants'], ['giveaway', 'give away (price 0) — no want', 'check'], ['days', 'open for days', 'int', 30]]
+      ? [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['want', 'I want in exchange (per bundle)', 'wants'], ['per', 'a bundle is … of my units', 'int', 1], ['to', 'only for (person id; empty = anyone)', 'text?'], ['giveaway', 'give away (price 0) — no want', 'check'], ['days', 'open for days', 'int', 30]]
       : [['holding', 'holding (hash)'], ['units', 'units', 'int', 1], ['price', 'price per unit (gL)', 'gl'], ['days', 'open for days', 'int', 30], ['want', 'barter: want (optional)', 'wants']]),
     body: f => (isBarter()
-      ? { holding: f.holding, units: f.units, days: f.days, ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
+      ? { holding: f.holding, units: f.units, days: f.days, ...(f.per > 1 ? { per: f.per } : {}), ...(f.to ? { to: f.to } : {}), ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
       : { holding: f.holding, units: f.units, price: f.price, days: f.days, ...(f.want.length ? { want: f.want } : {}) }) },
   accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
     fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives'], ...(isBarter() ? [['deliver', 'online: the goods of both sides are delivered (courier or by hand)', 'check'], ['delivery_days', 'within days (retention)', 'int?']] : [])],
@@ -934,6 +990,54 @@ async function refresh() {
 }
 
 // =============================================================================================== market
+// For my vouchers (user 2026-12-09: "most of the time I lack what it wants"): what I can take now; for the offers I
+// cannot take, one of my vouchers offered to that seller instead, worth at least what I get (fair for them: the demo
+// people answer it at once); gifts; and my vouchers nobody asks for.
+function drawForMine(m, { takeV, isGift, lacks }) {
+  const me = S.actAs || S.me.id;
+  const unit = (h) => h.value || valueOf(h.def) || 0;
+  const mineV = (actWallet().holdings || []).filter(h => h.units > 0 && !h.obligation && h.gsp !== 'promise' && (h.gsp !== 'good' || h.minted) && unit(h) > 0);
+  const forMe = (o) => o.seller !== me && (!o.to || o.to === me) && o.units_left > 0;
+  const gets = (o) => `${esc(o.title || defName(o.def))} ×${o.per || 1} ${glb(takeV(o) * (o.per || 1))} <span class="muted small">from ${esc(o.seller_name)}</span>`;
+  const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => takeV(b) - takeV(a));
+  const wished = new Set((m.wishes || []).filter(w => w.who === me).map(w => w.def));
+  const counter = (o) => {
+    const k = o.per || 1, V = takeV(o) * k;
+    let best = null;
+    for (const h of mineV) {
+      if (h.def === o.def) continue;
+      const n = Math.max(1, Math.ceil(V / unit(h) - 1e-9));
+      if (n > h.units) continue;
+      const over = (n * unit(h)) / V;
+      if (!best || over < best.over) best = { h, n, k, over };
+    }
+    return best;
+  };
+  const lacking = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && lacks(o))
+    .sort((a, b) => (wished.has(b.def) - wished.has(a.def)) || (a.at < b.at ? 1 : -1))
+    .map(o => ({ o, c: counter(o) })).filter(x => x.c && x.c.over <= 1.6).slice(0, 12);
+  const gifts = m.offers.filter(o => forMe(o) && isGift(o)).slice(0, 6);
+  const asked = new Set(m.offers.flatMap(o => (o.want || []).map(x => x.def)));
+  const idle = mineV.filter(h => !asked.has(h.def));
+  S.counters = new Map(lacking.map(x => [x.o.id, x]));
+  const row = (html) => `<div class="trade">${html}</div>`;
+  $('#forMine').innerHTML = (!mineV.length ? '<div class="empty">no vouchers to barter yet — register what you make, do or give (Wallet → gsp_register)</div>' : '')
+    + `<h4>Take now <span class="muted small">(${takeNow.length}: they want what I hold)</span></h4>`
+    + (takeNow.length ? `<div class="scroll short">${takeNow.slice(0, 30).map(o => row(`<span>I give ${o.want.map(x => `${x.units}× ${esc(defName(x.def))}`).join(' + ')}</span> <span class="muted">→</span> <span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}</div>`
+      : '<div class="muted small">nobody asks for what I hold right now — offer mine instead, below</div>')
+    + `<h4>I lack what it wants — offer mine instead <span class="muted small">(to that seller, worth at least what I get${S.demo ? '; the demo person answers at once' : ''})</span></h4>`
+    + (lacking.length ? lacking.map(({ o, c }) => row(`${wished.has(o.def) ? '<span class="flag fresh">my wish</span> ' : ''}<span>I get ${gets(o)}</span> <span class="muted small">(it wants ${esc(lacks(o))})</span> <span class="muted">⇄</span> <span>I offer ${c.n}× ${esc(c.h.name || defName(c.h.def))} ${glb(unit(c.h) * c.n)}</span> <button class="small" data-counter="${esc(o.id)}">offer mine</button>`)).join('')
+      : '<div class="muted small">no counter-offer fits what I hold</div>')
+    + (gifts.length ? `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.map(o => row(`<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}` : '')
+    + (idle.length ? `<h4>Nobody asks for these <span class="muted small">— offer them, or find a <a href="#barter">barter ring</a></span></h4><div class="small">${idle.map(h => `${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '');
+}
+onData('counter', b => {
+  const x = S.counters?.get(b.dataset.counter);
+  if (!x) return;
+  const { o, c } = x, d = S.catalog.find(d => d.id === o.def);
+  prefill('offer', { holding: c.h.id, units: c.n, per: c.n, want: [{ def: d ? { repo: d.repo, id: d.id } : o.def, units: c.k }], to: o.seller, days: 7 });
+});
+
 async function renderMarket() {
   const m = await api('market');
   const values = new Map(m.values.map(v => [v.id, v]));
@@ -948,6 +1052,15 @@ async function renderMarket() {
   // what the acting wallet is missing to take one bundle of an offer ('' = it can)
   const have = new Map(); for (const h of actWallet().holdings || []) have.set(h.def, (have.get(h.def) || 0) + h.units);
   const lacks = (o) => (o.want || []).filter(x => (have.get(x.def) || 0) < x.units).map(x => `${x.units - (have.get(x.def) || 0)}× ${defName(x.def)}`).join(', ');
+  const takeOffer = (o) => {
+    const mine = (actWallet().holdings || []).filter(h => h.units > 0), give = [];
+    for (const x of o.want || []) { let n = x.units; for (const h of mine.filter(h => h.def === x.def)) { if (n <= 0) break; const u = Math.min(n, h.units); give.push({ holding: h.id, units: u }); n -= u; } if (n > 0) give.push({ holding: '', units: n }); }
+    prefill('accept', { offer: o.id, units: 1, give });
+  };
+  onData('take', b => takeOffer(m.offers.find(x => x.id === b.dataset.take)));
+  // first: what my vouchers can get (user 2026-12-09: "the market first, to see what I can give for my vouchers")
+  if (B) drawForMine(m, { takeV, isGift, lacks });
+  else $('#forMine').innerHTML = '<div class="muted small">in the golden Lion layer every offer is bought with gL: see the whole market below</div>';
   $('#onlySpecLabel').lastChild.textContent = B ? ' only lopsided barters (wants > 115 % of what it gives)' : ' only above value +10 %';
   const draw = () => {
     const q = $('#offerFilter').value.trim().toLowerCase();
@@ -965,13 +1078,6 @@ async function renderMarket() {
         { h: 'expires', f: o => day(o.expires_at) },
         { h: '', f: o => { const miss = lacks(o); return o.seller === (S.actAs || S.me.id) ? '<span class="muted small">mine</span>' : `<button class="small${miss ? ' ghost' : ''}" data-take="${esc(o.id)}" title="${miss ? `you lack ${esc(miss)} — the form opens anyway` : 'take it: the form is filled with what you give'}">take</button>${miss ? `<div class="muted small">I lack ${esc(miss)}</div>` : ''}`; } },
       ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-barter' });
-      onData('take', b => {
-        const o = m.offers.find(x => x.id === b.dataset.take);
-        const mine = (actWallet().holdings || []).filter(h => h.units > 0);
-        const give = [];
-        for (const x of o.want || []) { let n = x.units; for (const h of mine.filter(h => h.def === x.def)) { if (n <= 0) break; const u = Math.min(n, h.units); give.push({ holding: h.id, units: u }); n -= u; } if (n > 0) give.push({ holding: '', units: n }); }
-        prefill('accept', { offer: o.id, units: 1, give });
-      });
       return;
     }
     $('#offers').innerHTML = table([
@@ -991,7 +1097,11 @@ async function renderMarket() {
   };
   $('#offerFilter').oninput = draw;
   $('#onlySpec').onchange = draw;
-  draw();
+  // the whole market is optional: its 400-row table is drawn when it is opened
+  let drawn = false;
+  const all = $('#marketAll');
+  all.ontoggle = () => { if (all.open && !drawn) { drawn = true; draw(); } };
+  if (all.open) { drawn = true; draw(); }
   const catName = new Map(S.catalog.map(d => [d.id, d]));
   $('#values').innerHTML = table([
     { h: 'item', f: v => `${esc(catName.get(v.id)?.name || v.id)} <span class="muted small">${esc(v.gsp)}</span>` },
@@ -1412,14 +1522,18 @@ async function renderPoolsBarter(st, props) {
     ['Vouchers measured', glb(inv.measured_value) || '—'], ['Goods attested', glb(t.goods_minted) || '—'], ['Lopsided barters flagged', t.barter_greedy || 0], ['Burned (measured)', glb(t.goods_burned) || '—'],
   ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   $('#poolsTitle').innerHTML = 'Common pools <span class="muted small">(vouchers given to the pool: road work, clinic hours …; spent by pool_spend votes)</span>';
-  const pools = new Map();
+  // by person, not by place (user 2026-12-09): who gave to a common pool, how much, and to which pool (its city)
+  const place = (to) => { const r = String(to).slice(5); return r === 'global' ? 'central pool' : REGION[r] || r; };
+  const givers = new Map(), pools = new Map();
   for (const e of (await api('events?limit=2000')).filter(e => e.type === 'give' && String(e.body?.to).startsWith('pool:'))) {
-    const p = pools.get(e.body.to) || pools.set(e.body.to, { gifts: 0, units: 0, givers: new Set() }).get(e.body.to);
-    p.gifts++; p.units += e.body.units || 0; p.givers.add(e.author);
+    const g = givers.get(e.author) || givers.set(e.author, { gifts: 0, units: 0, pools: new Map() }).get(e.author);
+    g.gifts++; g.units += e.body.units || 0; g.pools.set(place(e.body.to), (g.pools.get(place(e.body.to)) || 0) + (e.body.units || 0));
+    pools.set(place(e.body.to), (pools.get(place(e.body.to)) || 0) + (e.body.units || 0));
   }
-  $('#poolsList').innerHTML = pools.size ? table([
-    { h: 'pool', f: ([id]) => esc(id) }, { h: 'gifts', n: 1, f: ([, p]) => p.gifts }, { h: 'units given', n: 1, f: ([, p]) => p.units }, { h: 'givers', n: 1, f: ([, p]) => p.givers.size },
-  ], [...pools].sort((a, b) => b[1].units - a[1].units)) + '<div class="muted small">(from the newest 2000 events)</div>' : '<div class="empty">nothing given to a pool yet — give vouchers with the Give act</div>';
+  $('#poolsList').innerHTML = givers.size ? `<div class="small muted">${[...pools].sort((a, b) => b[1] - a[1]).map(([p, u]) => `${esc(p)} ${u}`).join(' · ')} units</div>` + table([
+    { h: 'person', f: ([id]) => who(id) }, { h: 'gifts', n: 1, f: ([, g]) => g.gifts }, { h: 'units given', n: 1, f: ([, g]) => g.units },
+    { h: 'to the pool of', f: ([, g]) => [...g.pools].sort((a, b) => b[1] - a[1]).map(([p, u]) => `${esc(p)} <span class="muted small">×${u}</span>`).join(', ') },
+  ], [...givers].sort((a, b) => b[1].units - a[1].units)) + '<div class="muted small">(from the newest 2000 events)</div>' : '<div class="empty">nothing given to a pool yet — give vouchers with the Give act</div>';
   $('#invTitle').innerHTML = 'Measure <span class="muted small">no money exists — the golden Lion only measures</span>';
   $('#invariant').innerHTML = `<div class="kv">
     <span class="k">settlement</span><b>barter</b>
@@ -1494,7 +1608,8 @@ function renderGovernance(st, props) {
       </div>
       <details class="small"><summary class="muted">${votes.length} votes${minus.length ? ` · ${minus.length} minus, with comments` : ''}</summary>
         ${votes.map(v => `<div><span class="mono ${v.value < 0 ? 'err' : 'ok'}">${v.value > 0 ? '+' : ''}${v.value}</span> ${who(v.who)} <span class="muted">power ${Math.round((v.power || 1) * 100) / 100} · ${day(v.at)}</span>${v.comment ? ` — ${esc(v.comment)}` : ''}</div>`).join('')}</details>
-      ${p.status === 'open' ? `<div class="row voteform" data-prop="${esc(p.id)}">
+      ${p.status === 'open' && mine && G.one_vote ? `<div class="row small"><span class="muted">my vote</span> <b class="mono ${mine.value < 0 ? 'err' : 'ok'}">${mine.value > 0 ? '+' : ''}${mine.value}</b> <span class="muted">· ${day(mine.at)} · final (one vote each)</span>${mine.comment ? ` — ${esc(mine.comment)}` : ''}</div>`
+      : p.status === 'open' ? `<div class="row voteform" data-prop="${esc(p.id)}">
         <label>my vote <input type="range" min="${G.vote_min ?? -6}" max="${G.vote_max ?? 6}" step="1" value="${mine ? mine.value : 3}"> <b class="mono vval">${mine ? mine.value : 3}</b></label>
         <input class="vcomment" placeholder="comment (needed for a minus vote)" size="34" value="${esc(mine?.comment || '')}">
         <button class="small vbtn">${mine ? 'change vote' : 'vote'}</button> <span class="vout small"></span>

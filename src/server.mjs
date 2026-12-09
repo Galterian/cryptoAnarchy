@@ -16,6 +16,7 @@
 //   POST /api/act      { type, body, other_parent?, loc?, author? }   sign + append my next event
 //   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups }
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
+//   POST /api/project-plan { text, no_llm? }   the 8B drafts a new project (validated; the template's plan when it is away)
 //   GET  /api/llm                where the 8B is (local / OCI gate) and whether it answers /health
 //   GET  /api/voucher/:holding   my signed voucher card { card, uri, qr } (src/voucher-card.mjs) — the QR code's text
 //   GET  /api/voucher/:holding/qr.svg   the card as a QR code (share it: print, screenshot, show on the phone)
@@ -47,6 +48,7 @@ import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
+import { planProject } from './project-plan.mjs';
 import { llmConfig, llmHealth } from './llm.mjs';
 import { voucherQr, verifyCard, decodeSwap, swapQr, deliveryQr, verifyDelivery } from './voucher-card.mjs';
 import { verifyEvent, eventHash } from './events.mjs';
@@ -106,6 +108,10 @@ export function views(node) {
     async assistant(b) {
       const { S, events, profiles, catalog } = st();
       return plain(await propose({ S, person: b.for || node.identity.id, catalog, profiles, events, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
+    },
+    async projectPlan(b) {
+      const { S, catalog } = st();
+      return plain(await planProject({ S, catalog, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
     },
     voucher(holding, q = {}) {
       const v = voucherQr(st().S, holding, { identity: node.identity, network: process.env.CA_NETWORK || 'global', ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) });
@@ -331,6 +337,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') return send(200, node.saveMyProfile(b));
         if (p === '/api/assistant') return send(200, await V.assistant(b));
+        if (p === '/api/project-plan') return send(200, await V.projectPlan(b));
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));

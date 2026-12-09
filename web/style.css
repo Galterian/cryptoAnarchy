@@ -150,9 +150,29 @@ button.ghost { opacity: 0.55; }
 .routemap .mapgo { cursor: pointer; }
 .routemap .mapgo:hover { stroke-width: 4; }
 
+/* the market's For my vouchers panel: one trade per line, wrapping on a phone */
+#forMine h4 { margin: 10px 0 4px; }
+.trade { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.trade button { margin-left: auto; }
+#marketAll > summary { cursor: pointer; padding: 4px 0; }
+
+/* Projects: start a new project */
+#newProj > summary { cursor: pointer; padding: 4px 0; }
+#npIdea { width: 100%; box-sizing: border-box; margin: 6px 0; }
+#npForm .kv { margin: 8px 0; grid-template-columns: max-content minmax(0, 1fr); }
+#npForm .kv input, #npForm .kv select { width: 100%; min-width: 0; box-sizing: border-box; }
+#npForm .rowpair { display: flex; gap: 4px; }
+#npForm .rowpair select { flex: 1; min-width: 0; }
+#npForm .rowpair input { width: 4.5em; flex: none; }
+
+/* a table wider than its panel scrolls inside it, not the page */
+.tbody { overflow-x: auto; max-width: 100%; }
+
 /* a phone held upright (user 2026-12-09): proposals and ring cards stack instead of running off the screen
    (last in the file, so it wins over the rules above) */
 @media (max-width: 640px) {
+  .grid2, .grid2.wide-left { grid-template-columns: minmax(0, 1fr); }
+  .grid2 > * { min-width: 0; }
   .gov { grid-template-columns: 1fr; }
   .gov svg { max-width: 100%; height: auto; }
   .ringcard { flex-direction: column; align-items: center; }

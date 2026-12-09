@@ -1,0 +1,124 @@
+// Planning a new project (user 2026-12-09: "Add an option to start a new project", "use 8B to help me with the plan").
+// A project is a promise voucher of a Projects-repo template (school garden, community bicycles, solar roof …): its
+// lead registers it (gsp_register) and offers its shares (offer), each share asking the backers for what the project
+// needs — materials and their own work hours (svc_project_work_hour, project effort) — worth about one share.
+// The 8B drafts the plan from a free text; every part is then checked here against the catalog (the template and each
+// asked def exist), the units are whole, the shares fit the template's party, and what a share asks is worth the
+// share within the barter tolerance (else scaled to it). No 8B → the template's own plan: work hours worth a share.
+//   planProject({ S, catalog, text, cfg, fetchImpl }) → { source, plan, problems, ms, llm_error? }
+//   plan: { template, title, shares, days, asks: [{ def, name, units, value }], ask_value, share_value, fair, steps,
+//           why, events: [gsp_register body, offer body (holding: the register event's hash, filled in on signing)] }
+import { askJson } from './llm.mjs';
+
+export const PLAN_SCHEMA = {
+  type: 'object', required: ['template', 'title', 'shares', 'asks', 'steps'],
+  properties: {
+    template: { type: 'string', description: 'the id of one of the project templates listed' },
+    title: { type: 'string', maxLength: 80 },
+    shares: { type: 'integer', minimum: 1, maximum: 50, description: 'how many backers (one share each)' },
+    asks: { type: 'array', maxItems: 6, description: 'what ONE share asks from a backer: catalog ids from the list, materials and svc_project_work_hour',
+      items: { type: 'object', required: ['def', 'units'], properties: { def: { type: 'string' }, units: { type: 'integer', minimum: 1 } } } },
+    days: { type: 'integer', minimum: 7, maximum: 120, description: 'how long the shares are open' },
+    steps: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 160 }, description: 'the plan, step by step' },
+    why: { type: 'string', maxLength: 300 },
+  },
+};
+
+const SYSTEM = `You plan community projects in a barter economy. Nothing is paid in money: backers bring materials and their own
+work hours, worth about one share each; the golden Lion (gL) only measures value. Pick the project template that fits the
+person's idea, a short title, how many backers, what ONE share asks (catalog ids from the list only; include
+svc_project_work_hour for the work), how long the shares stay open, and the steps to get it done. Answer as JSON.`;
+
+const WORK = 'svc_project_work_hour';
+const gl = (minor) => `${(minor / 100).toFixed(2)} gL`;
+
+export function templates(catalog) {
+  return catalog.list('projects').filter(d => d.gsp === 'promise');
+}
+const shareValue = (t) => t.raw?.funding?.unit_price || t.ref_value || 0;
+const valueOf = (S, d) => S?.market?.get(d.id)?.value ?? d.ref_value ?? 0;
+const byId = (catalog, id) => catalog.list().find(d => d.id === id) || null;
+
+/** The prompt: the templates, the defs a share may ask for (with their measure), the person's idea. */
+export function planContext({ S, catalog, text = '', maxDefs = 70 }) {
+  const T = templates(catalog).map(t => `${t.id}: ${t.name} — ${t.raw?.goal || ''} (a share ≈ ${gl(shareValue(t))}; delivers ${t.raw?.promise?.delivers?.id || '—'} ×${t.raw?.promise?.units_per_share || 1} per share; ${t.raw?.funding?.min_backers || 1}..${t.raw?.party?.max_party || 20} backers)`);
+  const defs = catalog.list().filter(d => (d.repo === 'goods' || d.id === WORK || d.repo === 'industry') && d.gsp !== 'promise')
+    .sort((a, b) => (b.id === WORK) - (a.id === WORK) || a.id.localeCompare(b.id)).slice(0, maxDefs)
+    .map(d => `${d.id} (${d.name}, ≈ ${gl(valueOf(S, d))} per ${d.unit || 'unit'})`);
+  return `Project templates:\n${T.join('\n')}\n\nWhat a share may ask for:\n${defs.join('\n')}\n\nThe person's idea: ${text || '(none: suggest a useful local project)'}`;
+}
+
+/** Check a raw plan (from the 8B or the template) and make it signable. → { plan, problems } */
+export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
+  const problems = [];
+  const t = templates(catalog).find(x => x.id === raw?.template) || null;
+  if (!t) return { plan: null, problems: [`no such project template: ${raw?.template}`] };
+  const sv = shareValue(t);
+  const lo = t.raw?.funding?.min_backers || 1, hi = t.raw?.party?.max_party || 20;
+  let shares = Number.isInteger(raw.shares) ? raw.shares : lo;
+  if (shares < lo || shares > hi) { problems.push(`shares ${shares} → ${Math.min(hi, Math.max(lo, shares))} (the template takes ${lo}..${hi} backers)`); shares = Math.min(hi, Math.max(lo, shares)); }
+  let asks = [];
+  for (const a of Array.isArray(raw.asks) ? raw.asks.slice(0, 6) : []) {
+    const d = byId(catalog, String(a?.def || ''));
+    if (!d || d.gsp === 'promise') { problems.push(`dropped ${a?.def}: not in the catalog`); continue; }
+    if (!Number.isInteger(a.units) || a.units < 1) { problems.push(`dropped ${d.id}: units must be whole`); continue; }
+    const same = asks.find(x => x.d.id === d.id);
+    if (same) same.units += a.units; else asks.push({ d, units: a.units });
+  }
+  if (!asks.length) {
+    const w = byId(catalog, WORK);
+    if (w) { asks = [{ d: w, units: Math.max(1, Math.round(sv / Math.max(1, valueOf(S, w)))) }]; problems.push('nothing valid asked: work hours worth a share'); }
+  }
+  let askValue = asks.reduce((a, x) => a + valueOf(S, x.d) * x.units, 0);
+  // what a share asks should be worth the share (both sides of a barter within the tolerance)
+  if (sv && askValue && Math.abs(askValue / sv - 1) > tolerance) {
+    const k = sv / askValue;
+    asks = asks.map(x => ({ ...x, units: Math.max(1, Math.round(x.units * k)) }));
+    const before = askValue;
+    askValue = asks.reduce((a, x) => a + valueOf(S, x.d) * x.units, 0);
+    problems.push(`a share asked ${gl(before)} for a share of ${gl(sv)}: scaled to ${gl(askValue)}`);
+  }
+  const days = Number.isInteger(raw.days) && raw.days >= 7 && raw.days <= 120 ? raw.days : 30;
+  const title = String(raw.title || t.name).trim().slice(0, 80) || t.name;
+  const ref = (d) => ({ repo: d.repo, id: d.id });
+  const want = asks.map(x => ({ def: ref(x.d), units: x.units }));
+  return {
+    problems,
+    plan: {
+      template: { ...ref(t), name: t.name, goal: t.raw?.goal || '' }, title, shares, days,
+      asks: asks.map(x => ({ def: ref(x.d), name: x.d.name, units: x.units, value: valueOf(S, x.d) * x.units })),
+      ask_value: askValue, share_value: sv, fair: !sv || Math.abs(askValue / sv - 1) <= tolerance + 0.05,
+      delivers: t.raw?.promise?.delivers ? { ...t.raw.promise.delivers, per_share: t.raw.promise.units_per_share || 1 } : null,
+      steps: (Array.isArray(raw.steps) ? raw.steps : []).map(s => String(s).slice(0, 160)).filter(Boolean).slice(0, 8),
+      why: String(raw.why || '').slice(0, 300),
+      events: [
+        { type: 'gsp_register', body: { def: ref(t), units: shares, title } },
+        { type: 'offer', body: { holding: null, units: shares, want, days } },
+      ],
+    },
+  };
+}
+
+/** The template's own plan: the template that matches the idea best, work hours worth a share. */
+export function templatePlan({ catalog, text = '' }) {
+  const T = templates(catalog);
+  const words = String(text).toLowerCase().split(/[^a-zа-я0-9]+/).filter(w => w.length > 2);
+  const score = (t) => words.filter(w => `${t.id} ${t.name} ${t.raw?.goal || ''} ${t.raw?.category || ''}`.toLowerCase().includes(w)).length;
+  const t = [...T].sort((a, b) => score(b) - score(a))[0];
+  if (!t) return null;
+  return { template: t.id, title: t.name, shares: t.raw?.funding?.min_backers || 5, asks: [], days: 30,
+    steps: ['Register the project and offer its shares', 'Find backers: they bring the materials and their work hours', `Do the work, then deliver each backer ${t.raw?.promise?.units_per_share || 1} × ${t.raw?.promise?.delivers?.id || 'what it promised'}`],
+    why: 'the template’s own plan (the 8B was not asked or not reachable)' };
+}
+
+export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl } = {}) {
+  const t0 = Date.now();
+  const tolerance = (Number(S?.rules?.trade?.barter_tolerance_pct) || 15) / 100;
+  const fallback = (error) => { const raw = templatePlan({ catalog, text }); const v = raw ? validatePlan(raw, { S, catalog, tolerance }) : { plan: null, problems: ['no project templates in the catalog'] }; return { source: 'template', ...v, ms: Date.now() - t0, ...(error ? { llm_error: error } : {}) }; };
+  if (!cfg?.url) return fallback('no 8B configured');
+  const r = await askJson(cfg, { system: SYSTEM, user: planContext({ S, catalog, text }), schema: PLAN_SCHEMA, name: 'project_plan', maxTokens: 900, ...(fetchImpl ? { fetchImpl } : {}) });
+  if (r.error) return fallback(`8B: ${r.error}`);
+  const v = validatePlan(r.json, { S, catalog, tolerance });
+  if (!v.plan) return { ...fallback(`8B plan dropped: ${v.problems.join('; ')}`) };
+  return { source: '8b', via: r.via, ...v, ms: Date.now() - t0, ...(r.fell_back ? { fell_back: r.fell_back } : {}) };
+}
