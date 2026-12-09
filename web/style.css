@@ -168,6 +168,56 @@ button.ghost { opacity: 0.55; }
 /* a table wider than its panel scrolls inside it, not the page */
 .tbody { overflow-x: auto; max-width: 100%; }
 
+/* ---- the look (user 2026-12-09: "beautify the App, make it use icons, colors and stuff"); web/ui.js adds the icons ---- */
+:root { --sec: #e0b44c; --r: 12px; --shadow: 0 1px 0 #ffffff08 inset, 0 6px 18px #0006; }
+body { background: radial-gradient(1200px 500px at 10% -10%, #2a2416 0%, transparent 60%), radial-gradient(900px 400px at 110% 0%, #14202e 0%, transparent 55%), var(--page); background-attachment: fixed; }
+header { background: #141413e6; backdrop-filter: blur(10px); border-bottom: 1px solid #ffffff12; box-shadow: 0 2px 14px #0008; }
+header::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: linear-gradient(90deg, transparent, var(--sec), transparent); opacity: .8; transition: background .3s; }
+.brand { display: flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: .01em; }
+.brand b { color: var(--gold); }
+.lion-coin { width: 26px; height: 26px; filter: drop-shadow(0 0 6px #e0b44c66); }
+.ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; flex: none; }
+nav a { display: inline-flex; align-items: center; gap: 6px; transition: background .15s, color .15s; }
+nav a .ic { color: var(--tc, var(--ink-3)); }
+nav a:hover { background: #ffffff0d; }
+nav a.active { background: color-mix(in srgb, var(--tc, var(--accent)) 22%, transparent); color: #fff; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc, var(--accent)) 55%, transparent); }
+nav a.active .ic { color: #fff; }
+.badge { background: linear-gradient(135deg, #fab219, #e57a39); box-shadow: 0 0 10px #fab21944; }
+.panel { background: linear-gradient(180deg, #1d1d1b, #181817); border: 1px solid #ffffff10; border-radius: var(--r); box-shadow: var(--shadow); padding: 12px 14px; }
+.panel h3, .panel > summary > b { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.panel h3 { font-size: 15px; }
+.h-ic { color: var(--sec); width: 18px; height: 18px; }
+#forMine h4 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.card { position: relative; background: linear-gradient(160deg, color-mix(in srgb, var(--cc, var(--sec)) 12%, #1b1b1a), #171716 70%); border: 1px solid #ffffff10; border-radius: var(--r); box-shadow: var(--shadow); padding: 10px 14px 10px 16px; overflow: hidden; }
+.card::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--cc, var(--sec)); }
+.card .k { display: flex; align-items: center; gap: 6px; }
+.k-ic { color: var(--cc, var(--sec)); width: 16px; height: 16px; }
+.card .v { letter-spacing: -.01em; }
+button { border-radius: 8px; transition: border-color .15s, background .15s, transform .05s; }
+button:active { transform: translateY(1px); }
+button:not(.small):not(.ghost) { background: linear-gradient(180deg, color-mix(in srgb, var(--sec) 30%, #2a2a28), #232321); border-color: color-mix(in srgb, var(--sec) 50%, #383835); }
+button.small { border-radius: 999px; padding: 2px 10px; }
+#forMine button.small, #projects button.small[data-backproj], .voteform .vbtn { background: color-mix(in srgb, var(--sec) 24%, #232321); border-color: color-mix(in srgb, var(--sec) 60%, transparent); color: #fff; }
+input, select, textarea { border-radius: 8px; border-color: #ffffff1a; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--sec); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sec) 25%, transparent); }
+.flag { border-radius: 999px; padding: 1px 8px; }
+.flag.passed { background: linear-gradient(135deg, #1fb25a, #0c8f3c); }
+.flag.open { background: linear-gradient(135deg, #4a98f0, #2a6fc9); }
+.flag.red { background: linear-gradient(135deg, #e05252, #b52f2f); }
+.flag.yellow { background: linear-gradient(135deg, #fbc33a, #f0a010); }
+.bar { height: 9px; border-radius: 999px; background: #ffffff10; }
+.bar > i { border-radius: 999px; background: linear-gradient(90deg, var(--accent), #6fb0ff); }
+.bar.pass > i { background: linear-gradient(90deg, #2f9e5a, #5fd08a); }
+.trade { border-top-color: #ffffff0f; padding: 6px 0; }
+.trade:hover { background: #ffffff06; }
+tr:hover td { background: #ffffff07; }
+th { background: #1b1b1a; }
+.ringcard { border-radius: var(--r); background: linear-gradient(160deg, #221d30, #1a1a19 70%); border-color: #ffffff12; }
+.prop { border-top-color: #ffffff10; }
+.empty { color: var(--ink-3); padding: 10px; text-align: center; border: 1px dashed #ffffff1a; border-radius: var(--r); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #ffffff1c; border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+
 /* a phone held upright (user 2026-12-09): proposals and ring cards stack instead of running off the screen
    (last in the file, so it wins over the rules above) */
 @media (max-width: 640px) {
@@ -180,4 +230,11 @@ button.ghost { opacity: 0.55; }
   .ringcard svg { max-width: 100%; height: auto; }
   .vote-row { grid-template-columns: 1fr 90px; }
   .voteform .vcomment { width: 100%; min-width: 0; }
+  header { padding: 6px 12px; gap: 8px; backdrop-filter: none; background: #141413; }   /* a blur would make the header the bottom bar's box */
+  .who { margin-left: 0; width: 100%; justify-content: space-between; font-size: 12px; }
+  nav#tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1100; flex-wrap: nowrap; overflow-x: auto; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: #141413f2; backdrop-filter: blur(10px); border-top: 1px solid #ffffff14; box-shadow: 0 -4px 16px #0009; scrollbar-width: none; }
+  nav#tabs::-webkit-scrollbar { display: none; }
+  nav#tabs a { flex: 1 0 64px; flex-direction: column; gap: 2px; padding: 5px 2px; font-size: 10.5px; text-align: center; border-radius: 10px; }
+  nav#tabs a .ic { width: 22px; height: 22px; }
+  main { padding: 10px 10px 84px; }
 }
