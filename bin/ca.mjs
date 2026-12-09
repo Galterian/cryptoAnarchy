@@ -21,7 +21,7 @@
 //   ca courier "cryptoanarchy:delivery:…" [--status picked_up|delivered]   be the courier / receiver
 //   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
-//   ca simulate [--persons 40] [--days 120] [--out file]   write a demo HashGraph (events.json) for the viewer
+//   ca simulate [--persons 40] [--days 120] [--out file] [--me --me-handle galt]   a demo HashGraph for the viewer (--me: this node joins it)
 import fs from 'node:fs';
 import { openNode } from '../src/node.mjs';
 import { startServer, views } from '../src/server.mjs';
@@ -35,9 +35,11 @@ const parseLoc = (s) => { if (!s) return undefined; const [lat, lon, region] = s
 async function main() {
   if (cmd === 'simulate') {
     const { simulate } = await import('../tools/simulate.mjs');
-    const r = simulate({ persons: Number(flag('persons', 40)), days: Number(flag('days', 120)), seed: Number(flag('seed', 7)) });
+    // --me: this node's own person joins the demo (its identity.pem from the node home); --me-handle names it
+    const me = has('me') ? { identity: openNode().identity, handle: flag('me-handle', 'me') } : null;
+    const r = simulate({ persons: Number(flag('persons', 40)), days: Number(flag('days', 120)), seed: Number(flag('seed', 7)), me });
     const file = flag('out', 'demo-events.json');
-    fs.writeFileSync(file, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules }, null, 0));
+    fs.writeFileSync(file, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me }, null, 0));
     console.log(`wrote ${r.events.length} events for ${r.profiles.length} persons to ${file}; invariant drift ${r.drift}`);
     return;
   }
@@ -45,7 +47,7 @@ async function main() {
   let node;
   if (demo) {
     const d = JSON.parse(fs.readFileSync(demo, 'utf8'));
-    node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules });
+    node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules, keySeed: d.key_seed || null });
   } else node = openNode();
   const V = views(node);
   switch (cmd) {

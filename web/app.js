@@ -28,6 +28,7 @@ async function api(path) {
   return j;
 }
 async function post(path, body) {
+  if (S.demo) body = { ...body, as: S.actAs || null };   // demo sandbox: acts are signed as the person being viewed
   const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok || j.error) throw new Error(j.error || r.statusText);
@@ -147,8 +148,9 @@ async function boot() {
     ? 'Nothing is paid in any currency: vouchers are bartered or given away. The golden Lion <small class="gl">(≈ gL)</small> only measures what each side is worth. Every event is signed by its author and checked by every peer.'
     : 'Settlement “lions”: amounts in golden Lions (gL, 100 minor units = 1 gL) are paid. Every event is signed by its author and checked by every peer.';
   $('#badge').classList.toggle('hidden', !S.demo);
+  $('#badge').textContent = me.can_play ? 'demo · sandbox' : 'demo · read-only';
   $('#asof').textContent = `as of ${String(state.as_of).replace('T', ' ').slice(0, 16)}`;
-  $('#myid').textContent = `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
+  $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
   $('#myid').title = me.id;
   showTab();
 }
@@ -157,10 +159,13 @@ async function boot() {
 async function renderWallet() {
   const sel = $('#viewAs');
   const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
-  sel.innerHTML = `<option value="">me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
+  sel.innerHTML = `<option value="">${S.demo && !S.me.wallet.joined_at ? `this node — not in the demo (${esc(S.me.id.slice(0, 10))}…)` : `me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})`}</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
   // In the demo "me" is a stranger with an empty wallet: start on the first genesis member instead.
   if (S.demo && !S.me.wallet.joined_at && persons.length) sel.value = S.me.rules.start_pack.genesis?.find(g => S.names.has(g)) || persons[0].id;
-  sel.onchange = async () => { await drawWallet(sel.value || null); drawFields($('#actType').value); };
+  const note = () => { S.actAs = S.demo && S.me.can_play ? sel.value || null : null;
+    $('#actNote').textContent = S.demo ? (S.me.can_play ? `Demo sandbox: acts are signed as ${sel.value ? sel.selectedOptions[0].textContent.split(' · ')[0] : 'this node'} and kept in memory until the node restarts.` : 'Demo: read-only.') : 'Acts are always signed with this node’s own key.'; };
+  sel.onchange = async () => { note(); await drawWallet(sel.value || null); drawFields($('#actType').value); };
+  note();
   await drawWallet(sel.value || null);
   setupActForm();
   if (S.pendingPrefill) { const [t, v] = S.pendingPrefill; S.pendingPrefill = null; prefill(t, v); }
@@ -178,7 +183,7 @@ async function drawWallet(id) {
   const measured = w.measured_value ?? vouchers.reduce((a, h) => a + (h.value || 0) * h.units, 0);
   const common = [
     ['Score · voting power', `<span class="v">${w.ratings?.score ?? '—'} · ${w.ratings?.voting_power ?? '—'}</span>`],
-    ['Member', `<span class="v">${w.start_paid ? 'yes' : w.joined_at ? 'awaiting vouches' : 'not joined'}</span>`],
+    ['Member', `<span class="v">${w.start_paid ? 'yes' : w.joined_at ? 'awaiting vouches' : S.demo && !id ? 'not in the demo' : 'not joined'}</span>${S.demo && !id && !w.joined_at ? '<div class="muted small">this is the node’s own key; the demo ledger only has its 40 simulated people — pick one in “View”</div>' : ''}`],
     ['Region', `<span class="v">${esc(w.region || '—')}</span>`],
   ];
   $('#walletCards').innerHTML = (B ? [
@@ -345,6 +350,7 @@ const ACTS = {
     body: f => ({ ring: f.ring }), other: f => f.ring },
   transfer: { only: 'lions', help: 'Pay a person or give to a common pool (pool:<region> or pool:global).', fields: () => [['to', 'to (person id or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`], ['amount', 'amount (gL)', 'gl'], ['memo', 'memo', 'text']],
     body: f => ({ to: f.to, amount: f.amount, ...(f.memo ? { memo: f.memo } : {}) }) },
+  person_join: { help: 'Join the economy as a person. Then two members vouch for you (that makes you a member; the genesis members need none).', fields: () => [], body: () => ({}) },
   vouch: { help: () => (isBarter() ? 'Vouch that a newcomer is a real, single person (2 vouches make a member).' : 'Vouch that a newcomer is a real, single person (2 vouches pay the start pack).'), fields: () => [['person', 'person id']], body: f => ({ person: f.person }) },
   attest: { help: () => (isBarter() ? 'Attest that a newly registered Good really exists (only then can it change hands).' : 'Attest that a newly registered Good really exists (mints its value into the pool).'), fields: () => [['holding', 'holding (hash)']], body: f => ({ holding: f.holding }) },
   gsp_register: { help: 'Register vouchers from the catalog: Goods, Services, project promises, industry effort, infrastructure participation.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['title', 'title (optional)', 'text']],

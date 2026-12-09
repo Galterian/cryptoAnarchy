@@ -22,5 +22,6 @@
   (`infra/oci/ca-services-deploy.sh`). Never edit chaosD6 files, units or keys on the VM.
 - Branch names on Radicle are permanent. Demo / simulated people are published ONLY as `demo-<name>` branches in the 7
   non-core repos (user 2026-12-09; `tools/publish/demo-publish.mjs`, stable keys from the seed). Never publish them as
-  `ledger/…` or `persons/…` branches, and never into the core repo.
+  `ledger/…` or `persons/…` branches, and never into the core repo. The demo includes this node's own person (galt):
+  regenerate it with `node tools/simulate.mjs --me C:/Users/grozdevg/.local/share/cryptoanarchy --me-handle galt --out demo/demo-events.json`.
 - Files use LF. Some tools on Windows write CRLF; normalise before string-replace edits.

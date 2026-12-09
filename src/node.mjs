@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadOrCreateIdentity } from './identity.mjs';
+import crypto from 'node:crypto';
+import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { foldLedger } from './economy.mjs';
 import { loadCatalog } from './catalog.mjs';
@@ -21,8 +22,9 @@ import * as rad from './radicle.mjs';
 const ENV = globalThis.__caEnv ?? process.env;
 export const defaultHome = () => ENV.CA_HOME || path.join(ENV.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'cryptoanarchy');
 
-// Demo mode (`ca serve --demo file`): events + profiles + rules come from a file, nothing is written.
-export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null } = {}) {
+// Demo mode (`ca serve --demo file`): events + profiles + rules come from a file, nothing is written. Acts there go to
+// an in-memory sandbox, signed as this node or — with the demo's key seed — as any demo person (`as`), until restart.
+export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null, keySeed = null } = {}) {
   root = root || ENV.CA_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const repos = {
     hashgraph: ENV.CA_HASHGRAPH_DIR || path.join(root, 'cryptoAnarchy-HashGraph'),
@@ -33,14 +35,15 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   try { RIDS = JSON.parse(fs.readFileSync(path.join(root, 'cryptoAnarchy', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
   const identity = loadOrCreateIdentity(home);
   const rules = fixedRules || JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
-  let cache = null, live = null;
+  let cache = null, live = null, actor = null;
+  const sandbox = [];
   // Events received live (gossip / Nostr / pulls) that Radicle has not brought yet. Pure cache: deleting it loses
   // nothing once the authors have pushed their ledger branches.
   const inbox = path.join(home, 'inbox');
 
   const catalog = () => loadCatalog(root);
   function readAll() {
-    if (fixedEvents) return { events: fixedEvents, sources: [{ branch: 'demo', namespace: null, new_events: fixedEvents.length }] };
+    if (fixedEvents) return { events: [...fixedEvents, ...sandbox], sources: [{ branch: 'demo', namespace: null, new_events: fixedEvents.length }, ...(sandbox.length ? [{ branch: 'demo sandbox (memory)', namespace: null, new_events: sandbox.length }] : [])] };
     const out = readAllEvents(repos.hashgraph);
     const st = rad.storageDir(ENV.CA_HASHGRAPH_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-HashGraph']) || '');
     if (fs.existsSync(inbox)) {
@@ -72,7 +75,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const { events, sources } = readAll();
     const P = profiles();
     const cat = catalog();
-    const S = foldLedger(events, { rules, catalog: cat, profiles: P.profiles, asOf: asOf || (fixedEvents ? fixedEvents.reduce((m, e) => (e.at > m ? e.at : m), '') : new Date().toISOString()) });
+    const S = foldLedger(events, { rules, catalog: cat, profiles: P.profiles, asOf: asOf || (fixedEvents ? events.reduce((m, e) => (e.at > m ? e.at : m), '') : new Date().toISOString()) });
     const withHash = events.map(e => ({ ...e, _hash: eventHash(e) }));
     const out = { S, events: withHash, sources, profiles: P.profiles, profileProblems: P.problems, catalog: cat };
     if (!asOf) cache = out;
@@ -80,8 +83,36 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   }
   const invalidate = () => { cache = null; };
 
+  /** The demo key of a demo person (sha256 of keySeed:handle, as the simulation made it), or this node's own. */
+  function demoIdentity(id) {
+    if (!id || id === identity.id) return identity;
+    const p = fixedProfiles?.find(x => x.id === id);
+    if (!p || !keySeed) return null;
+    const ident = identityFromSeed(crypto.createHash('sha256').update(`${keySeed}:${p.handle}`).digest());
+    return ident.id === id ? ident : null;
+  }
+  /** Demo: who the next acts are signed as (null = this node). */
+  function actAs(id) {
+    if (!fixedEvents) return;
+    if (id && !demoIdentity(id)) throw Object.assign(new Error('demo: no key for that person'), { status: 400 });
+    actor = id || null;
+  }
+  function sandboxAct(type, body, { other_parent, loc }) {
+    const who = actor || identity.id, signer = demoIdentity(who), cur = state();
+    const strip = ({ _hash, ...e }) => e;
+    const mine = cur.events.filter(e => e.author === who).sort((a, b) => a.seq - b.seq);
+    const prof = cur.profiles.get(who);
+    const where = loc || (prof?.home ? { lat: prof.home.lat, lon: prof.home.lon, ...(prof.region ? { region: prof.region } : {}) } : undefined);
+    const last = cur.events.reduce((m, e) => (e.at > m ? e.at : m), '');
+    const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at: new Date(Date.parse(last) + 60_000).toISOString() });
+    sandbox.push(event);
+    invalidate();
+    const h = eventHash(event), rej = state().S.rejected.find(r => r.hash === h);
+    return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '', sandbox: true };
+  }
+
   function act(type, body = {}, { other_parent, loc, author } = {}) {
-    if (fixedEvents) throw new Error('demo mode is read-only');
+    if (fixedEvents) return sandboxAct(type, body, { other_parent, loc });
     ensureRepo(repos.hashgraph);
     const who = author || identity.id;
     const prev = lastEventOf(repos.hashgraph, who);
@@ -104,11 +135,12 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   function preview(type, body = {}, { other_parent, loc, extra = [] } = {}) {
     const cur = state();
     const strip = ({ _hash, ...e }) => e;
-    const mine = cur.events.filter(e => e.author === identity.id).sort((a, b) => a.seq - b.seq);
-    const me = myProfile();
+    const who = (fixedEvents && actor) || identity.id, signer = fixedEvents ? demoIdentity(who) : identity;
+    const mine = cur.events.filter(e => e.author === who).sort((a, b) => a.seq - b.seq);
+    const me = (cache?.profiles || profiles().profiles).get(who) || null;
     const where = loc || (me?.home ? { lat: me.home.lat, lon: me.home.lon, ...(me.region ? { region: me.region } : {}) } : undefined);
     const at = new Date(Math.max(Date.now(), ...cur.events.map(e => Date.parse(e.at)))).toISOString();
-    const event = makeEvent({ type, body, author: identity.id, signerIdentity: identity, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at });
+    const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at });
     const seen = new Set(cur.events.map(e => e._hash));
     const all = [...cur.events.map(strip), ...extra.filter(e => !seen.has(eventHash(e))), event];
     const S = foldLedger(all, { rules, catalog: cur.catalog, profiles: cur.profiles, asOf: at });
@@ -150,5 +182,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return res;
   }
 
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }

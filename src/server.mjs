@@ -61,7 +61,7 @@ export function views(node) {
   return {
     me() {
       const { S, events, profiles } = st();
-      return { id: node.identity.id, demo: !!node.demo, profile: node.myProfile(), wallet: plain(personView(S, node.identity.id)), suggestions: suggestions(S, node.identity.id, { where: whereIs(events, profiles) }), rules: S.rules };
+      return { id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, profile: node.myProfile(), wallet: plain(personView(S, node.identity.id)), suggestions: suggestions(S, node.identity.id, { where: whereIs(events, profiles) }), rules: S.rules };
     },
     state() {
       const { S, events, sources } = st();
@@ -298,6 +298,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       }
       if (req.method === 'POST') {
         const b = await body(req);
+        if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') return send(200, node.saveMyProfile(b));
         if (p === '/api/assistant') return send(200, await V.assistant(b));

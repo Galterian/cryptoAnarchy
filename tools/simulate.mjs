@@ -5,6 +5,7 @@
 // vouchers. Nothing is paid in any currency; the golden Lion only measures (settlement 'barter', the default).
 // `--settlement lions` runs the paper money layer instead (prices paid in gL, speculation fee, pools).
 //   node tools/simulate.mjs [--persons 40] [--days 120] [--seed 7] [--settlement barter|lions] [--out demo-events.json]
+//                           [--me <node home with identity.pem> --me-handle galt]   this node's own person joins in Sofia
 //   ca serve --demo demo-events.json      (read-only node over the result)
 // Keys are fresh each run; the behaviour is fixed by --seed. The report ends with the ledger invariant (drift 0).
 import fs from 'node:fs';
@@ -13,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { foldLedger, invariant, poolsView } from '../src/economy.mjs';
 import { loadCatalog } from '../src/catalog.mjs';
 import { newPerson } from '../src/profiles.mjs';
+import { loadOrCreateIdentity } from '../src/identity.mjs';
 import { findRings, findPacks, ringBody } from '../src/barter.mjs';
 import { createWorld } from './world.mjs';
 
@@ -36,7 +38,7 @@ function mulberry32(a) {
   return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, settlement = 'barter' } = {}) {
+export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, settlement = 'barter', me = null } = {}) {
   const rnd = mulberry32(seed);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const chance = (p) => rnd() < p;
@@ -62,6 +64,14 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     const makes = Array.from({ length: 2 }, () => pick(makeable));
     const wants = Array.from({ length: 3 }, () => pick(wantable)).filter(d => !makes.includes(d));
     people.push({ name, id: w.person(name), city, home, member: false, joined: false, makes, wants });
+  }
+  // this node's own person (its real key): a member in Sofia from the first days, like everyone else — vouched in,
+  // the monthly package, vouchers, barters, votes; never a station or a factory hand (so the demo stays theirs)
+  if (me) {
+    const city = CITIES[0];
+    w.people.set(me.handle, me.identity);
+    people.splice(4, 0, { name: me.handle, id: me.identity, city, home: { lat: +(city.lat + 0.006).toFixed(5), lon: +(city.lon - 0.004).toFixed(5) }, member: false, joined: false, isMe: true,
+      makes: [pick(makeable), pick(makeable)], wants: [pick(wantable), pick(wantable)] });
   }
   const genesis = people.slice(0, 4);
   const rules = JSON.parse(fs.readFileSync(path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
@@ -98,12 +108,12 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   let cast = null;
   const spot = (c, dlat, dlon, name) => ({ lat: +(c.lat + dlat).toFixed(5), lon: +(c.lon + dlon).toFixed(5), region: c.region, name });
   function bikeCast(M) {
-    const inRegion = (r, not = []) => M.find(m => m.city.region === r && !m.station && !not.includes(m));
+    const inRegion = (r, not = []) => M.find(m => m.city.region === r && !m.station && !m.isMe && !not.includes(m));
     const f1 = inRegion('BG-16'), f2 = inRegion('BG-16', [f1]), builder = inRegion('BG-22', [f1, f2]);
     if (!f1 || !f2 || !builder) return null;
     const crew = [f1, f2, builder];
     const used = [];
-    const from = (...rs) => { const m = rs.map(r => M.find(x => x.city.region === r && !crew.includes(x) && !used.includes(x))).find(Boolean) || M.find(x => !crew.includes(x) && !used.includes(x) && x.city.region !== 'BG-16'); used.push(m); return m; };
+    const from = (...rs) => { const ok = (x) => !crew.includes(x) && !used.includes(x) && !x.isMe; const m = rs.map(r => M.find(x => x.city.region === r && ok(x))).find(Boolean) || M.find(x => ok(x) && x.city.region !== 'BG-16'); used.push(m); return m; };
     const steel = from('BG-24', 'BG-04', 'BG-03'), alu = from('BG-01', 'BG-02', 'BG-03'), rubber = from('BG-18', 'BG-03', 'BG-02');
     const factory = spot(f1.city, 0.0236, 0.0277), workshop = spot(builder.city, 0.004, -0.012);
     return { f1, f2, builder, steel, alu, rubber, factory, workshop, road: spot({ lat: 42.4, lon: 24.05, region: 'BG-13' }, 0, 0) };
@@ -355,7 +365,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     // ---- stations (barter markets without people): one member in Sofia and one in Plovdiv run a station. Members bring
     // goods (given to the pool, put on the shelf); shoppers hand theirs in or barter online and deliver later; couriers
     // carry the deliveries; people take goods home or eat them (redeem).
-    if (B && day === 6) for (const region of ['BG-22', 'BG-16']) { const st = M.find(m => m.city.region === region && !m.station); if (st) st.station = true; }
+    if (B && day === 6) for (const region of ['BG-22', 'BG-16']) { const st = M.find(m => m.city.region === region && !m.station && !m.isMe); if (st) st.station = true; }
     const stations = M.filter(m => m.station);
     const freshen = (S) => {
       const res = new Map();
@@ -461,7 +471,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
       }
     }
     // governance: proposals with many votes — some pass, one is rejected
-    const vote = (pr, lean, share = 0.85) => { for (const v of M) { if (v.name === pr.by || !chance(share)) continue; const value = chance(lean) ? int(1, 6) : -int(1, 5); emit(v, 'vote', { proposal: pr.e._h, value, ...(value < 0 ? { comment: pick(['not now', 'too expensive', 'the bus stop first', 'needs more detail']) } : {}) }, { other_parent: pr.e._h }); } };
+    const vote = (pr, lean, share = 0.85) => { for (const v of M) { if (v.name === pr.by || (!v.isMe && !chance(share))) continue; const value = chance(lean) ? int(1, 6) : -int(1, 5); emit(v, 'vote', { proposal: pr.e._h, value, ...(value < 0 ? { comment: pick(['not now', 'too expensive', 'the bus stop first', 'needs more detail']) } : {}) }, { other_parent: pr.e._h }); } };
     const propose = (p, body, lean, share) => { const e = emit(p, 'proposal', { vote_days: 6, ...body }); vote({ e, by: p.name }, lean, share); };
     if (B && day === 30 && stations[0]) propose(M[1], { kind: 'officer_election', role: 'district_officer', person: stations[0].id.id, region: 'BG-22', title: `${stations[0].name} as district officer for Sofia` }, 0.85);
     if (B && day === 40 && roadWork) {
@@ -537,14 +547,16 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const profiles = people.filter(p => p.joined).map(p => newPerson(p.id, { handle: p.name, display_name: p.name[0].toUpperCase() + p.name.slice(1), region: p.city.region, home: p.home, bio: `lives in ${p.city.name}`, at: w.events[0].at }));
   const S = foldLedger(w.events, { rules, catalog, profiles: new Map(profiles.map(x => [x.id, x])), asOf: w.now() });
   const inv = invariant(S);
-  return { events: w.events, profiles, rules, S, drift: inv.drift, invariant: inv, pools: poolsView(S) };
+  return { events: w.events, profiles, rules, S, drift: inv.drift, invariant: inv, pools: poolsView(S), key_seed: `cryptoanarchy-demo:${seed}`, me: me?.identity.id || null };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
-  const r = simulate({ persons: Number(arg('persons', 40)), days: Number(arg('days', 120)), seed: Number(arg('seed', 7)), settlement: arg('settlement', 'barter') });
+  const meDir = arg('me', null);
+  const me = meDir ? { identity: loadOrCreateIdentity(meDir), handle: arg('me-handle', 'me') } : null;
+  const r = simulate({ persons: Number(arg('persons', 40)), days: Number(arg('days', 120)), seed: Number(arg('seed', 7)), settlement: arg('settlement', 'barter'), me });
   const out = arg('out', null);
-  if (out) fs.writeFileSync(out, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules }));
+  if (out) fs.writeFileSync(out, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me }));
   const why = {};
   for (const x of r.S.rejected) why[x.why] = (why[x.why] || 0) + 1;
   const rings = {};

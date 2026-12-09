@@ -14,6 +14,9 @@ import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-
 import { eventHash } from '../src/events.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
+import os from 'node:os';
+import { openNode } from '../src/node.mjs';
+import { verifyEvent } from '../src/events.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baseRules = JSON.parse(fs.readFileSync(path.join(here, '..', 'rules', 'economy.json'), 'utf8'));
@@ -517,6 +520,34 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(Math.abs(VB.total - T.value * T.units) < 0.05 && VB.raw > 0 && VB.labour > 0 && VB.parts.filter(x => x.kind === 'stage').length === 4, `the value build-up adds up to the bicycles' value: raw ${VB.raw} + labour ${VB.labour} + added ${VB.added} = ${VB.total}`);
   ok(Math.abs(VP.total - P.inputs.reduce((a2, x) => a2 + x.used_value, 0)) < 0.05 && VP.raw < VB.raw + 0.01, `and the project's to what it delivered (${VP.total})`);
   ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 13. the demo sandbox: play as a demo person (their seeded key) or as this node; nothing is written
+{
+  const w = createWorld({ keySeed: 'sandbox-test' });
+  const rules = JSON.parse(JSON.stringify(baseRules)), d = rules.versions.at(-1).data;
+  const ana = w.person('ana'), bo = w.person('boris');
+  d.start_pack.genesis = [ana.id, bo.id]; d.goods.attest_required = 0; d.trade.settlement = 'barter';
+  w.emit('ana', 'person_join', {}, { loc: SOF }); w.emit('boris', 'person_join', {}, { loc: SOF });
+  const profiles = [['ana', ana], ['boris', bo]].map(([h, id]) => newPerson(id, { handle: h, region: 'BG-22', home: { lat: SOF.lat, lon: SOF.lon }, at: w.events[0].at }));
+  const fixed = w.events.map(e => ({ ...e })), home = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-sandbox-'));
+  const node = openNode({ home, root: path.join(here, '..', '..'), events: fixed, profiles, rules, keySeed: 'sandbox-test' });
+  const me = node.identity.id;
+  node.actAs(ana.id);
+  const r1 = node.act('gsp_register', { def: { repo: 'goods', id: 'good_bread_loaf' }, units: 3 });
+  ok(r1.applied && r1.sandbox && r1.event.author === ana.id && verifyEvent((({ _hash, ...e }) => e)(r1.event)) === '' && r1.event.seq === 2, `played as ana: her next event, signed with her demo key (${r1.why})`);
+  node.actAs(null);
+  const r2 = node.act('person_join', {});
+  node.actAs(bo.id);
+  const r3 = node.act('vouch', { person: me });
+  node.actAs(ana.id);
+  const r4 = node.act('vouch', { person: me });
+  const S = node.state().S;
+  ok(r2.event.author === me && r3.applied && r4.applied && S.persons.get(me)?.start_paid, 'this node joins the sandbox and two demo members vouch it in');
+  ok(fixed.length === 2 && node.state().events.length === 6 && !fs.existsSync(path.join(home, 'inbox')), 'the demo file is untouched: sandbox acts stay in memory');
+  let threw = ''; try { node.actAs('z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'); } catch (e) { threw = e.message; }
+  ok(/no key/.test(threw), 'no playing as someone the demo has no key for');
+  fs.rmSync(home, { recursive: true, force: true });
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
