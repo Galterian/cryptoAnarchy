@@ -16,6 +16,8 @@ mkdir -p "$STAGE/cryptoAnarchy/demo" "$STAGE/cryptoAnarchy/tools/publish"
 cp tools/android/mobile-entry.mjs "$STAGE/"
 rsync -a bin src web rules package.json "$STAGE/cryptoAnarchy/"
 cp demo/demo-events.json "$STAGE/cryptoAnarchy/demo/"
+# the phone's demo person and its desktop peer (CA_PHONE_AS="" = play no one; CA_PHONE_PEER="" = standalone, it hosts)
+printf '{"as":"%s","peer":"%s"}\n' "${CA_PHONE_AS-phone}" "${CA_PHONE_PEER-http://127.0.0.1:7460}" > "$STAGE/cryptoAnarchy/demo/peer.json"
 [ -f tools/publish/rids.json ] && cp tools/publish/rids.json "$STAGE/cryptoAnarchy/tools/publish/"
 for r in Goods Services Projects Industry Infrastructure; do
   [ -d "$ROOT/cryptoAnarchy-$r" ] || continue

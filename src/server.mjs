@@ -12,9 +12,16 @@
 //   GET  /api/barter?for=&limit=&maxKm=   barter rings the matcher finds (for= a person: only rings with them)
 //   GET  /api/proposals          proposals with live tallies
 //   GET  /api/events?author=&limit=
+//   GET  /api/peer/events?from=   POST /api/peer/events { events }   demo peers: the shared sandbox (verified, no forks)
+//   POST /api/demo/advance { days | to: 'next_month' }   demo: let time pass (month close → the monthly package)
 //   GET  /api/network            ledger branches / namespaces the peer reads, profile problems
 //   POST /api/act      { type, body, other_parent?, loc?, author? }   sign + append my next event
-//   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups }
+//   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups, birth_year, gender, interests, expertise }
+//   POST /api/offer-draft { holding, units?, text?, no_llm? }   the 1.7B picks what to ask for my voucher; the units are made fair here
+//   POST /api/proposal-draft { text?, no_llm? }   the 8B analyses the market and people's needs and drafts a governance
+//        proposal (checked by the fold's proposal rules); without the 8B, the ledger facts and a text proposal
+//   POST /api/swap-draft { give: [{ holding, units }], text?, station?, pool?, no_llm? }   the station proposes my swap: the 1.7B
+//        picks what the pool holds, the units keep it within the station tolerance (±5 %)
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
 //   POST /api/project-plan { text, no_llm? }   the 8B drafts a new project (validated; the template's plan when it is away)
 //   GET  /api/llm                where the 8B is (local / OCI gate) and whether it answers /health
@@ -40,7 +47,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain } from './economy.mjs';
+import { openRingChains } from './economy.mjs';
+import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain, projectPlanView, projectTemplates } from './economy.mjs';
 import { eventPath } from './hashgraph-store.mjs';
 import { radicleLinks, authorBranch, DATA_REPOS, repoKind } from './radicle-links.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
@@ -49,6 +57,12 @@ import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { planProject } from './project-plan.mjs';
+import { suitedObligations } from './obligations.mjs';
+import { draftOffer } from './offer-draft.mjs';
+import { draftSwap } from './swap-draft.mjs';
+import { draftProposal } from './proposal-draft.mjs';
+import { changeableRules } from './economy.mjs';
+import { plannedTree } from './project-tree.mjs';
 
 // The stations: whoever acks swaps and pick-ups, with their home (to pick the one I am at). → [{ id, name, region, lat, lon, acks }]
 function stationsList(events, profiles) {
@@ -71,7 +85,10 @@ export function views(node) {
   return {
     me() {
       const { S, events, profiles } = st();
-      return { id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, profile: node.myProfile(), wallet: plain(personView(S, node.identity.id)), suggestions: suggestions(S, node.identity.id, { where: whereIs(events, profiles) }), rules: S.rules };
+      const me = node.selfId?.() || node.identity.id;
+      return { id: me, node_id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, host: node.demo ? !!node.answers : undefined, players: node.players, profile: me === node.identity.id ? node.myProfile() : profiles.get(me) || null, wallet: plain(personView(S, me)), suggestions: suggestions(S, me, { where: whereIs(events, profiles) }), rules: S.rules,
+        // the community obligations that suit my profile (expertise, interests, age)
+        suited_obligations: suitedObligations({ profile: me === node.identity.id ? node.myProfile() : profiles.get(me), catalog: node.catalog(), year: S.as_of ? new Date(S.as_of).getUTCFullYear() : new Date().getUTCFullYear() }) };
     },
     state() {
       const { S, events, sources, profiles } = st();
@@ -112,15 +129,19 @@ export function views(node) {
       const packs = findPacks(S, { focus: q.for || null, limit: Math.min(Number(q.limit) || 20, 100) });
       return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: rings.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
         packs: packs.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
-        open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50) });
+        open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50),
+        // open rings: ring offers waiting for the one who closes them (user 2026-12-09)
+        chains: openRingChains(S).map(c => ({ ...c, offers: c.offers.map(o => ({ ...o, name: name(o.seller) })) })),
+        closed: [...(S.rings?.values() || [])].filter(r => r.auto).slice(-10).reverse().map(r => ({ ...r, names: r.parties.map(name), closer_name: name(r.closer) })),
+        stations: [...new Set(events.filter(x => x.type === 'station_ack').map(x => x.author))] });
     },
     async assistant(b) {
       const { S, events, profiles, catalog } = st();
-      return plain(await propose({ S, person: b.for || node.identity.id, catalog, profiles, events, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
+      return plain(await propose({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, profiles, events, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
     },
-    async projectPlan(b) {
+    async projectPlan(b, onText = null) {
       const { S, catalog } = st();
-      return plain(await planProject({ S, catalog, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home) }));
+      return plain(await planProject({ S, catalog, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home), onText }));
     },
     voucher(holding, q = {}) {
       const v = voucherQr(st().S, holding, { identity: node.identity, network: process.env.CA_NETWORK || 'global', ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) });
@@ -152,18 +173,20 @@ export function views(node) {
       const deco = (n) => { const h = S.holdings.get(n.holding), kind = h && repoKind(h);
         return { ...n, issuer_name: name(n.issuer),
           // the voucher file on its issuer's branch in its data repo (Goods, Services, …)
-          voucher_radicle: kind ? radicleLinks({ rid: RIDS[DATA_REPOS[kind]], branch: authorBranch(n.issuer, { demo: node.demo, handle: profiles.get(n.issuer)?.handle }), path: `vouchers/${n.holding}.json`, dir: path.join(node.root, DATA_REPOS[kind]) }) : null,
+          voucher_radicle: kind && !node.isSandbox?.(n.holding) ? radicleLinks({ rid: RIDS[DATA_REPOS[kind]], branch: authorBranch(n.issuer, { demo: node.demo, handle: profiles.get(n.issuer)?.handle }), path: `vouchers/${n.holding}.json`, dir: path.join(node.root, DATA_REPOS[kind]) }) : null,
           steps: n.steps.map(s => { const e = s.event && byHash.get(s.event);
-            return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid, profiles, node.demo, node.repos.hashgraph) } : {}) }; }),
+            return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e && node.isSandbox?.(e._hash) ? { sandbox: true } : e ? { radicle: radicleRef(e, rid, profiles, node.demo, node.repos.hashgraph) } : {}) }; }),
           inputs: n.inputs.map(deco) }; };
       const top = deco(t);
-      return plain({ ...top, chain: supplyChain(top), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }), dir: node.repos.hashgraph })?.branch_url : null) });
+      return plain({ ...top, chain: supplyChain(top), plan: projectPlanView(S.holdings.get(holding)), planned: S.holdings.get(holding)?.gsp === 'promise' ? plannedTree(node.catalog(), S.holdings.get(holding).def, { shares: S.holdings.get(holding).units, start: S.holdings.get(holding).at }) : null, lead: S.holdings.get(holding)?.author || null,
+        // what the backers brought into a project (materials, work hours): boxes in its supply chain
+        backed: [...(S.holdings.get(holding)?.paid_with || new Map())].map(([id, legs]) => ({ id, name: name(id), legs: legs.map(l => { const x = S.holdings.get(l.holding); return { holding: l.holding, name: x?.title || x?.def?.id || l.holding.slice(0, 8), def: x?.def.id || null, units: l.units }; }) })), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }), dir: node.repos.hashgraph })?.branch_url : null) });
     },
     event(hash) {
       const e = st().events.find(x => x._hash === hash);
       if (!e) throw Object.assign(new Error(`no such event ${hash}`), { status: 404 });
       const { _hash, ...signed } = e;
-      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null, st().profiles, node.demo, node.repos.hashgraph) };
+      return { hash, event: signed, ...(node.isSandbox?.(hash) ? { sandbox: true } : {}), radicle: node.isSandbox?.(hash) ? null : radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null, st().profiles, node.demo, node.repos.hashgraph) };
     },
     trace(holding) {
       const { S, profiles } = st();
@@ -230,7 +253,23 @@ export function views(node) {
       return plain({ ok: p.applied, acked: false, why: p.why, by, kind, hash: h, preview: swapView(p.S, h), give: e.body.give, want: e.body.want,
         ...(kind !== 'swap' ? { holding: e.body.holding, name: ph?.title || null, units: e.body.units, obligation: !!ph?.obligation, in_stock: st().S.stock?.get(e.body.holding)?.get(node.identity.id) || 0 } : {}) });
     },
-    async llm() { const c = llmConfig(node.home); const h = await llmHealth(c); return { url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: h }; },
+    async llm() {
+      const one = async (c) => ({ url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: await llmHealth(c) });
+      return { ...(await one(llmConfig(node.home))), small: await one(llmConfig(node.home, undefined, { tier: 'small' })) };
+    },
+    async offerDraft(b) {
+      const { S, catalog } = st();
+      return plain(await draftOffer({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, holding: String(b.holding || ''), units: Number.isInteger(b.units) ? b.units : undefined, text: String(b.text || '').slice(0, 300), cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
+    },
+    async proposalDraft(b, onText = null) {
+      const { S, catalog } = st();
+      const r = await draftProposal({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, text: String(b.text || '').slice(0, 1500), cfg: b.no_llm ? null : llmConfig(node.home), onText });
+      return plain({ ...r, rules: changeableRules(S.rules) });
+    },
+    async swapDraft(b) {
+      const { S, catalog } = st();
+      return plain(await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
+    },
     // projects (Projects repo promises): lead, backers and what they brought (project effort = work hours), deliveries
     projects() {
       const { S, catalog } = st();
@@ -255,9 +294,47 @@ export function views(node) {
           status: h.fulfilled ? 'delivered' : h.defaulted ? 'defaulted' : o ? 'funding' : 'in progress', fulfilled: h.fulfilled || null,
           delivers: dd ? { def: dd.id, name: dd.name, per_share: pr.units_per_share || 1 } : null, share_value: value, funding: h.def.raw?.funding || null, raised: Math.round(shares * (h.def.raw?.funding?.unit_price || h.def.ref_value || value)),
           offer: o ? { id: o.id, units_left: o.units_left, want: o.want, expires_at: o.expires_at } : null, backers: rows,
-          effort_hours: rows.reduce((a, r) => a + r.paid.filter(x => x.effort).reduce((y, x) => y + x.units, 0), 0) });
+          effort_hours: rows.reduce((a, r) => a + r.paid.filter(x => x.effort).reduce((y, x) => y + x.units, 0), 0), plan: projectPlanView(h) });
       }
       return plain(out.sort((a, b) => (a.at < b.at ? 1 : -1)));
+    },
+    /** What the act forms pick from, by name (user 2026-12-09: "never put an edit like voucher (hash) … they should be
+     *  dropdowns with filter on typing"): every list is [{ v: the id the event needs, l: a readable label, g: its group }]. */
+    choices(q) {
+      const { S, events, profiles } = st();
+      const me = q.as || node.selfId?.() || node.identity.id, defN = new Map(node.catalog().list().map(d => [d.id, d.name]));
+      const name = (id) => (!id ? '—' : id.startsWith('pool:') ? id : profiles.get(id)?.display_name || profiles.get(id)?.handle || id.slice(0, 10));
+      const hname = (hid) => { const h = S.holdings.get(hid); return h ? (h.title || defN.get(h.def.id) || h.def.id) : hid.slice(0, 8); };
+      const wants = (o) => (o.want?.length ? o.want.map(w => `${w.units}× ${defN.get(w.def.id || w.def) || w.def.id || w.def}`).join(' + ') : o.price === 0 ? 'gift' : '');
+      const live = (o) => o.open && o.expires_at >= S.as_of;
+      const offer = (o) => ({ v: o.id, l: `${hname(o.holding)} ×${o.units_left} from ${name(o.seller)}${wants(o) ? ` — for ${wants(o)}` : ''}`, g: o.seller === me ? 'mine' : 'others' });
+      const persons = [...S.persons.values()].filter(p => !p.left).map(p => ({ v: p.id, l: `${name(p.id)}${profiles.get(p.id)?.region ? ` · ${profiles.get(p.id).region}` : ''}${p.id === me ? ' (me)' : ''}`, g: p.start_paid ? 'members' : 'newcomers' }))
+        .sort((a, b) => a.l.localeCompare(b.l));
+      const groups = [...profiles.values()].filter(p => p.schema && /group/.test(p.schema)).map(p => ({ v: `group:${p.name}`, l: p.display_name || p.name, g: 'groups' }));
+      const regions = [...new Set([...S.persons.values()].map(p => profiles.get(p.id)?.region).filter(Boolean))].sort();
+      const pools = ['global', ...regions].map(r => ({ v: `pool:${r}`, l: `common pool ${r}`, g: 'pools' }));
+      const newcomers = [...new Set([...S.pending_vouches.keys(), ...[...S.persons.values()].filter(p => !p.start_paid).map(p => p.id)])].filter(id => id !== me)
+        .map(id => ({ v: id, l: name(id), g: 'awaiting vouches' }));
+      const goods = [...S.holdings.values()].filter(h => !h.revoked && h.gsp === 'good');
+      return plain({
+        offers: [...S.offers.values()].filter(live).map(offer),
+        my_offers: [...S.offers.values()].filter(o => live(o) && o.seller === me).map(offer),
+        rings: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of)
+          .map(r => ({ v: r.id, l: r.legs.map(l => `${name(l.from)} → ${name(l.to)}: ${hname(l.holding)} ×${l.units}`).join(' · '), g: r.parties.includes(me) ? (r.signed.includes(me) ? 'signed by me' : 'waiting for me') : 'others' })),
+        proposals: [...S.proposals.values()].filter(p => p.status === 'open').map(p => ({ v: p.id, l: `${p.body.title || p.kind} — ${p.kind.replace(/_/g, ' ')}, closes ${String(p.closes_at).slice(0, 10)}`, g: p.region || 'global' })),
+        trades: [...S.trades.values()].filter(t => (t.buyer === me && !t.rated.buyer) || (t.seller === me && !t.rated.seller)).reverse().slice(0, 200)
+          .map(t => ({ v: t.id, l: `${String(t.at).slice(0, 10)} ${hname(t.holding)} ×${t.units} ${t.buyer === me ? `from ${name(t.seller)}` : `to ${name(t.buyer)}`}`, g: 'not rated yet' })),
+        persons, newcomers, pools, groups,
+        targets: [...pools, ...groups, ...persons.filter(p => p.v !== me)],
+        fund_targets: [...[...S.holdings.values()].filter(h => h.gsp === 'promise' && !h.revoked && !h.fulfilled && !h.defaulted).map(h => ({ v: h.id, l: `${hname(h.id)} by ${name(h.author)}`, g: 'projects' })), ...pools, ...groups, ...persons],
+        stations: stationsList(events, profiles).map(x => ({ v: x.id, l: `${x.name}${x.region ? ` · ${x.region}` : ''}`, g: 'stations' })),
+        attest: goods.filter(h => !h.minted && h.author !== me && !h.attests.has(me)).map(h => ({ v: h.id, l: `${hname(h.id)} ×${h.units} by ${name(h.author)} (${h.attests.size} attests)`, g: 'waiting for attests' })),
+        pool_holdings: [...S.holdings.values()].filter(h => !h.revoked).flatMap(h => [...h.owners].filter(([o, u]) => o.startsWith('pool:') && u > 0).map(([o, u]) => ({ v: h.id, l: `${hname(h.id)} ×${u}`, g: o }))),
+        goods: goods.filter(h => (h.owners.get(me) || 0) > 0 || [...h.owners.keys()].some(o => o.startsWith('pool:'))).map(h => ({ v: h.id, l: `${hname(h.id)} (${h.units} in circulation)`, g: (h.owners.get(me) || 0) > 0 ? 'mine' : 'in the pools' })),
+        deliveries: [...(S.deliveries?.values() || [])].filter(d => ['owed', 'late', 'picked_up'].includes(d.status) && [d.from, d.to, d.courier, d.station].includes(me) || ['owed', 'late'].includes(d.status) && !d.courier)
+          .map(d => ({ v: d.id, l: `${d.name || hname(d.holding)} ×${d.units}: ${name(d.from)} → ${name(d.to)} (${d.status}${d.via ? `, ${d.via}` : ''})`, g: [d.from, d.to, d.courier].includes(me) ? 'mine' : 'open for a courier' })),
+        rule_paths: changeableRules(S.rules).map(r => ({ v: r.path, l: `${r.path} = ${JSON.stringify(r.value)}${r.bounds ? ` (${r.bounds.join('..')})` : ''}`, g: r.path.split('.')[0] })),
+      });
     },
     proposals() {
       const { S } = st();
@@ -293,6 +370,15 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+    // { stream: true }: the 8B's answer as it is written — NDJSON lines { partial } (at most ~1.4/s), then { done } or { error }
+    const streamed = async (b, fn) => {
+      if (!b.stream) return send(200, await fn(null));
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+      let last = 0, pending = null;
+      const onText = (t) => { pending = t; if (Date.now() - last >= 700) { last = Date.now(); res.write(JSON.stringify({ partial: t }) + '\n'); pending = null; } };
+      try { const r = await fn(onText); if (pending) res.write(JSON.stringify({ partial: pending }) + '\n'); res.end(JSON.stringify({ done: r }) + '\n'); }
+      catch (e) { res.end(JSON.stringify({ error: String(e.message || e) }) + '\n'); }
+    };
     try {
       const q = Object.fromEntries(url.searchParams);
       const p = url.pathname;
@@ -307,8 +393,12 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/histogram') return send(200, V.histogram(q));
         if (p === '/api/barter') return send(200, V.barter(q));
         if (p === '/api/proposals') return send(200, V.proposals());
+        if (p === '/api/choices') return send(200, V.choices(q));
+        if (p === '/api/project-tree') return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(q.template || '') }, { shares: Math.max(1, Math.min(10000, Number(q.shares) || 1)), start: q.start || new Date().toISOString() }) || { error: 'this template names no product to make' });
         if (p === '/api/projects') return send(200, V.projects());
+        if (p === '/api/project-templates') return send(200, plain(projectTemplates(node.state().S)));
         if (p === '/api/events') return send(200, V.events(q));
+        if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all === '1' }));
         if (p === '/api/network') return send(200, V.network());
         if (p === '/api/llm') return send(200, await V.llm());
         if (p.startsWith('/api/swap/')) {
@@ -337,16 +427,22 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         }
         const file = path.join(WEB, p === '/' ? 'index.html' : path.normalize(p).replace(/^([/\\])+/, ''));
         if (!file.startsWith(WEB) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(404, { error: 'not found' });
-        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+        // no-cache: a page and its script always come from the same node version (user 2026-12-09: an old page kept a bug)
+        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
         return fs.createReadStream(file).pipe(res);
       }
       if (req.method === 'POST') {
         const b = await body(req);
+        if (p === '/api/peer/events' && node.demo) return send(200, node.peerReceive(b.events));
         if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
+        if (p === '/api/demo/advance' && node.demo) return send(200, node.advance(b));
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
-        if (p === '/api/profile') return send(200, node.saveMyProfile(b));
+        if (p === '/api/profile') { const { as: _as, ...patch } = b; return send(200, node.saveMyProfile(patch)); }
         if (p === '/api/assistant') return send(200, await V.assistant(b));
-        if (p === '/api/project-plan') return send(200, await V.projectPlan(b));
+        if (p === '/api/offer-draft') return send(200, await V.offerDraft(b));
+        if (p === '/api/swap-draft') return send(200, await V.swapDraft(b));
+        if (p === '/api/proposal-draft') return streamed(b, (onText) => V.proposalDraft(b, onText));
+        if (p === '/api/project-plan') return streamed(b, (onText) => V.projectPlan(b, onText));
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));
@@ -361,6 +457,10 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       return send(e.status || 400, { error: String(e.message || e) });
     }
   });
+  // the OCI 8B answers in minutes (llm.mjs: up to 30): Node's default 5-minute requestTimeout dropped the browser's
+  // request mid-answer ("Failed to fetch", user 2026-12-09) — allow 35 minutes
+  server.requestTimeout = 35 * 60_000;
+  server.timeout = 0;
   server.listen(port, host);
   return server;
 }

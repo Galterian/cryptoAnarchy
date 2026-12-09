@@ -39,7 +39,7 @@ export const icon = (name, cls = '') => P[name] ? `<svg class="ic ${cls}" viewBo
 
 // the tabs: an icon and a colour each
 const TABS = { wallet: ['wallet', '#e0b44c'], market: ['market', '#3987e5'], barter: ['rings', '#9b6ee8'], map: ['map', '#2bb3a3'], histogram: ['histogram', '#e57a39'],
-  pools: ['pools', '#3fa7e5'], projects: ['projects', '#3fae6a'], governance: ['governance', '#d9a426'], network: ['network', '#8f8e86'] };
+  stats: ['histogram', '#3fa7e5'], pools: ['pools', '#3fa7e5'], projects: ['projects', '#3fae6a'], governance: ['governance', '#d9a426'], network: ['network', '#8f8e86'] };
 for (const a of document.querySelectorAll('#tabs a')) {
   const k = a.getAttribute('href').slice(1), t = TABS[k];
   if (!t) continue;

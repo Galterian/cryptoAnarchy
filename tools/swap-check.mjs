@@ -55,7 +55,8 @@ const total = (S) => [...S.holdings.values()].map(h => [...h.owners.values()].re
   ok(invariant(S).drift === 0, 'invariant drift 0');
   ok(personView(S, b.id).swaps.length === 1, 'the swap shows in my person view');
 }
-// 2. tolerance: 1200 for 2400 → rejected, nothing moves; 2400 for 2600 (8 %) passes, 15 % limit
+// 2. tolerance: 1200 for 2400 → rejected, nothing moves; the pool gives at most +5 % over what it gets (rules 1.5.0
+//    trade.station_tolerance_pct): 2400 for 2650 refused, 2400 for 2400 passes; I may give more, within ±15 %
 {
   const { w, b, H, fold } = setup();
   w.emit('ana', 'give', { holding: H.eggs, units: 6, to: POOL });
@@ -65,7 +66,13 @@ const total = (S) => [...S.holdings.values()].map(h => [...h.owners.values()].re
   ok(/tolerance/.test(why(S, bad)) && units(S, H.honey, b.id) === 6 && units(S, H.eggs, POOL) === 6, `outside tolerance → rejected, nothing moves (${why(S, bad)})`);
   const near = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 2 }], want: [{ def: G('good_eggs_dozen'), units: 4 }, { def: G('good_bread_loaf'), units: 1 }] });
   S = fold();
-  ok(!why(S, near) && units(S, H.breadA, b.id) === 1, `2400 for 2650 (≈ 9 %) is within ±15 % (${why(S, near)})`);
+  ok(/at most \+5%/.test(why(S, near)) && units(S, H.honey, b.id) === 6 && !units(S, H.breadA, b.id), `2400 for 2650: the pool would give ≈ 10 % more → refused (${why(S, near)})`);
+  const even = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 2 }], want: [{ def: G('good_eggs_dozen'), units: 4 }] });
+  S = fold();
+  ok(!why(S, even) && units(S, H.eggs, b.id) === 4, `2400 for 2400 passes (${why(S, even)})`);
+  const more = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 1 }], want: [{ def: G('good_eggs_dozen'), units: 1 }, { def: G('good_bread_loaf'), units: 2 }] });
+  S = fold();
+  ok(!why(S, more) && units(S, H.breadA, b.id) === 2, `I give 1200 for 1100 (≈ 9 % more to the pool): passes (${why(S, more)})`);
   const strict = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 1 }], want: [{ def: G('good_eggs_dozen'), units: 2 }], tolerance_pct: 40 });
   ok(/tolerance_pct/.test(why(fold(), strict)), 'a tolerance above the rule is refused');
 }
@@ -91,12 +98,12 @@ const total = (S) => [...S.holdings.values()].map(h => [...h.owners.values()].re
   const { w, b, c, H, fold } = setup();
   w.emit('ana', 'give', { holding: H.breadA, units: 10, to: POOL });
   w.emit('cveta', 'offer', { holding: H.bread, units: 5, per: 5, want: [{ def: G('good_honey_jar'), units: 1 }] });
-  const sw = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 2 }], want: [{ def: G('good_bread_loaf'), units: 10 }] });
+  const sw = w.emit('boris', 'swap', { give: [{ holding: H.honey, units: 2 }], want: [{ def: G('good_bread_loaf'), units: 9 }] });
   const S = fold();
   ok(!why(S, sw), `mixed swap applied (${why(S, sw)})`);
-  ok(units(S, H.bread, b.id) === 5 && units(S, H.breadA, b.id) === 5 && units(S, H.honey, c.id) === 1 && units(S, H.honey, POOL) === 1, 'offer + pool, leftover honey stored');
+  ok(units(S, H.bread, b.id) === 5 && units(S, H.breadA, b.id) === 4 && units(S, H.honey, c.id) === 1 && units(S, H.honey, POOL) === 1, 'offer + pool, leftover honey stored');
   const r = S.swaps.get(sw._h);
-  ok(r.pool_in === 1200 && r.pool_out === 1250 && r.got.length === 2 && r.gave.length === 2, `pool 1200 in / 1250 out (${r.pool_in}/${r.pool_out})`);
+  ok(r.pool_in === 1200 && r.pool_out === 1000 && r.got.length === 2 && r.gave.length === 2, `pool 1200 in / 1000 out (${r.pool_in}/${r.pool_out})`);
 }
 // 6. an offer outside tolerance is skipped for the pool
 {

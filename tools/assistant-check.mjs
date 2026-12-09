@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { foldLedger } from '../src/economy.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { propose, context } from '../src/assistant.mjs';
-import { deviceSigner, authHeaders, llmConfig } from '../src/llm.mjs';
+import { deviceSigner, authHeaders, llmConfig, askJson } from '../src/llm.mjs';
+import { draftOffer } from '../src/offer-draft.mjs';
+import { draftSwap } from '../src/swap-draft.mjs';
+import { draftProposal, marketFacts } from '../src/proposal-draft.mjs';
 import { loadOrCreateIdentity, rawPublicKeyFromId } from '../src/identity.mjs';
 import { createWorld } from './world.mjs';
 
@@ -83,6 +86,87 @@ ok(!authHeaders({ signer }, 'POST', 'http://127.0.0.1:8096/v1/chat/completions',
 const cfg = llmConfig(home, {});
 ok(cfg.url === 'http://127.0.0.1:8096' && cfg.fallback?.url === 'https://ca.92-5-138-121.sslip.io/llm-big', `desktop: local 8B first, OCI gate as fallback (${cfg.url} → ${cfg.fallback?.url})`);
 ok(llmConfig(home, { CA_MOBILE: '1' }).url === 'https://ca.92-5-138-121.sslip.io/llm-big', 'phone: the OCI gate');
+// the 1.7B (user 2026-12-09: "Use 1.7B for helping me generate my offer"): local :8095 first, the OCI gate's /llm next
+const sm = llmConfig(home, {}, { tier: 'small' });
+ok(sm.url === 'http://127.0.0.1:8095' && sm.fallback?.url === 'https://ca.92-5-138-121.sslip.io/llm' && sm.model === 'qwen3-1.7b' && sm.signer?.id === id.id, `1.7B: local first, OCI /llm as fallback (${sm.url} → ${sm.fallback?.url})`);
+ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92-5-138-121.sslip.io/llm', 'phone: the 1.7B through the OCI gate');
+{
+  // it picks (c1 good, c9 made up); the node makes the units fair: 20 loaves × 3 gL vs a 24 gL repair → bundles of 8
+  const bread = [...S.holdings.values()].find(h => h.def.id === 'good_bread_loaf').id;
+  let asked = null;
+  const small = async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ pick: ['c1', 'c9'], why: 'you wish for a bicycle repair' }) } }] }), text: async () => '' }; };
+  const r = await draftOffer({ S, person: a.id, catalog, holding: bread, text: 'my bike', cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: small });
+  ok(r.source === '1.7b' && r.problems.some(p => /c9/.test(p)) && /c1: svc_bicycle_repair/.test(asked.messages[1].content) && asked.model === 'qwen3-1.7b', `the 1.7B picked from the candidates; a made-up pick dropped (${r.problems})`);
+  ok(r.draft.per === 8 && r.draft.units === 16 && r.draft.want[0].def.id === 'svc_bicycle_repair' && r.draft.want[0].units === 1 && r.fair && r.pct === 0, `fair by computation: 8 loaves per repair, 16 offered (${JSON.stringify(r.draft)})`);
+  const down = async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); };
+  const m = await draftOffer({ S, person: a.id, catalog, holding: bread, cfg: { url: 'http://127.0.0.1:1', tier: 'small', timeoutMs: 1000 }, fetchImpl: down });
+  ok(m.source === 'matcher' && /1.7B: ECONNREFUSED/.test(m.llm_error) && m.draft.want[0].def.id === 'svc_bicycle_repair' && m.fair, `no 1.7B: my wish by rule, still fair (${m.llm_error})`);
+  ok((await draftOffer({ S, person: b.id, catalog, holding: bread })).error === 'no free units of it (open offers hold them)', 'only my own free units are drafted');
+}
+// the station proposes my swap via the 1.7B (user 2026-12-09: "the station will always propose you near by 2-3%" …
+// "via 1.7B" … "ok, let it be +- 5% on the station"): it picks what the pool holds; the numbers keep it within ±5 %
+{
+  const w2 = createWorld();
+  const [x, y] = ['ana', 'boris'].map(w2.person);
+  const R2 = JSON.parse(JSON.stringify(rules)); Object.assign(R2.versions.at(-1).data.start_pack, { genesis: [x.id, y.id] }); R2.versions.at(-1).data.goods.attest_required = 0;
+  w2.emit('ana', 'person_join', {}, { loc: SOF }); w2.emit('boris', 'person_join', {}, { loc: SOF });
+  const bread = w2.emit('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_bread_loaf' }, units: 9 }, { loc: SOF })._h;
+  const honey = w2.emit('boris', 'gsp_register', { def: { repo: 'goods', id: 'good_honey_jar' }, units: 10 }, { loc: SOF })._h;
+  w2.emit('boris', 'give', { holding: honey, units: 10, to: 'pool:BG-22' }, { loc: SOF });
+  const fold2 = () => foldLedger(w2.events, { rules: R2, catalog, asOf: w2.now() });
+  const S2 = fold2();
+  let asked = null;
+  const small = async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ pick: ['c1'], why: 'honey for your bread' }) } }] }), text: async () => '' }; };
+  const r = await draftSwap({ S: S2, person: x.id, catalog, give: [{ holding: bread, units: 9 }], text: 'something sweet', cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: small });
+  ok(r.source === '1.7b' && /c1: good_honey_jar/.test(asked?.messages[1].content || '') && /public barter station/.test(asked?.messages[0].content || ''), `the station's 1.7B picks from what the pool holds (${r.error || r.why})`);
+  ok(r.draft?.give[0].units === 8 && r.draft.want[0].def.id === 'good_honey_jar' && r.draft.want[0].units === 2 && r.pct === 0 && r.tolerance_pct === 5 && r.problems.some(p => /9 → 8/.test(p)),
+    `9 loaves (2700) do not fit 2 jars (2400, −11 %): it proposes 8 for 2, even (${JSON.stringify(r.draft)} ${r.problems})`);
+  const sw = w2.emit('ana', 'swap', r.draft, { loc: SOF });
+  ok(!fold2().rejected.some(e => e.hash === sw._h), 'the proposal is a valid swap');
+  const m = await draftSwap({ S: S2, person: x.id, catalog, give: [{ holding: bread, units: 4 }] });
+  ok(m.source === 'station' && m.draft.want[0].units === 1 && m.pct === 0 && m.get_value <= m.give_value * 1.05, `no 1.7B: the station's rule, within ±5 % (${m.pct} %)`);
+}
+// a governance proposal from the 8B's analysis of the market and people's needs (user 2026-12-09): the facts are the
+// node's, the proposal is checked by the fold's proposal rules; what does not pass stays a text proposal
+{
+  const f = marketFacts(S, a.id);
+  ok(f.members === 2 && f.scarce.some(x => x.id === 'svc_bicycle_repair' && x.wishers === 1) && f.scarce.some(x => x.id === 'good_bread_loaf'), `the facts: what is wished more than offered (${f.scarce.map(x => x.id)})`);
+  let asked = null;
+  const big = (answer) => async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }), text: async () => '' }; };
+  const cfg8 = { url: 'http://127.0.0.1:8096', model: 'qwen3-8b', timeoutMs: 5000 };
+  const r1 = await draftProposal({ S, person: a.id, catalog, text: 'barters are too strict', cfg: cfg8, fetchImpl: big({ analysis: ['bread is wished, repairs are scarce'], kind: 'rule_change', title: 'Wider barter tolerance', text: 'Let barters be ±20 %.', path: 'trade.barter_tolerance_pct', value: 20, risks: ['more greed'], questions: ['How strict is too strict?'] }) });
+  ok(r1.source === '8b' && r1.draft.kind === 'rule_change' && r1.draft.path === 'trade.barter_tolerance_pct' && r1.draft.value === 20 && r1.analysis.length === 1 && r1.risks.length === 1 && r1.questions.length === 1 && !r1.problems.length,
+    `the 8B's rule change passes the fold's checks (${r1.problems})`);
+  ok(/Changeable rules/.test(asked.messages[1].content) && /barters are too strict/.test(asked.messages[1].content) && /Wanted more than offered/.test(asked.messages[1].content), 'the 8B reads the facts, the rules it may change and my text');
+  const r2 = await draftProposal({ S, person: a.id, catalog, cfg: cfg8, fetchImpl: big({ analysis: [], kind: 'rule_change', title: 'Vote off', text: 'Lower the pass line.', path: 'governance.vote_max', value: 2 }) });
+  ok(r2.draft.kind === 'text' && /governance.vote_max = 2/.test(r2.draft.text) && r2.problems.some(p => /not a changeable rule/.test(p)), `a protected rule: kept as a text proposal, the problem said (${r2.problems})`);
+  const r3 = await draftProposal({ S, person: a.id, catalog, cfg: cfg8, fetchImpl: big({ analysis: [], kind: 'monthly_package', title: 'Bread for all', text: 'Each member gets bread.', items: [{ def: 'good_bread_loaf', units: 4 }, { def: 'good_caviar', units: 1 }] }) });
+  ok(r3.draft.kind === 'monthly_package' && r3.draft.items.length === 1 && r3.draft.items[0].def.id === 'good_bread_loaf' && r3.problems.some(p => /good_caviar/.test(p)), `a package item not in the catalog is dropped (${r3.problems})`);
+  const down = async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); };
+  const r4 = await draftProposal({ S, person: a.id, catalog, cfg: { url: 'http://127.0.0.1:1', timeoutMs: 1000 }, fetchImpl: down });
+  ok(r4.source === 'facts' && r4.draft.kind === 'text' && r4.draft.title && r4.analysis.length >= 1 && /ECONNREFUSED/.test(r4.llm_error), `no 8B: the facts and a text proposal from the strongest finding (${r4.draft.title})`);
+}
+// the 8B's findings so far (user 2026-12-09: "can you show the 8B findings so far, or they needs to be served at the
+// end?"): the answer streams (SSE), each piece is reported, the end is parsed as before; the page repairs cut-off JSON
+{
+  const pieces = ['{"analysis":["eggs are ', 'missing"],"title":"More ', 'eggs","kind":"text","text":"Ask the farms."}'];
+  const sse = pieces.map(t => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`);
+  // a chunk boundary inside a line, and inside a 2-byte character
+  const bytes = Buffer.from(sse.join('') + 'data: [DONE]\n\n', 'utf8');
+  const chunks = [bytes.subarray(0, 37), bytes.subarray(37, 120), bytes.subarray(120)];
+  let asked = null; const seen = [];
+  const streaming = async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, chunks: async function* () { for (const c of chunks) yield c; } }; };
+  const r = await askJson({ url: 'http://127.0.0.1:8096', model: 'qwen3-8b', timeoutMs: 5000 }, { system: 's', user: 'u', onText: (t) => seen.push(t), fetchImpl: streaming });
+  ok(asked.stream === true && seen.length === 3 && seen[0] === pieces[0] && r.json?.title === 'More eggs' && r.json.analysis[0] === 'eggs are missing', `streamed: ${seen.length} pieces reported as they came, the whole answer parsed (${r.error || r.json?.title})`);
+  const plainAns = async () => ({ ok: true, status: 200, chunks: async function* () { yield Buffer.from(JSON.stringify({ choices: [{ message: { content: '{"x":1}' } }] })); } });
+  ok((await askJson({ url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, { system: 's', user: 'u', onText: () => {}, fetchImpl: plainAns })).json?.x === 1, 'a server that ignores stream: its plain answer still parses');
+  const src = fs.readFileSync(path.join(here, '..', 'web', 'app.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function partialJson('), src.indexOf('\n}\n', src.indexOf('function partialJson(')) + 2);
+  const partialJson = new Function(`${fn}; return partialJson;`)();
+  const p1 = partialJson('{"analysis":["eggs are missing","bread is fi'), p2 = partialJson('{"title":"Eggs","steps":["a","b"],"nee'), p3 = partialJson('noise {"a":{"b":[1,2');
+  ok(p1?.analysis?.length === 2 && p1.analysis[1] === 'bread is fi' && p2?.title === 'Eggs' && p2.steps.length === 2 && p3?.a?.b?.length === 2 && partialJson('nothing') === null,
+    `the page reads JSON cut off mid-way (${JSON.stringify([p1, p2, p3])})`);
+}
 fs.rmSync(home, { recursive: true, force: true });
 
 console.log(fails ? `${fails}/${checks} assistant checks FAILED` : `all assistant checks passed (${checks})`);

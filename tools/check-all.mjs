@@ -18,7 +18,28 @@ const run = (label, file, cwd = core, args = []) => {
   if (r.status) { failed++; console.log(`FAIL ${label}\n${r.stdout}${r.stderr}`); } else console.log(`ok   ${label}: ${last}`);
 };
 
-for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'swap-check', 'station-check', 'chain-check', 'store-check', 'live-check', 'repos-check']) run(f, path.join(here, `${f}.mjs`));
+// every script parses (user 2026-12-09: bin/ca.mjs broke on a lost backslash that no oracle loads)
+{
+  const files = ['bin', 'src', 'tools', 'tools/android', 'web'].flatMap(d => fs.readdirSync(path.join(core, d)).filter(f => /\.(mjs|js)$/.test(f)).map(f => path.join(core, d, f)));
+  const bad = files.filter(f => spawnSync(process.execPath, ['--check', f], { encoding: 'utf8' }).status);
+  if (bad.length) { failed++; console.log(`FAIL syntax: ${bad.map(f => path.relative(core, f)).join(', ')}`); } else console.log(`ok   syntax: ${files.length} scripts parse`);
+}
+// the page's click actions fire on any element inside a [data-<action>] (web/app.js onData): a container attribute of
+// the same name hijacks every click in it (user 2026-12-09: the act form's select collapsed — its host had data-home)
+{
+  const app = fs.readFileSync(path.join(core, 'web', 'app.js'), 'utf8'), html = fs.readFileSync(path.join(core, 'web', 'index.html'), 'utf8');
+  const actions = new Set([...app.matchAll(/onData\('([a-z]+)'/g), ...app.matchAll(/ACTIONS\.([a-z]+) =/g)].map(m => m[1]));
+  const clash = [...new Set([...html.matchAll(/ data-([a-z]+)=/g)].map(m => m[1]))].filter(a => actions.has(a));
+  if (clash.length) { failed++; console.log(`FAIL web: index.html data-${clash.join(', data-')} is also a click action`); } else console.log(`ok   web: no page attribute is a click action (${actions.size} actions)`);
+}
+// no act field asks to type an id or a hash: they are dropdowns filtered by typing (user 2026-12-09: "never put an edit
+// like voucher (hash) … anything that is hard to type")
+{
+  const app = fs.readFileSync(path.join(core, 'web', 'app.js'), 'utf8');
+  const typed = [...app.matchAll(/\[\s*'[a-z_]+',\s*'([^']*(?:\(hash\)|hash\)|person id|delivery id|\(id[ ,)][^']*))'/g)].map(m => m[1]);
+  if (typed.length) { failed++; console.log(`FAIL web: act fields ask to type an id or hash: ${typed.join(' · ')}`); } else console.log('ok   web: no act field asks to type an id or a hash');
+}
+for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'swap-check', 'station-check', 'chain-check', 'peer-check', 'store-check', 'live-check', 'repos-check']) run(f, path.join(here, `${f}.mjs`));
 run('defs-sync --check (data repo tools pinned)', path.join(here, 'defs-sync.mjs'), core, ['--check']);
 run('repo-sync --check (Profiles/HashGraph tools pinned)', path.join(here, 'repo-sync.mjs'), core, ['--check']);
 

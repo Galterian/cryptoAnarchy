@@ -4,6 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectPlanView, projectTemplates, openRingChains } from '../src/economy.mjs';
+import { plannedTree } from '../src/project-tree.mjs';
 import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
@@ -12,12 +14,14 @@ import { demoRecords } from './publish/demo-publish.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
-import { createCatalog } from '../src/catalog.mjs';
+import { createCatalog, loadCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
 import os from 'node:os';
 import { openNode } from '../src/node.mjs';
 import { verifyEvent } from '../src/events.mjs';
-import { validatePlan, templatePlan } from '../src/project-plan.mjs';
+import { validatePlan, templatePlan, planProject } from '../src/project-plan.mjs';
+import { suggestions } from '../src/matcher.mjs';
+import { suitedObligations } from '../src/obligations.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baseRules = JSON.parse(fs.readFileSync(path.join(here, '..', 'rules', 'economy.json'), 'utf8'));
@@ -184,7 +188,7 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   const burn = w.emit('ana', 'burn', { holding: oa.id, units: 1 });
   const self = w.emit('ana', 'redeem', { holding: oa.id, units: 1 });
   S = fold();
-  ok(/not transferable/.test(why(S, give)) && /not transferable/.test(why(S, offer)), 'an obligation is not given or offered away');
+  ok(/not transferable/.test(why(S, give)) && /only for other infrastructure work/.test(why(S, offer)), `an obligation is never given away, nor bartered for anything but infrastructure work (${why(S, offer)})`);
   ok(/not thrown away/.test(why(S, burn)), 'an obligation is not simply burned');
   ok(/confirms the work/.test(why(S, self)), 'an obligation needs someone to confirm the work');
   const before = S.ratings.raw.get(a.id).infrastructure;
@@ -268,12 +272,15 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   S = fold();
   ok(/holds only 0/.test(why(S, notThere)), 'a pickup where it is not is refused');
   ok(why(S, asRedeem) !== '' && !why(S, pack), `a take-home is acked as {pickup} (${why(S, pack)})`);
-  ok(units(S, bike, b.id) === 1 && !S.stock.get(bike).get(st.id), 'the bicycle left the shelf; Boris keeps its voucher');
+  // the station's voucher (rules goods.pickup_reissue): Boris's units burn, the station issues him its own, made from the old one
+  const bike2 = `${pack._h}:r`, nb = S.holdings.get(bike2);
+  ok(units(S, bike, b.id) === 0 && units(S, bike2, b.id) === 1 && nb?.author === st.id && nb.minted && nb.made_from[0].holding === bike && !S.stock.get(bike).get(st.id), 'the bicycle left the shelf; Boris’s voucher burned and the station issued him its own');
+  ok(S.pickups.find(p => p.id === pu._h)?.reissued === bike2 && provenanceTree(S, bike2).inputs[0]?.holding === bike && voucherTrace(S, bike2).steps[0].what.includes('issued by the station'), 'traceable: the new voucher’s tree goes back to the old one');
   // … and re-trades it later: he hands it in at the station for honey
-  const sw3 = w.emit('boris', 'swap', { give: [{ holding: bike, units: 1 }], want: [{ def: G('good_honey_jar'), units: 4 }], station: st.id });
+  const sw3 = w.emit('boris', 'swap', { give: [{ holding: bike2, units: 1 }], want: [{ def: G('good_honey_jar'), units: 4 }], station: st.id });
   w.emit('station', 'station_ack', { swap: sw3._h }, { other_parent: sw3._h });
   S = fold();
-  ok(units(S, bike, b.id) === 0 && S.stock.get(bike).get(st.id) === 1 && units(S, honey, b.id) === 4, `re-traded later: the bicycle is on the shelf again (${why(S, sw3)})`);
+  ok(units(S, bike2, b.id) === 0 && S.stock.get(bike2).get(st.id) === 1 && units(S, honey, b.id) === 4, `re-traded later: the bicycle is on the shelf again (${why(S, sw3)})`);
   ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 
@@ -754,6 +761,20 @@ for (const on of [true, false]) {
   ok(plan.shares === 10 && plan.days === 30, `shares clamped to the template's party (${plan.shares}), days to 30 (${plan.days})`);
   ok(plan.asks.length === 1 && plan.asks[0].def.id === 'svc_project_work_hour', `unknown and half units dropped (${problems.join('; ')})`);
   ok(plan.asks[0].units === 15 && plan.fair, `20 work hours (≈ 273.80 gL) for a 200 gL share scaled to ${plan.asks[0].units} h (≈ ${plan.ask_value / 100} gL)`);
+  // what the 8B needs in addition (user 2026-12-09: "Make the 8B report what he needs in addition. To do as much as he can")
+  ok(plan.needs.some(n => n.kind === 'catalog' && /good_unicorn/.test(n.what)), 'an ask that is not in the catalog is kept as a need');
+  const nq = validatePlan({ template: 'prj_school_garden', asks: [], needs: [{ what: 'a rotavator', kind: 'tool', why: 'to dig the beds' }, { what: 'x', kind: 'dragon' }, 'the school director agrees'],
+    questions: ['How big is the yard?', ''], assumptions: ['about 200 m² of yard'] }, { catalog }).plan;
+  ok(nq.needs.length === 3 && nq.needs[0].kind === 'tool' && nq.needs[1].kind === 'information' && nq.needs[2].what === 'the school director agrees' && nq.questions.length === 1 && nq.assumptions.length === 1,
+    `needs (an unknown kind → information), questions and assumptions are carried (${JSON.stringify(nq.needs)})`);
+  {
+    const answer = { template: 'prj_school_playground', title: 'Playground at school 12', shares: 8, asks: [{ def: 'svc_project_work_hour', units: 15 }], steps: ['Measure the yard', 'Build'], questions: ['Who owns the yard?'], needs: [{ what: 'a welder', kind: 'skill' }] };
+    const fake = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }), text: async () => '' });
+    const r = await planProject({ catalog, text: 'a playground for the school', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: fake });
+    ok(r.source === '8b+template' && r.plan.template.id === 'prj_school_garden' && r.plan.steps[0] === 'Measure the yard' && r.plan.questions[0] === 'Who owns the yard?' &&
+      r.plan.needs.some(n => n.kind === 'skill') && r.plan.needs.some(n => n.kind === 'catalog' && /prj_school_playground/.test(n.what)),
+      `an unknown template: the 8B's steps, questions and needs are kept on the nearest template, the missing template a need (${r.source} ${r.plan?.template?.id})`);
+  }
   const tp = validatePlan(templatePlan({ catalog, text: 'a garden for the school kids' }), { catalog }).plan;
   ok(tp.template.id === 'prj_school_garden' && tp.asks[0].units === 15, 'no 8B: the template that matches the idea, work hours worth a share');
   const { w, fold } = setup();
@@ -820,6 +841,237 @@ for (const on of [true, false]) {
   const later = w.emit('ana', 'give', { holding: bread, units: 4, to: b.id });
   const S = fold();
   ok(why(S, early) === 'not enough free units' && !why(S, later) && units(S, bread, b.id) === 4, `units in an open offer are held; once it expired they are free (${why(S, later)})`);
+}
+
+// 24. suggestions I can act on (user 2026-12-09: "I see none that is not 'I lack what it wants'"): the take shrinks to
+//     the bundles my free vouchers cover (an open offer holds its units); when none fits, one of mine is proposed
+{
+  const { w, a, fold } = setup();
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 2 }, { loc: SOF })._h;
+  w.emit('ana', 'gsp_register', { def: G('good_potato_kg'), units: 10 }, { loc: SOF });
+  w.emit('ana', 'offer', { holding: bread, units: 1, want: [{ def: G('good_ketchup'), units: 1 }] });     // holds 1 of the 2 loaves
+  const eggs = w.emit('boris', 'gsp_register', { def: G('good_eggs_dozen'), units: 6 }, { loc: SOF })._h;
+  w.emit('boris', 'offer', { holding: eggs, units: 6, want: [{ def: G('good_bread_loaf'), units: 1 }] });
+  const honey = w.emit('cveta', 'gsp_register', { def: G('good_honey_jar'), units: 2 }, { loc: SOF })._h;
+  w.emit('cveta', 'offer', { holding: honey, units: 2, want: [{ def: G('good_tomato_kg'), units: 3 }] });
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 6 });
+  w.emit('ana', 'wish', { def: G('good_honey_jar'), units: 1 });
+  const S = fold();
+  const sg = suggestions(S, a.id, {});
+  const e = sg.find(x => x.wish === 'good_eggs_dozen'), h = sg.find(x => x.wish === 'good_honey_jar');
+  ok(e?.affordable && e.units === 1 && e.wished === 6 && e.give[0].units === 1, `eggs: one bundle for my one free loaf, not 6 I cannot give (${JSON.stringify(e && { u: e.units, a: e.affordable })})`);
+  ok(h && !h.affordable && h.counter?.def === 'good_potato_kg' && h.counter.units === 5 && h.counter.value >= 1200, `honey: I lack tomatoes, so 5 kg of my potatoes are offered instead (${JSON.stringify(h?.counter)})`);
+  ok(sg[0].affordable && sg.at(-1) === h, 'what I can take comes first, then the counter-offers');
+}
+
+// 25. my monthly package (user 2026-12-09: "when should the next one come, and what it contains"): the next date,
+//     each item at my share with what the pool holds now, and the obligations I owe
+{
+  const { w, a, b, c, st, fold } = setup();
+  const bread = w.emit('cveta', 'gsp_register', { def: G('good_bread_loaf'), units: 20 })._h;
+  w.emit('cveta', 'give', { holding: bread, units: 6, to: POOL });
+  const prop = w.emit('ana', 'proposal', { kind: 'monthly_package', region: 'BG-22', vote_days: 2,
+    items: [{ def: G('good_bread_loaf'), units: 2 }, { def: G('infra_road_work_hour'), units: 4, obligation: true }] });
+  for (const n of ['boris', 'cveta', 'station']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  w.days(28);
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  const S = fold(), pk = personView(S, a.id).package;
+  const br = pk.items.find(x => !x.obligation), ow = pk.items.find(x => x.obligation);
+  ok(pk.next_at?.startsWith('2027-03-01') && pk.region === 'BG-22' && pk.share === 1, `the next package comes at the next month close (${pk.next_at})`);
+  ok(br.get === 2 && br.pool_has === 0 && br.short === 2 && ow.units === 4, `bread: 2 for me, the pool is empty now → short 2; 4 road-work hours owed (${JSON.stringify(br)})`);
+  ok(pk.owed.length === 1 && pk.owed[0].units === 4 && pk.owed[0].due_by.startsWith('2027-03-01') && pk.value === 2 * 250, `owed now: 4 hours by 2027-03-01; the package is worth its goods (${pk.value})`);
+}
+
+// 26. obligations that suit my profile (user 2026-12-09: "propose obligations suitable for your profile: age, gender,
+//     interests, strong expertise") — never by gender; a company's obligations are not a person's
+{
+  const oc = createCatalog();
+  const ob = (id, tags) => oc.add('infrastructure', { id, name: id, gsp: 'service', ref_value: 1369, unit: 'hour', voucher: 'infrastructure_participation', tags });
+  ob('infra_park_upkeep_hour', ['community_service', 'gardening', 'outdoors', 'physical']);
+  ob('infra_tutoring_duty_hour', ['civic_service', 'teaching', 'math', 'children']);
+  ob('infra_probono_expert_hour', ['community_service', 'expert', 'software', 'accounting']);
+  ob('infra_developer_contribution_m2', ['institutional', 'group', 'construction']);
+  oc.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
+  const prof = { expertise: ['programmer'], interests: ['teaching', 'gardening'], birth_year: 1950 };
+  const r = suitedObligations({ profile: prof, catalog: oc, year: 2027 });
+  ok(r[0].def.id === 'infra_probono_expert_hour' && r[0].why.some(x => /expertise: .*software/.test(x)), `a programmer: pro-bono expert hours first (${r.map(x => x.def.id).join(', ')})`);
+  ok(r.at(-1).def.id === 'infra_park_upkeep_hour' && r.at(-1).why.some(x => /65\+/.test(x)) && !r.some(x => x.def.id === 'infra_developer_contribution_m2') && r.length === 3, 'at 77 the physical park work comes last; only obligation defs, none of a company');
+  const g1 = suitedObligations({ profile: { ...prof, gender: 'female' }, catalog: oc, year: 2027 }), g2 = suitedObligations({ profile: { ...prof, gender: 'male' }, catalog: oc, year: 2027 });
+  ok(JSON.stringify(g1) === JSON.stringify(g2) && JSON.stringify(g1) === JSON.stringify(r), 'gender never changes the ranking');
+  ok(suitedObligations({ catalog: oc, group: true }).map(x => x.def.id).join() === 'infra_developer_contribution_m2', "a company's obligations: the institutional ones");
+  const me = identityFromSeed(Buffer.alloc(32, 7));
+  ok(newPerson(me, { handle: 'ana', birth_year: 1985, gender: 'f', interests: ['music'], expertise: ['law'] }).birth_year === 1985, 'a profile keeps birth_year, gender, interests, expertise');
+  let bad = 0;
+  for (const p of [{ birth_year: 1800 }, { birth_year: 1985.5 }, { interests: 'music' }, { expertise: Array(21).fill('x') }, { gender: 'x'.repeat(33) }]) try { newPerson(me, { handle: 'ana', ...p }); } catch { bad++; }
+  ok(bad === 5, `bad profile fields are refused (${bad}/5)`);
+}
+
+// 27. infrastructure work for infrastructure work only (user 2026-12-09): road-work hours are offered for hours of other
+//     infrastructure work, never for goods; an owed obligation may change hands that way, person to person — whoever
+//     holds it owes the work; never given, never to a pool, never in a station swap or a ring
+{
+  const { w, a, b, c, st, fold } = setup();
+  catalog.add('infrastructure', { id: 'infra_park_upkeep_hour', name: 'Park upkeep (hour)', gsp: 'service', ref_value: 1369, voucher: 'infrastructure_participation' });
+  catalog.add('infrastructure', { id: 'infra_clinic_visit', name: 'Clinic visit', gsp: 'service', ref_value: 3500 });
+  const prop = w.emit('ana', 'proposal', { kind: 'monthly_package', region: 'BG-22', vote_days: 2, items: [{ def: G('infra_road_work_hour'), units: 4, obligation: true }] });
+  for (const n of ['boris', 'cveta', 'station']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  w.days(28);
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  let S = fold();
+  const owes = (who) => [...S.holdings.values()].find(h => h.obligation && h.obligated === who);
+  const oa = owes(a.id), ob = owes(b.id);
+  const road = w.emit('cveta', 'gsp_register', { def: G('infra_road_work_hour'), units: 3 })._h;
+  const bread = w.emit('cveta', 'gsp_register', { def: G('good_bread_loaf'), units: 3 })._h;
+  const forBread = w.emit('cveta', 'offer', { holding: road, units: 1, want: [{ def: G('good_bread_loaf'), units: 2 }] });
+  const breadForRoad = w.emit('cveta', 'offer', { holding: bread, units: 1, want: [{ def: G('infra_road_work_hour'), units: 1 }] });
+  const forVisit = w.emit('cveta', 'offer', { holding: road, units: 1, want: [{ def: G('infra_clinic_visit'), units: 1 }] });
+  const giveAway = w.emit('ana', 'offer', { holding: oa.id, units: 1, price: 0 });
+  // Ana would rather keep the park than the road: she offers 2 of her owed road hours for 2 park-upkeep hours; Boris owes park work
+  const fair = w.emit('ana', 'offer', { holding: oa.id, units: 2, want: [{ def: G('infra_park_upkeep_hour'), units: 1 }] });
+  S = fold();
+  ok(why(S, forBread) === 'infrastructure work is bartered only for other infrastructure work' && why(S, breadForRoad) === why(S, forBread) && why(S, forVisit) === why(S, forBread), `road work for bread, bread for road work, road work for a clinic visit: refused (${why(S, forVisit)})`);
+  ok(/never given away/.test(why(S, giveAway)) && !why(S, fair), `an obligation is never given away; offered for other infrastructure work it is fine (${why(S, fair)})`);
+  const park = w.emit('boris', 'gsp_register', { def: G('infra_park_upkeep_hour'), units: 2 })._h;
+  const take = w.emit('boris', 'accept', { offer: fair._h, units: 2, give: [{ holding: park, units: 2 }] }, { other_parent: fair._h });
+  const toPool = w.emit('ana', 'give', { holding: oa.id, units: 1, to: POOL });
+  const sw = w.emit('cveta', 'swap', { give: [{ holding: road, units: 1 }], want: [{ def: G('good_bread_loaf'), units: 1 }], station: st.id });
+  S = fold();
+  ok(!why(S, take) && units(S, oa.id, a.id) === 2 && units(S, oa.id, b.id) === 2 && units(S, park, a.id) === 2, `Boris took 2 of Ana's owed road hours for 2 park hours (${why(S, take)})`);
+  ok(/not transferable/.test(why(S, toPool)) && why(S, sw) === 'swap: infrastructure work is bartered only for other infrastructure work', `never into a pool; a station swap of road work for bread is refused (${why(S, sw)})`);
+  const vb = personView(S, b.id).package.owed, va = personView(S, a.id).package.owed;
+  ok(vb.some(o => o.holding === oa.id && o.units === 2 && o.from === a.id) && va.find(o => o.holding === oa.id)?.units === 2, 'Boris now owes 2 of those hours (taken over from Ana); Ana owes the other 2');
+  w.days(32);
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 2 });
+  S = fold();
+  ok(S.notices.some(n => n.kind === 'obligation_missed' && n.to === b.id && n.holding === oa.id && n.units === 2), 'not done by the month close: the one who holds it is marked, not Ana');
+  ok(invariant(S).drift === 0, 'infrastructure for infrastructure: invariant drift 0');
+}
+
+// 28. fair barter raises the trade rating; a station does not, and keeps near value (user 2026-12-09: "Barter with other
+//     people raises your trade (if not greedy but fair). Barter with stations do not. But the station will always
+//     propose you near by 2-3% tolerance" … "ok, let it be +- 5% on the station"; rules 1.5.0)
+{
+  const { w, a, b, c, st, fold } = setup();
+  const bike = w.emit('ana', 'gsp_register', { def: G('good_bicycle'), units: 5 }, { loc: SOF })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 9 }, { loc: SOF })._h;
+  const fairs = (S, p) => S.ratings.view(p.id).points.fair_barters;
+  const trade0 = fold().ratings.view(a.id).trade;
+  const barter = (h = hair) => { const o = w.emit('ana', 'offer', { holding: bike, units: 1, want: [{ def: G('svc_haircut'), units: 2 }] }, { loc: SOF });
+    return w.emit('boris', 'accept', { offer: o._h, units: 1, give: [{ holding: h, units: 2 }] }, { other_parent: o._h, loc: SOF }); };
+  const t1 = barter();
+  let S = fold();
+  ok(!why(S, t1) && fairs(S, a) === 1 && fairs(S, b) === 1 && S.ratings.view(a.id).trade > trade0, `a fair barter (a bicycle for 2 haircuts, 5000 for 4800) raises both trade ratings (${trade0} → ${S.ratings.view(a.id).trade})`);
+  ok(S.ratings.view(b.id).log.some(l => l.param === 'trade' && l.fair && l.with === a.id), 'the rating log says why: a fair barter with Ana');
+  barter();
+  S = fold();
+  ok(fairs(S, a) === 1 && fairs(S, b) === 1, 'the same pair again within 30 days: no more credit (two accounts cannot farm it)');
+  w.days(31);
+  const hair2 = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 5 }, { loc: SOF })._h;   // (the old ones went to the pool, unmoved)
+  barter(hair2);
+  ok(fairs(fold(), a) === 2, 'a month later the pair earns it again');
+  // greedy: 1 ice cream (300) for a haircut (2400): no credit to either side
+  const ice = w.emit('cveta', 'gsp_register', { def: G('good_icecream'), units: 10 }, { loc: SOF })._h;
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 3 }, { loc: SOF })._h;   // 2 wait in the refused swap
+  const og = w.emit('cveta', 'offer', { holding: ice, units: 1, want: [{ def: G('svc_haircut'), units: 1 }] }, { loc: SOF });
+  w.emit('boris', 'accept', { offer: og._h, units: 1, give: [{ holding: hair2, units: 1 }] }, { other_parent: og._h, loc: SOF });
+  S = fold();
+  ok(!fairs(S, c) && fairs(S, b) === 2 && [...S.trades.values()].some(t => t.offer === og._h && t.greedy), 'a greedy barter earns no trade credit');
+  // a station swap: no credit; the pool gives at most +5 % over what it gets
+  w.emit('cveta', 'give', { holding: ice, units: 9, to: POOL });
+  const over = w.emit('ana', 'swap', { give: [{ holding: honey, units: 2 }], want: [{ def: G('good_icecream'), units: 9 }], station: st.id }, { loc: SOF });
+  w.emit('station', 'station_ack', { swap: over._h }, { other_parent: over._h, loc: SOF });
+  const near = w.emit('ana', 'swap', { give: [{ holding: honey, units: 1 }], want: [{ def: G('good_icecream'), units: 4 }], station: st.id }, { loc: SOF });
+  const ack = w.emit('station', 'station_ack', { swap: near._h }, { other_parent: near._h, loc: SOF });
+  S = fold();
+  ok(S.pending_swaps.get(over._h)?.status === 'pending' && /at most \+5%/.test(S.rejected.find(r => r.type === 'station_ack' && r.at > S.pending_swaps.get(over._h).at)?.why || ''), 'a station gives at most +5 %: 2700 for 2400 (12.5 %, inside the barter ±15 %) is refused at the station');
+  ok(!why(S, ack) && units(S, ice, a.id) === 4 && fairs(S, a) === 2 && fairs(S, st) === 0, `1200 for 1200 at the station: done, and no trade credit for anyone (${why(S, ack)})`);
+  ok(invariant(S).drift === 0, 'fair barter: invariant drift 0');
+}
+
+// 29. a project's plan in the ledger, and the step in progress (user 2026-12-09: "I want the people to see the whole plan
+//     in the supply chain and the part that is currently in progress")
+{
+  const { w, fold } = setup();
+  const prj = w.emit('ana', 'gsp_register', { def: G('prj_community_bikes'), units: 10, title: 'Community Skateboards' }, { loc: SOF })._h;
+  const steps = ['Design the prototype', 'Source the materials', 'Build the decks', 'Test them', 'Hand them out'];
+  const pl = w.emit('ana', 'project_plan', { project: prj, steps, needs: [{ what: 'a workshop', kind: 'place', why: 'to build in' }], goal: 'skateboards for the kids' });
+  const notLead = w.emit('boris', 'project_plan', { project: prj, steps: ['mine now'] });
+  const twice = w.emit('ana', 'project_plan', { project: prj, steps: ['a', 'a'] });
+  let S = fold(), v = projectPlanView(S.holdings.get(prj));
+  ok(!why(S, pl) && v.steps.length === 5 && v.current === 0 && v.done === 0 && v.needs[0].kind === 'place' && v.goal === 'skateboards for the kids', `the lead signs the plan: 5 steps, the first is next (${why(S, pl)})`);
+  ok(/only the project lead/.test(why(S, notLead)) && /no two the same/.test(why(S, twice)), 'only the lead plans; no two steps the same');
+  const s0 = w.emit('ana', 'project_step', { project: prj, step: 0, status: 'done', note: 'drawn with the kids' });
+  const s1 = w.emit('ana', 'project_step', { project: prj, step: 1, status: 'in_progress' });
+  const bad = w.emit('ana', 'project_step', { project: prj, step: 9, status: 'done' });
+  const byB = w.emit('boris', 'project_step', { project: prj, step: 2, status: 'done' });
+  S = fold(); v = projectPlanView(S.holdings.get(prj));
+  ok(!why(S, s0) && !why(S, s1) && v.done === 1 && v.current === 1 && v.steps[1].status === 'in_progress' && v.steps[0].note === 'drawn with the kids' && v.steps[1].started_at, `step 1 done with a note, step 2 in progress — it is the current one (${v.current})`);
+  ok(/step 0..4/.test(why(S, bad)) && /only the project lead/.test(why(S, byB)), 'a step that does not exist, or by someone else: refused');
+  const rev = w.emit('ana', 'project_plan', { project: prj, steps: ['Design the prototype', 'Source the materials', 'Find a workshop', 'Build the decks', 'Test them', 'Hand them out'] });
+  S = fold(); v = projectPlanView(S.holdings.get(prj));
+  const tr = voucherTrace(S, prj).steps.map(x => x.what);
+  ok(tr.includes('plan signed (5 steps)') && tr.includes('plan revised (revision 2, 6 steps)') && tr.some(x => x === 'plan: done — Design the prototype (drawn with the kids)') && tr.some(x => x === 'plan: started — Source the materials'),
+    `the plan and each step are in the project's supply chain timeline (${tr.filter(x => x.startsWith('plan')).join(' | ')})`);
+  ok(!why(S, rev) && v.rev === 2 && v.steps.length === 6 && v.steps[0].status === 'done' && v.steps[1].status === 'in_progress' && v.steps[2].status === 'todo' && v.steps[0].history.length === 1, 'a revised plan keeps each step’s status and history');
+  // a finished project becomes a template (user 2026-12-09: "When I complete the project it should be saved as template")
+  const offP = w.emit('ana', 'offer', { holding: prj, units: 10, want: [{ def: G('svc_project_work_hour'), units: 15 }] }, { loc: SOF });
+  S = fold();
+  ok(!why(S, offP) && !projectTemplates(S).some(x => x.project === prj), 'a project still in progress is not a template yet');
+  for (let i = 1; i < 6; i++) w.emit('ana', 'project_step', { project: prj, step: i, status: 'done' });
+  S = fold();
+  const tp = projectTemplates(S).find(x => x.project === prj);
+  ok(tp && tp.id === `saved:${prj}` && tp.name === 'Community Skateboards' && tp.base.id === 'prj_community_bikes' && tp.steps.length === 6 && tp.needs.length === 0 && tp.asks[0].def === 'svc_project_work_hour' && tp.asks[0].units === 15 && tp.shares === 10 && tp.done_at,
+    `every step done: it is a template — its plan, needs, shares and what a share asked (${JSON.stringify(tp && { steps: tp.steps.length, asks: tp.asks })})`);
+  // backers: the funding's minimum .. its target in shares (not the working party): community bikes 10..20
+  const vp = validatePlan({ template: 'prj_community_bikes', shares: 10, asks: [{ def: 'svc_project_work_hour', units: 30 }] }, { catalog });
+  ok(vp.plan.shares === 10 && !vp.problems.some(p => /shares/.test(p)), `10 backers for community bikes stay 10 (${vp.problems})`);
+  ok(invariant(S).drift === 0, 'project plan: invariant drift 0');
+}
+
+// 30. open rings (user 2026-12-09: "you put what you want and what you give and the others as well, and if the ring
+//     conditions got covered by a new participant the ring is bartered … The one that closes the ring gets the trade
+//     rating bonus because he makes it possible"; rules 1.5.0 trade.ring_auto, ratings.ring_closer)
+{
+  const { w, a, b, c, fold } = setup();
+  const bike = w.emit('ana', 'gsp_register', { def: G('good_bicycle'), units: 2 }, { loc: SOF })._h;
+  const hair = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 4 }, { loc: SOF })._h;
+  const honey = w.emit('cveta', 'gsp_register', { def: G('good_honey_jar'), units: 6 }, { loc: SOF })._h;
+  const trade0 = fold().ratings.view(c.id).trade;
+  const oa = w.emit('ana', 'offer', { holding: bike, units: 1, want: [{ def: G('svc_haircut'), units: 2 }], ring: true }, { loc: SOF });
+  const ob = w.emit('boris', 'offer', { holding: hair, units: 2, want: [{ def: G('good_honey_jar'), units: 4 }], ring: true }, { loc: SOF });
+  let S = fold();
+  ok(!why(S, oa) && !why(S, ob) && S.offers.get(oa._h).open && S.offers.get(ob._h).open, `two ring offers wait (${why(S, oa)} ${why(S, ob)})`);
+  const ch = openRingChains(S);
+  ok(ch.some(x => x.offers.length === 2 && x.missing.give.def === 'good_honey_jar' && x.missing.want.def === 'good_bicycle'), `the open chain says what closes it: someone who gives honey and wants a bicycle (${JSON.stringify(ch.map(x => x.missing))})`);
+  const oc = w.emit('cveta', 'offer', { holding: honey, units: 4, want: [{ def: G('good_bicycle'), units: 1 }], ring: true }, { loc: SOF });
+  S = fold();
+  const r = [...S.rings.values()].find(x => x.auto);
+  ok(!why(S, oc) && r && r.status === 'done' && r.closer === c.id && r.legs.length === 3, `Cveta's offer closes the ring: 3 legs at once (${why(S, oc)})`);
+  ok(units(S, bike, c.id) === 1 && units(S, hair, a.id) === 2 && units(S, honey, b.id) === 4, 'everyone gets what they wanted: Cveta the bicycle, Ana 2 haircuts, Boris 4 honey jars');
+  ok([oa, ob, oc].every(o => !S.offers.get(o._h).open), 'the three ring offers are closed');
+  ok(S.ratings.view(c.id).points.rings_closed === 1 && S.ratings.view(c.id).trade > trade0 && !S.ratings.view(a.id).points.rings_closed, `the closer's trade rating rises (${trade0} → ${S.ratings.view(c.id).trade}); the others get the fair-barter credit only`);
+  ok([...S.trades.values()].filter(t => t.ring === r.id).length === 3, 'each leg is a trade its two sides can rate once');
+  // unfair: a bicycle (5000) for one ice cream (300) does not close, even when the cycle exists
+  const ice = w.emit('cveta', 'gsp_register', { def: G('good_icecream'), units: 3 }, { loc: SOF })._h;
+  const ua = w.emit('ana', 'offer', { holding: bike, units: 1, want: [{ def: G('good_icecream'), units: 1 }], ring: true }, { loc: SOF });
+  const uc = w.emit('cveta', 'offer', { holding: ice, units: 1, want: [{ def: G('good_bicycle'), units: 1 }], ring: true }, { loc: SOF });
+  S = fold();
+  ok(!why(S, ua) && !why(S, uc) && S.offers.get(uc._h).open && units(S, bike, a.id) === 1, 'outside the barter tolerance a ring does not close: both wait');
+  // a ring offer wants one item, no bundles
+  const two = w.emit('boris', 'offer', { holding: hair, units: 1, want: [{ def: G('good_icecream'), units: 1 }, { def: G('good_honey_jar'), units: 1 }], ring: true }, { loc: SOF });
+  ok(/exactly one/.test(why(fold(), two)), 'a ring offer wants exactly one item');
+  ok(invariant(fold()).drift === 0, 'open rings: invariant drift 0');
+}
+
+// 31. the supply chain a project stands for, from the catalog (user 2026-12-09: "plan the tree structure expected that is
+//     actually a community bike supply chain stands for … the same tree structure … with the shiftings")
+{
+  const p = plannedTree(loadCatalog(path.resolve(here, '..', '..')), G('prj_community_bikes'), { shares: 10, start: '2027-05-01T00:00:00Z' });   // the real catalog
+  const by = (n) => p.bars.find(x => x.name.startsWith(n));
+  ok(p && p.product.id === 'prod_city_bicycle' && p.product.units === 10 && by('Wheel').units === 20 && by('Wheel').depth === 2, `10 bicycles need 20 wheels, one level under the bicycle (${p && by('Wheel')?.units})`);
+  ok(p.raw.some(r => /steel/i.test(r.name)) && p.raw.every(r => r.units > 0), `the raw materials to bring: ${p.raw.map(r => `${r.name} ×${r.units}`).join(', ')}`);
+  ok(p.bars.every((x, i) => !x.parent || p.bars.slice(0, i).some(y => y.part === x.parent)) && p.bars.filter(x => x.parent && x.parent !== 'project').every(x => x.end <= p.bars.find(y => y.part === x.parent).start), 'a parent comes before its parts, and each part is ready when the part it goes into starts');
+  ok(p.days <= p.promised_days && p.hours > 100 && p.workers === 4, `${p.hours} h for a party of 4: ${p.days} d, within the 45 d it promises`);
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

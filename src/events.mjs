@@ -48,6 +48,8 @@ export const EVENT_TYPES = {
   promise_fulfil: ['holding'],           // the promised Good/Service was delivered to every holder
   rate: ['trade', 'stars'],              // counterparty feedback after a trade (1..5), once per trade per side
   proposal: ['kind'],                    // pool spend / rule change / project funding / militia mandate …
+  project_plan: ['project', 'steps'],     // a project's lead signs its plan: steps [text], needs [{ what, kind, why }], goal (again = revised)
+  project_step: ['project', 'step', 'status'], // the lead marks a step of the plan: todo | in_progress | done, with a note
   vote: ['proposal', 'value'],           // −6..+6, weighted by voting power
   dispute: ['about', 'claim'],           // open a dispute about an event (resolved by elected dispute officers)
   resolve: ['dispute', 'verdict'],       // a dispute officer's verdict

@@ -15,9 +15,9 @@ export const sha = (x) => crypto.createHash('sha256').update(canonicalJson(x)).d
 
 // ---- kinds ------------------------------------------------------------------------------------------------
 const GOOD_CATEGORIES = ['food', 'drink', 'clothing', 'housing', 'furniture', 'tools', 'vehicles', 'electronics', 'energy', 'health', 'education', 'art', 'raw_material', 'digital', 'household', 'other'];
-const SERVICE_CATEGORIES = ['care', 'beauty', 'repair', 'transport', 'education', 'health', 'household', 'digital', 'legal', 'creative', 'food', 'security', 'construction', 'other'];
+const SERVICE_CATEGORIES = ['care', 'beauty', 'repair', 'transport', 'education', 'health', 'household', 'digital', 'legal', 'creative', 'food', 'security', 'construction', 'housing', 'utilities', 'telecom', 'fitness', 'hospitality', 'other'];
 const PROJECT_CATEGORIES = ['energy', 'mobility', 'food', 'housing', 'education', 'health', 'water', 'culture', 'digital', 'environment', 'other'];
-const INFRA_DOMAINS = ['roads', 'police', 'healthcare', 'water', 'energy', 'education', 'transport', 'parks', 'waste', 'communications', 'housing', 'militia', 'justice', 'culture'];
+const INFRA_DOMAINS = ['roads', 'police', 'healthcare', 'water', 'energy', 'education', 'transport', 'parks', 'waste', 'communications', 'housing', 'militia', 'justice', 'culture', 'social', 'environment'];
 const SECTORS = ['agriculture', 'automotive', 'electronics', 'construction', 'textiles', 'energy', 'food_processing', 'chemicals', 'machinery', 'software', 'pharma', 'furniture', 'bicycles', 'printing'];
 export const REPO_OF_PREFIX = { good_: 'goods', svc_: 'services', infra_: 'infrastructure', ind_: 'industry', fac_: 'industry', prod_: 'industry', prj_: 'projects' };
 export const DIR_OF_PREFIX = { good_: 'goods', svc_: 'services', infra_: 'infrastructure', ind_: 'industries', fac_: 'factories', prod_: 'products', prj_: 'projects' };

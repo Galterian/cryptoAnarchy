@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
+import { liveValid } from './live.mjs';
 import { foldLedger } from './economy.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { appendEvents, readAllEvents, lastEventOf, branchFor } from './hashgraph-store.mjs';
@@ -24,7 +25,12 @@ export const defaultHome = () => ENV.CA_HOME || path.join(ENV.XDG_DATA_HOME || p
 
 // Demo mode (`ca serve --demo file`): events + profiles + rules come from a file, nothing is written. Acts there go to
 // an in-memory sandbox, signed as this node or — with the demo's key seed — as any demo person (`as`), until restart.
-export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null, keySeed = null } = {}) {
+// Demo peers (user 2026-12-09: "make trades between my phone and my desktop as different accounts … fully participant
+// peers"): the sandbox is shared — peerEvents / peerReceive move its signed events between nodes (verified, a fork of
+// anyone's chain refused). One node hosts the demo people (answers = true): only it signs for them (offers answered,
+// station swaps, redeems and pick-ups acknowledged), so no demo person's chain forks. players: the people humans play
+// (galt, the phone's person) — the host never signs for them. as: the person this node plays by default (the phone).
+export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null, keySeed = null, players = [], answers = true, as: defaultAs = null } = {}) {
   root = root || ENV.CA_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const repos = {
     hashgraph: ENV.CA_HASHGRAPH_DIR || path.join(root, 'cryptoAnarchy-HashGraph'),
@@ -37,6 +43,10 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const rules = fixedRules || JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
   let cache = null, live = null, actor = null;
   const sandbox = [];
+  const sandboxProfiles = new Map();   // demo: profiles edited in the sandbox (memory, like its events)
+  const reserved = new Set(players), fromPeer = new Set();
+  const defaultActor = () => (defaultAs && fixedProfiles?.find(x => x.handle === defaultAs || x.id === defaultAs)?.id) || null;
+  const selfId = () => defaultActor() || identity.id;
   // Events received live (gossip / Nostr / pulls) that Radicle has not brought yet. Pure cache: deleting it loses
   // nothing once the authors have pushed their ledger branches.
   const inbox = path.join(home, 'inbox');
@@ -63,7 +73,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return out;
   }
   function profiles() {
-    if (fixedProfiles) return { profiles: new Map(fixedProfiles.map(x => [x.id, x])), problems: [] };
+    if (fixedProfiles) return { profiles: new Map([...fixedProfiles.map(x => [x.id, x]), ...sandboxProfiles]), problems: [] };
     const p = fs.existsSync(path.join(repos.profiles, '.git')) ? loadProfiles(repos.profiles) : { profiles: new Map(), problems: [] };
     const st = rad.storageDir(ENV.CA_PROFILES_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-Profiles']) || '');
     if (st) { const q = loadProfiles(st); for (const [k, v] of q.profiles) if (!p.profiles.has(k) || p.profiles.get(k).rev < v.rev) p.profiles.set(k, v); p.problems.push(...q.problems); }
@@ -95,16 +105,18 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   function actAs(id) {
     if (!fixedEvents) return;
     if (id && !demoIdentity(id)) throw Object.assign(new Error('demo: no key for that person'), { status: 400 });
-    actor = id || null;
+    // a peer plays only its own person; the host signs for the demo people (so no demo person's chain forks)
+    if (id && !answers && id !== defaultActor() && id !== identity.id) throw Object.assign(new Error('this peer plays only its own person: act as the demo people on the host (the desktop)'), { status: 400 });
+    actor = id || defaultActor();
   }
-  function sandboxSign(who, type, body, { other_parent, loc } = {}) {
+  function sandboxSign(who, type, body, { other_parent, loc, gapMs = 60_000 } = {}) {
     const signer = demoIdentity(who), cur = state();
     const strip = ({ _hash, ...e }) => e;
     const mine = cur.events.filter(e => e.author === who).sort((a, b) => a.seq - b.seq);
     const prof = cur.profiles.get(who);
     const where = loc || (prof?.home ? { lat: prof.home.lat, lon: prof.home.lon, ...(prof.region ? { region: prof.region } : {}) } : undefined);
     const last = cur.events.reduce((m, e) => (e.at > m ? e.at : m), '');
-    const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at: new Date(Date.parse(last) + 60_000).toISOString() });
+    const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at: new Date(Date.parse(last) + gapMs).toISOString() });
     sandbox.push(event);
     invalidate();
     const h = eventHash(event), rej = state().S.rejected.find(r => r.hash === h);
@@ -115,7 +127,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   // is worth at most the barter tolerance more than what they get (market values). A rejected try is dropped.
   function demoAnswer(offerHash) {
     const { S, profiles: P } = state(), o = S.offers.get(offerHash);
-    if (!o?.open || !keySeed) return null;
+    if (!o?.open || !keySeed || !answers) return null;
     const me = P.get(o.seller), dist = (p) => (me?.home && p?.home ? Math.hypot(p.home.lat - me.home.lat, p.home.lon - me.home.lon) : 9);
     const per = o.per || 1, bundles = o.want ? o.units_left : per;
     const val = (def) => S.market.get(def)?.value || 0, tol = 1 + (Number(S.rules?.trade?.barter_tolerance_pct) || 15) / 100;
@@ -124,7 +136,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const offered = new Map();
     for (const x of S.offers.values()) if (x.open) offered.set(`${x.seller}|${x.holding}`, (offered.get(`${x.seller}|${x.holding}`) || 0) + x.units_left);
     const held = (id, def) => [...S.holdings.values()].filter(h => !h.revoked && h.def.id === def).map(h => ({ holding: h.id, units: (h.owners.get(id) || 0) - (offered.get(`${id}|${h.id}`) || 0) })).filter(x => x.units > 0);
-    const cands = [...S.persons.values()].filter(p => p.start_paid && !p.left).map(p => p.id).filter(id => id !== o.seller && id !== identity.id && (!o.to || o.to === id) && demoIdentity(id))
+    const cands = [...S.persons.values()].filter(p => p.start_paid && !p.left).map(p => p.id).filter(id => id !== o.seller && id !== identity.id && !reserved.has(id) && id !== selfId() && (!o.to || o.to === id) && demoIdentity(id))
       .map(id => {
         if (!o.want) return { id, give: [] };
         const give = [];
@@ -140,10 +152,71 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     }
     return null;
   }
+  // A public Barter station is always open (user 2026-12-09: "I should always be able to barter my stuff on the public
+  // barter Stations"): the host acknowledges a swap, redeem or pick-up at a demo station (the one named, or for 'any'
+  // the nearest station) with that station's demo key.
+  function stationAnswer(e) {
+    if (!answers || !keySeed || !['swap', 'redeem', 'pickup'].includes(e.type) || !e.body?.station) return null;
+    const { events, profiles: P, S } = state();
+    if (S.pending_swaps?.get(e._hash || eventHash(e))?.status !== 'pending') return null;
+    const stations = [...new Set(events.filter(x => x.type === 'station_ack').map(x => x.author))].filter(id => id !== e.author && !reserved.has(id) && id !== selfId() && demoIdentity(id));
+    const me = P.get(e.author), dist = (id) => { const h = P.get(id)?.home; return me?.home && h ? Math.hypot(h.lat - me.home.lat, h.lon - me.home.lon) : 9; };
+    const pick = e.body.station === 'any' ? stations.sort((a, b) => dist(a) - dist(b)) : stations.filter(id => id === e.body.station);
+    const h = e._hash || eventHash(e);
+    let why = pick.length ? '' : 'no such station';
+    for (const st of pick.slice(0, 3)) {
+      const r = sandboxSign(st, 'station_ack', { [e.type]: h }, { other_parent: h });
+      if (r.applied) return { by: st, name: P.get(st)?.handle || st, event: r.event._hash };
+      why = why || r.why;
+      sandbox.pop();
+      invalidate();
+    }
+    return { why };   // it stays pending (the station could not do it now) until it expires
+  }
   function sandboxAct(type, body, { other_parent, loc }) {
-    const r = sandboxSign(actor || identity.id, type, body, { other_parent, loc });
+    const r = sandboxSign(actor || selfId(), type, body, { other_parent, loc });
     const answered = type === 'offer' && r.applied ? demoAnswer(r.event._hash) : null;
-    return { ...r, sandbox: true, ...(answered?.by ? { answered } : answered?.unfair ? { unanswered: 'unfair' } : {}) };
+    const acked = r.applied ? stationAnswer(r.event) : null;
+    return { ...r, sandbox: true, ...(answered?.by ? { answered } : answered?.unfair ? { unanswered: 'unfair' } : {}), ...(acked?.by ? { acked } : acked?.why ? { station_waits: acked.why } : {}) };
+  }
+  /** Demo peers: my sandbox events from index `from` (not the ones a peer sent me, unless all). */
+  function peerEvents(from = 0, { all = false } = {}) {
+    const f = Math.max(0, Math.min(Number(from) || 0, sandbox.length));
+    return { total: sandbox.length, events: sandbox.slice(f).filter(e => all || !fromPeer.has(eventHash(e))) };
+  }
+  /** Demo peers: signed events from a peer → my sandbox (signature checked, a fork refused); the host answers them. */
+  function peerReceive(events = []) {
+    if (!fixedEvents) throw Object.assign(new Error('peer sync is for the demo sandbox'), { status: 400 });
+    const cur = state(), have = new Set(cur.events.map(e => e._hash)), seq = new Map(cur.events.map(e => [`${e.author}|${e.seq}`, e._hash]));
+    let added = 0; const refused = [];
+    const fresh = [];
+    for (const e of (Array.isArray(events) ? events : []).slice(0, 5000)) {
+      const h = eventHash(e);
+      if (have.has(h)) continue;
+      if (!liveValid(e)) { refused.push({ hash: h, why: 'bad signature' }); continue; }
+      const k = `${e.author}|${e.seq}`;
+      if (seq.has(k) && seq.get(k) !== h) { refused.push({ hash: h, why: `fork of ${e.author.slice(0, 12)}… at seq ${e.seq}` }); continue; }
+      sandbox.push(e); fromPeer.add(h); have.add(h); seq.set(k, h); fresh.push({ ...e, _hash: h }); added++;
+    }
+    if (added) invalidate();
+    let answered = 0;
+    const waits = [];
+    for (const e of fresh) {
+      if (e.type === 'offer' && demoAnswer(e._hash)?.by) answered++;
+      const st = stationAnswer(e);
+      if (st?.by) answered++; else if (st?.why) waits.push({ hash: e._hash, why: st.why });
+    }
+    return { added, answered, refused, waits };
+  }
+  /** Demo: let time pass (to the next month close, or some days) — one harmless signed event carries the new time. */
+  function advance({ days, to } = {}) {
+    if (!fixedEvents) throw Object.assign(new Error('only the demo clock can be moved'), { status: 400 });
+    const { S, events } = state();
+    const last = Date.parse(events.reduce((m, e) => (e.at > m ? e.at : m), ''));
+    const target = to === 'next_month' && S.clock?.next_month ? S.clock.next_month + 60_000 : last + Math.max(1, Math.min(Number(days) || 1, 120)) * 86_400_000;
+    const d = catalog().list()[0];
+    const r = sandboxSign(actor || selfId(), 'wish', { def: { repo: d.repo, id: d.id }, units: 0 }, { gapMs: Math.max(60_000, target - last) });
+    return { ...r, at: r.event.at };
   }
 
   function act(type, body = {}, { other_parent, loc, author } = {}) {
@@ -197,6 +270,18 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
 
   function myProfile() { return (cache?.profiles || profiles().profiles).get(identity.id) || null; }
   function saveMyProfile(patch) {
+    // demo: the person being played edits their profile in memory, never the real Profiles clone (user 2026-12-09:
+    // "Save & sign profile — revision 1 is done but I see no changes": it was written to disk for this node's key
+    // while the page showed the demo person's)
+    if (fixedEvents) {
+      const who = actor || selfId(), signer = demoIdentity(who);
+      if (!signer) throw new Error(`cannot sign for ${who.slice(0, 12)} in this demo`);
+      const cur = profiles().profiles.get(who);
+      const p = cur ? updatePerson(cur, patch, signer) : newPerson(signer, patch);
+      sandboxProfiles.set(who, p);
+      invalidate();
+      return { ...p, sandbox: true };
+    }
     ensureRepo(repos.profiles);
     const cur = myProfile();
     const p = cur ? updatePerson(cur, patch, identity) : newPerson(identity, patch);
@@ -217,5 +302,8 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return res;
   }
 
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  if (fixedEvents) actor = defaultActor();
+  /** Demo: is this event only in the sandbox (memory), never published to Radicle? */
+  const isSandbox = (hash) => !!hash && sandbox.some(e => (e._hash || eventHash(e)) === String(hash).split(':')[0]);
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }

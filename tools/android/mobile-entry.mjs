@@ -43,6 +43,12 @@ fs.mkdirSync(process.env.CA_HOME, { recursive: true });
 // "cryptoAnarchy … on http://127.0.0.1:N" is what the CaNode plugin watches for.
 const port = process.env.CA_PORT || '7457';
 const demo = process.env.CA_DEMO || here('./cryptoAnarchy/demo/demo-events.json');
-process.argv = [process.argv[0], here('./cryptoAnarchy/bin/ca.mjs'), 'serve', '--port', port, ...(fs.existsSync(demo) ? ['--demo', demo] : []), '--no-live'];
+// Demo peers (user 2026-12-09: the phone as its own account, a full peer of the desktop): peer.json { as, peer } —
+// <ca-home>/peer.json (this phone's own choice) or the one staged with the demo — plays that demo person and syncs the
+// sandbox with the desktop host (over USB: adb reverse tcp:7460 tcp:7460; on Wi-Fi: the desktop's address).
+let pc = {};
+for (const f of [process.env.CA_HOME + '/peer.json', here('./cryptoAnarchy/demo/peer.json')]) { try { pc = JSON.parse(fs.readFileSync(f, 'utf8')); break; } catch { /* next */ } }
+const peerArgs = fs.existsSync(demo) ? [...(pc.as ? ['--as', String(pc.as)] : []), ...(pc.peer ? ['--peer', String(pc.peer)] : [])] : [];
+process.argv = [process.argv[0], here('./cryptoAnarchy/bin/ca.mjs'), 'serve', '--port', port, ...(fs.existsSync(demo) ? ['--demo', demo] : []), ...peerArgs, '--no-live'];
 console.log(`[mobile] node ${process.version}, home ${process.env.CA_HOME}`);
 await import('./cryptoAnarchy/bin/ca.mjs');

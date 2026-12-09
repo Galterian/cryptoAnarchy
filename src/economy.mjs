@@ -230,7 +230,7 @@ function moveUnits(h, from, to, units) {
   }
 }
 // units promised elsewhere: open offers + swaps waiting for a station (until they expire)
-function reserved(S, holding, seller) {      // plain loops: it runs for every give, offer and swap
+export function reserved(S, holding, seller) {      // plain loops: it runs for every give, offer and swap
   let n = 0;
   // an expired offer no longer holds its units (user 2026-12-09: "take" was refused for aluminium an offer of April held)
   for (const o of S.offers.values()) if (o.open && o.holding === holding && o.seller === seller && ms(o.expires_at) >= S.clock.last) n += o.units_left;
@@ -785,6 +785,8 @@ function applyEvent(ctx, e) {
       return '';
     }
     case 'produce': return applyProduce(ctx, e);
+    case 'project_plan': return applyProjectPlan(ctx, e);
+    case 'project_step': return applyProjectStep(ctx, e);
     case 'move': {
       const h = S.holdings.get(b.holding);
       if (!owner(ctx, me)) return 'author is not a member';
@@ -815,7 +817,9 @@ function applyEvent(ctx, e) {
       if (barter(ctx.R) && b.want === undefined && b.price !== 0) return 'barter: name what you want (want), or give it away (price 0)';
       if (unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
       if (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) return 'promise is closed';
-      if (h.obligation) return 'an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+      if (h.obligation && !infraForInfra(R)) return 'an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+      if (h.obligation && b.want === undefined) return 'an obligation is never given away: barter it for other infrastructure work (want)';
+      if (h.obligation && b.to !== undefined && isPool(b.to)) return 'an obligation goes person to person';
       let want = null;
       if (b.want !== undefined) {
         if (!Array.isArray(b.want) || !b.want.length || b.want.length > 8) return 'want: 1..8 items';
@@ -824,16 +828,27 @@ function applyEvent(ctx, e) {
           const d = catalog.resolve(wnt?.def);
           if (!d || !Number.isInteger(wnt.units) || wnt.units < 1) return 'bad want item';
           if (h.gsp === 'promise' && d.gsp === 'promise') return 'no promise for a promise';
+          if (infraForInfra(R) && isInfraWork(d) !== isInfraWork(h.def)) return INFRA_ONLY;
           want.push({ def: d.id, units: wnt.units });
         }
       }
       // per: `want` is asked per bundle of `per` units ("4 loaves for 1 jar of honey" = units 4, per 4, want 1 jar)
       const per = b.per === undefined ? 1 : b.per;
       if (!Number.isInteger(per) || per < 1 || b.units % per) return 'per must divide units';
+      if (b.ring !== undefined && b.ring !== true) return 'ring: true or absent';
+      if (b.ring) {
+        if (!R.trade?.ring_auto) return 'open rings are not enabled';
+        if (!want || want.length !== 1) return 'a ring offer wants exactly one item';
+        if (per !== 1) return 'a ring offer has no bundles: it gives what the next one wants';
+        if (b.to) return 'a ring offer is open to anyone';
+        if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+        if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
+      }
       const days = Number.isFinite(b.days) && b.days > 0 ? b.days : R.offers.default_days;
       // barter: price is only the reference value in gL (default: the market value), never paid
       const price = b.price ?? marketOf(ctx, h.def).value;
-      S.offers.set(e._hash, { id: e._hash, seller: me, holding: h.id, def: h.def.id, gsp: h.gsp, units: b.units, units_left: b.units, price, want, per, gift: barter(ctx.R) && !want, to: b.to || null, at: e.at, expires_at: iso(at + days * DAY), open: true, loc: e.loc || null });
+      S.offers.set(e._hash, { id: e._hash, seller: me, holding: h.id, def: h.def.id, gsp: h.gsp, units: b.units, units_left: b.units, price, want, per, gift: barter(ctx.R) && !want, to: b.to || null, at: e.at, expires_at: iso(at + days * DAY), open: true, loc: e.loc || null, ...(b.ring ? { ring: true } : {}) });
+      if (b.ring) closeOpenRing(ctx, e, S.offers.get(e._hash));
       return '';
     }
     case 'offer_withdraw': {
@@ -866,6 +881,7 @@ function applyEvent(ctx, e) {
           for (const g of give) {
             const gh = S.holdings.get(g?.holding);
             if (!gh || gh.revoked || gh.def.id !== wnt.def || !Number.isInteger(g.units) || g.units < 1) continue;
+            if (gh.obligation && !(infraForInfra(R) && isInfraWork(h.def))) continue;   // an obligation pays only for infrastructure work
             const take = Math.min(need, g.units, unitsOf(gh, me) - reserved(S, gh.id, me) - legs.filter(l => l.h === gh).reduce((a, l) => a + l.units, 0));
             if (take > 0) { legs.push({ h: gh, units: take }); need -= take; }
           }
@@ -1150,11 +1166,35 @@ export function valuePoints(R, value, kind) {
   return Math.round(Math.min(c.max_points_per_event, Math.max(0, value) / c.point_value) * (c.weights[kind] ?? 1) * 1000) / 1000;
 }
 export const isInfraEffort = (def) => def?.repo === 'infrastructure' || def?.raw?.voucher === 'infrastructure_participation';
+// Infrastructure work is bartered only for infrastructure work (user 2026-12-09: "the infrastructure work may be bartered
+// only to another infrastructure work"; rules trade.infra_for_infra). Then an owed obligation may change hands too —
+// person to person, for other infrastructure hours (offer / accept): whoever holds it owes the work. Never given away,
+// never into a pool, a station swap or a ring. Work = the voucher kind infrastructure_participation, not a clinic visit.
+export const isInfraWork = (def) => (def?.raw?.voucher || def?.voucher) === 'infrastructure_participation';
+const infraForInfra = (R) => !!R.trade?.infra_for_infra;
+const INFRA_ONLY = 'infrastructure work is bartered only for other infrastructure work';
 const glText = (minor) => (minor / 100).toFixed(2);
 
 function measure(ctx, legs) { return legs.reduce((a, l) => a + marketOf(ctx, l.h.def).value * l.units, 0); }
 
-function acceptBarter(ctx, e, o, h, m, legs, units) {
+// Fair barter between people raises the trade rating (user 2026-12-09: "Barter with other people raises your trade (if
+// not greedy but fair). Barter with stations do not."): both sides get a virtual rating (rules ratings.fair_barter: its
+// stars at its weight) when the two sides are within the barter tolerance and neither was greedy — once per pair per
+// pair_days, so two accounts trading back and forth earn it once a month. A station swap earns nothing.
+function fairBarter(ctx, a, b, e, x, y) {
+  const { S, R, ratings } = ctx, fb = R.ratings?.fair_barter;
+  if (!fb || !a || !b || a === b || isPool(a) || isPool(b)) return false;
+  const tol = (R.trade?.barter_tolerance_pct ?? R.speculation.tolerance_pct) / 100;
+  if (Math.abs(x - y) > tol * Math.max(x, y)) return false;
+  const k = a < b ? `${a}|${b}` : `${b}|${a}`, pairs = S.fair_pairs || (S.fair_pairs = new Map());
+  if (pairs.has(k) && ms(e.at) - pairs.get(k) < (fb.pair_days ?? 30) * DAY) return false;
+  pairs.set(k, ms(e.at));
+  for (const [id, other] of [[a, b], [b, a]]) ratings.fair(id, { trade: e._hash, with: other });
+  S.totals.fair_barters = (S.totals.fair_barters || 0) + 1;
+  return true;
+}
+
+function acceptBarter(ctx, e, o, h, m, legs, units, { station = false } = {}) {
   const { S, R, ratings } = ctx;
   const me = e.author;
   if (o.want && !legs.length) return 'barter: give what the offer wants';
@@ -1168,6 +1208,7 @@ function acceptBarter(ctx, e, o, h, m, legs, units) {
   const greedy = legs.length > 0 && give > take * (1 + tolS);
   const greedyBuyer = legs.length > 0 && take > give * (1 + tolB);
   if (greedy) { ratings.bump(o.seller, 'greedy', 0.5, `asked ${glText(give)} gL of vouchers for ${glText(take)} gL (your tolerance ${pctTxt(tolS)})`, { trade: e._hash }); S.totals.barter_greedy = (S.totals.barter_greedy || 0) + 1; }
+  if (legs.length && !greedy && !greedyBuyer && !station) fairBarter(ctx, o.seller, me, e, give, take);
   if (greedyBuyer) { ratings.bump(me, 'greedy', 0.5, `took ${glText(take)} gL for ${glText(give)} gL of vouchers (your tolerance ${pctTxt(tolB)})`, { trade: e._hash }); S.totals.barter_greedy = (S.totals.barter_greedy || 0) + 1; }
   if (legs.length) {
     // both sides are measured by the trade: the bought voucher at what was given, each given voucher at its share
@@ -1277,6 +1318,7 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
     const x = wants.find(y => y.d.id === d.id);
     if (x) x.units += w.units; else wants.push({ d, units: w.units });
   }
+  if (infraForInfra(R)) { const kinds = new Set([...left.map(l => isInfraWork(l.h.def)), ...wants.map(w => isInfraWork(w.d))]); if (kinds.size > 1) return `swap: ${INFRA_ONLY}`; }
   if (check) return '';
   // take `n` units of def `id` out of `left` (tentatively) → legs, or null
   const takeLeft = (id, n, dry) => {
@@ -1295,7 +1337,8 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
       const h = S.holdings.get(o.holding);
       if (!h || h.revoked) continue;
       const per = o.per || 1, done = partners.filter(p => p.o === o).reduce((a, p) => a + p.units, 0);
-      let k = Math.floor(Math.min(need, o.units_left - done, free(h, o.seller)) / per);
+      // the offer's own reserved units are the ones it sells (user 2026-12-09: a station swap never matched an offer of everything held)
+      let k = Math.floor(Math.min(need, o.units_left - done, free(h, o.seller) + o.units_left) / per);
       for (; k > 0; k--) {
         const n = k * per;
         const ok = o.want.every(x => takeLeft(x.def, x.units * k, true));
@@ -1321,9 +1364,12 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
   const W = partners.reduce((a, p) => a + val(p.h, p.units), 0) + fromPool.reduce((a, p) => a + val(p.h, p.units), 0);
   const poolIn = stored.reduce((a, l) => a + val(l.h, l.units), 0), poolOut = fromPool.reduce((a, p) => a + val(p.h, p.units), 0);
   if (!within(G, W)) return `swap: you give ${G} for ${W} (gL minor units) — outside the ±${tolPct}% tolerance`;
-  if (poolOut > poolIn * (1 + tol)) return `swap: ${pool} would give ${poolOut} for ${poolIn} — outside the ±${tolPct}% tolerance`;
+  // a pool / station gives at most station_tolerance_pct over what it gets (user 2026-12-09: "the station will always
+  // propose you near by 2-3% tolerance (you cant get a benefit of it easily)" … "ok, let it be +- 5% on the station")
+  const stPct = Math.min(tolPct, R.trade?.station_tolerance_pct ?? tolPct);
+  if (poolOut > poolIn * (1 + stPct / 100)) return `swap: ${pool} would give ${poolOut} for ${poolIn} — a station gives at most +${stPct}% over what it gets`;
   // apply: people (each as an accept of their offer), then the pool
-  partners.forEach((p, i) => { const why = acceptBarter(ctx, { ...e, at: iso(at), _hash: `${e._hash}:${i}` }, p.o, p.h, marketOf(ctx, p.h.def), p.legs, p.units); if (why) S.totals.swap_partner_skipped = (S.totals.swap_partner_skipped || 0) + 1; });   // planned above: cannot fail
+  partners.forEach((p, i) => { const why = acceptBarter(ctx, { ...e, at: iso(at), _hash: `${e._hash}:${i}` }, p.o, p.h, marketOf(ctx, p.h.def), p.legs, p.units, { station: true }); if (why) S.totals.swap_partner_skipped = (S.totals.swap_partner_skipped || 0) + 1; });   // planned above: cannot fail
   for (const p of fromPool) takeFromPool(ctx, p.h, pool, me, p.units, at, e._hash);
   for (const l of stored) moveUnits(l.h, me, pool, l.units);
   // handed in here, physically — unless the goods are still at home (deliver): then they are owed, due in delivery_days
@@ -1462,6 +1508,7 @@ function applyPickup(ctx, e) {
   if (h.gsp !== 'good' || h.obligation) return 'only Goods are taken from a shelf';
   if (!h.minted) return 'a new Good is taken only after it is attested';
   if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, e.author) < b.units) return 'not enough units';   // the voucher stays mine: offered units may go home too
+  if (reissues(ctx.R) && unitsOf(h, e.author) - reserved(S, h.id, e.author) < b.units) return 'not enough free units (an open offer holds them)';
   if (typeof b.station !== 'string' || !(b.station === 'any' || ID_RE.test(b.station)) || b.station === e.author) return "pickup: station is someone else's id or 'any'";
   if (b.station !== 'any' && stockAt(S, h.id, b.station) < b.units) return `that station holds only ${stockAt(S, h.id, b.station)}`;
   const days = b.days === undefined ? 1 : b.days;
@@ -1470,14 +1517,31 @@ function applyPickup(ctx, e) {
     expires_at: iso(ms(e.at) + days * DAY), give: [], holding: h.id, def: h.def.id, units: b.units, loc: e.loc || null });
   return '';
 }
+// The station's voucher (user 2026-12-09: "when I buy some solar charger I should burn my voucher and get the station
+// voucher and the physical solar charger. This way I am guaranteed that I have the transaction passed and it is
+// traceable"; rules goods.pickup_reissue, barter only): at the pick-up my units burn and the station that handed the good
+// over issues a new voucher of it to me — minted (the station saw it), made from the old one (the provenance goes on).
+// Food is eaten, not kept: redeem at the station burns it (the app asks first).
+const reissues = (R) => barter(R) && !!R.goods?.pickup_reissue;
 function runPickup(ctx, e, ack) {
   const { S } = ctx;
   const me = e.author, b = e.body, h = S.holdings.get(b.holding);
   if (!h || h.revoked) return 'no such holding';
   if (unitsOf(h, me) < b.units) return 'not enough units';
+  if (reissues(ctx.R) && unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units (an open offer holds them)';
   if (stockAt(S, h.id, ack.author) < b.units) return `this station holds only ${stockAt(S, h.id, ack.author)} of it`;
   addStock(S, h, ack.author, -b.units);
-  (S.pickups || (S.pickups = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: b.units, station: ack.author, station_ack: ack._hash, at: ack.at, loc: ack.loc || null });
+  let nh = null;
+  if (reissues(ctx.R)) {
+    moveUnits(h, me, null, b.units);
+    clampStock(S, h);
+    nh = { id: `${ack._hash}:r`, def: h.def, gsp: h.gsp, kind: h.kind, author: ack.author, at: ack.at, region: h.region, owners: new Map([[me, b.units]]), units: b.units,
+      attests: new Set(), minted: ack.at, title: h.title, lifespan: h.lifespan, loc: ack.loc || null, reissued: { from: h.id, station: ack.author, pickup: e._hash },
+      made_from: [{ holding: h.id, def: h.def.id, gsp: h.gsp, name: h.title, units: b.units, value: marketOf(ctx, h.def).value * b.units, issuer: h.author }] };
+    S.holdings.set(nh.id, nh);
+    (h.used_in || (h.used_in = [])).push({ holding: nh.id, def: h.def.id, name: h.title, units: b.units, by: me, at: ack.at, loc: ack.loc || null, reissued: true });
+  }
+  (S.pickups || (S.pickups = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: b.units, station: ack.author, station_ack: ack._hash, at: ack.at, loc: ack.loc || null, ...(nh ? { reissued: nh.id } : {}) });
   return '';
 }
 
@@ -1603,6 +1667,7 @@ function applyRing(ctx, e) {
     if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
     out.push({ from: l.from, to: l.to, holding: h.id, def: h.def.id, units: l.units, value: marketOf(ctx, h.def).value * l.units });
   }
+  if (infraForInfra(R) && new Set(legs.map(l => isInfraWork(S.holdings.get(l.holding).def))).size > 1) return `ring: ${INFRA_ONLY}`;
   const givers = new Set(out.map(l => l.from)), takers = new Set(out.map(l => l.to));
   if (givers.size > max) return `a ring has at most ${max} parties`;
   if (givers.size !== takers.size || [...givers].some(g => !takers.has(g))) return 'ring: every party gives and receives';
@@ -1630,11 +1695,95 @@ function signRing(ctx, e) {
   for (const l of r.legs) moveUnits(S.holdings.get(l.holding), l.from, l.to, l.units);
   for (const l of r.legs) { const m = S.market.get(l.def); if (m) { m.month.units += l.units; m.month.total += l.value; } }
   r.status = 'done'; r.done_at = e.at;
+  { const bal = new Map(r.balance.map(x => [x.party, x])); for (const l of r.legs) { const A = bal.get(l.from), B = bal.get(l.to); fairBarter(ctx, l.from, l.to, { ...e, _hash: r.id }, A.gives + B.gives, A.gets + B.gets); } }
   for (const p of r.parties) {
     const wl = S.wishes.get(p);
     for (const l of r.legs.filter(x => x.to === p)) if (wl?.has(l.def)) { const w = wl.get(l.def); w.units -= l.units; if (w.units <= 0) wl.delete(l.def); }
   }
   return '';
+}
+
+// Open rings (user 2026-12-09: "you put what you want and what you give and the others as well, and if the ring conditions
+// got covered by a new participant the ring is bartered … everyone gets what he wants on a complicated barter. The one that
+// closes the ring gets the trade rating bonus because he makes it possible"). A ring offer gives one voucher and wants one
+// item. Each new one looks for a cycle of open ring offers through itself — each gives what the next one wants, every party
+// within the barter tolerance — and when it finds one every voucher moves at once. No signatures: each party already said
+// what it gives and what it wants. Deterministic: candidates in (at, id) order, the first fair cycle wins.
+const ringOffersOpen = (S, at) => [...S.offers.values()].filter(o => o.ring && o.open && ms(o.expires_at) >= at)
+  .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+function ringCanGive(S, o, units, at) {
+  const h = S.holdings.get(o.holding);
+  return !!h && !h.revoked && (h.gsp !== 'good' || h.minted) && o.open && ms(o.expires_at) >= at && o.units_left >= units && unitsOf(h, o.seller) >= units;
+}
+function ringFair(S, R, path) {
+  const tol = (R.trade?.barter_tolerance_pct ?? R.speculation.tolerance_pct) / 100, val = (d) => S.market.get(d)?.value || 0;
+  return path.every((P, i) => {
+    const next = path[(i + 1) % path.length], gives = val(P.def) * next.want[0].units, gets = val(P.want[0].def) * P.want[0].units;
+    return !gives || !gets || Math.abs(gives - gets) <= tol * Math.max(gives, gets);
+  });
+}
+function closeOpenRing(ctx, e, N) {
+  const { S, R, ratings } = ctx, at = ms(e.at), max = R.trade?.ring_max_legs || 6;
+  const byWant = new Map();
+  for (const o of ringOffersOpen(S, at)) if (o.id !== N.id) (byWant.get(o.want[0].def) || byWant.set(o.want[0].def, []).get(o.want[0].def)).push(o);
+  let found = null, steps = 0;
+  const path = [N], sellers = new Set([N.seller]);
+  const dfs = () => {
+    const last = path.at(-1);
+    if (path.length >= 2 && last.def === N.want[0].def && ringCanGive(S, last, N.want[0].units, at) && ringFair(S, R, path)) { found = [...path]; return; }
+    if (path.length >= max) return;
+    for (const y of byWant.get(last.def) || []) {
+      if (found || ++steps > 20000) return;   // bounded: a busy market cannot stall the fold
+      if (sellers.has(y.seller) || !ringCanGive(S, last, y.want[0].units, at)) continue;
+      path.push(y); sellers.add(y.seller); dfs(); path.pop(); sellers.delete(y.seller);
+    }
+  };
+  dfs();
+  if (!found) return false;
+  const id = `${e._hash}:ring`, n = found.length, val = (d) => S.market.get(d)?.value || 0;
+  const legs = found.map((P, i) => { const Q = found[(i + 1) % n], u = Q.want[0].units, h = S.holdings.get(P.holding); return { from: P.seller, to: Q.seller, holding: h.id, def: h.def.id, gsp: h.gsp, units: u, value: val(h.def.id) * u, offer: P.id }; });
+  for (const l of legs) { moveUnits(S.holdings.get(l.holding), l.from, l.to, l.units); const m = S.market.get(l.def); if (m) { m.month.units += l.units; m.month.total += l.value; } }
+  for (const [i, P] of found.entries()) { P.units_left -= legs[i].units; P.open = false; P.ring_done = id; }
+  const parties = found.map(P => P.seller);
+  const balance = parties.map(p => ({ party: p, gives: legs.filter(l => l.from === p).reduce((a, l) => a + l.value, 0), gets: legs.filter(l => l.to === p).reduce((a, l) => a + l.value, 0) }));
+  (S.rings || (S.rings = new Map())).set(id, { id, by: e.author, closer: e.author, auto: true, legs, parties: [...parties].sort(), balance, signed: [...parties].sort(), status: 'done', at: e.at, done_at: e.at, expires_at: e.at, loc: e.loc || null });
+  // each leg is a trade the two sides can rate once
+  legs.forEach((l, i) => S.trades.set(`${id}:${i}`, { id: `${id}:${i}`, offer: l.offer, holding: l.holding, def: l.def, gsp: l.gsp, seller: l.from, buyer: l.to, units: l.units, price: 0, total: 0, fee: 0, value: l.value, at: e.at, loc: e.loc || null, rated: {}, ring: id, barter: [] }));
+  { const bal = new Map(balance.map(x => [x.party, x])); for (const l of legs) { const A = bal.get(l.from), B = bal.get(l.to); fairBarter(ctx, l.from, l.to, { ...e, _hash: id }, A.gives + B.gives, A.gets + B.gets); } }
+  for (const l of legs) { const wl = S.wishes.get(l.to); if (wl?.has(l.def)) { const w = wl.get(l.def); w.units -= l.units; if (w.units <= 0) wl.delete(l.def); } }
+  ratings.closer?.(e.author, { ring: id, parties: n });
+  S.totals.rings_closed = (S.totals.rings_closed || 0) + 1;
+  return true;
+}
+/** Open ring offers as the chains they already make, and what would close each: "someone who gives <want of the first>
+ *  and wants <what the last gives>". For the Station tab. */
+export function openRingChains(S, { limit = 20 } = {}) {
+  const at = ms(S.as_of), max = S.rules.trade?.ring_max_legs || 6, open = ringOffersOpen(S, at);
+  const byWant = new Map();
+  for (const o of open) (byWant.get(o.want[0].def) || byWant.set(o.want[0].def, []).get(o.want[0].def)).push(o);
+  const out = [], seen = new Set();
+  for (const N of [...open].reverse()) {
+    if (out.length >= limit) break;
+    let best = [N], steps = 0;
+    const path = [N], sellers = new Set([N.seller]);
+    const dfs = () => {
+      if (path.length > best.length) best = [...path];
+      if (path.length >= max - 1) return;
+      for (const y of byWant.get(path.at(-1).def) || []) {
+        if (++steps > 2000) return;
+        if (sellers.has(y.seller) || !ringCanGive(S, path.at(-1), y.want[0].units, at)) continue;
+        path.push(y); sellers.add(y.seller); dfs(); path.pop(); sellers.delete(y.seller);
+      }
+    };
+    dfs();
+    const key = best.map(o => o.id).join('|');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const last = best.at(-1);
+    out.push({ offers: best.map((o, i) => ({ id: o.id, seller: o.seller, holding: o.holding, def: o.def, units: best[i + 1] ? best[i + 1].want[0].units : o.units_left, want: o.want[0], expires_at: o.expires_at })),
+      missing: { give: N.want[0], want: { def: last.def, max_units: last.units_left } } });
+  }
+  return out;
 }
 
 // ---- governance -----------------------------------------------------------------------------------------------
@@ -1659,6 +1808,92 @@ function ruleValueProblem(R, p, v) {
   if (typeof v !== typeof leaf.o[leaf.k] || (typeof v === 'number' && !(Number.isFinite(v) && v >= 0))) return 'rule_change: value must be the same type (numbers ≥ 0)';
   const b = RULE_BOUNDS[p];
   if (b && (v < b[0] || v > b[1])) return `rule_change: ${p} must stay within ${b[0]}..${b[1]}`;
+  return '';
+}
+
+// ---- a project's plan in the ledger (user 2026-12-09: "I want the people to see the whole plan in the supply chain and
+// the part that is currently in progress"): its lead signs the steps and what it needs (project_plan; signed again it is
+// revised — a step of the same text keeps its status and history) and marks each step todo | in_progress | done with a
+// note (project_step). Every node shows the plan on the project and in its supply chain, the current step first.
+const STEP_STATUS = ['todo', 'in_progress', 'done'];
+function leadProject(ctx, e) {
+  const h = ctx.S.holdings.get(e.body.project);
+  if (!h || h.revoked || h.gsp !== 'promise') return [null, 'no such project'];
+  if (h.author !== e.author) return [null, 'only the project lead signs its plan'];
+  return [h, ''];
+}
+function applyProjectPlan(ctx, e) {
+  const [h, why] = leadProject(ctx, e);
+  if (why) return `project_plan: ${why}`;
+  const b = e.body, text = (x, n) => (typeof x === 'string' ? x.trim().slice(0, n) : '');
+  if (!Array.isArray(b.steps) || !b.steps.length || b.steps.length > 16) return 'project_plan: steps 1..16';
+  const steps = b.steps.map(s => text(s, 160));
+  if (steps.some(s => !s) || new Set(steps).size !== steps.length) return 'project_plan: each step a text, no two the same';
+  if (b.needs !== undefined && (!Array.isArray(b.needs) || b.needs.length > 16)) return 'project_plan: needs 0..16';
+  const needs = (b.needs || []).map(n => ({ what: text(n?.what, 120), kind: /^[a-z_]{1,20}$/.test(n?.kind || '') ? n.kind : 'information', ...(text(n?.why, 160) ? { why: text(n.why, 160) } : {}) }));
+  if (needs.some(n => !n.what)) return 'project_plan: each need has what';
+  const old = h.plan?.steps || [];
+  const rev = (h.plan?.rev || 0) + 1;
+  h.plan = { rev, at: e.at, event: e._hash, goal: text(b.goal, 300), needs, revs: [...(h.plan?.revs || []), { rev, at: e.at, event: e._hash, steps: steps.length }],
+    steps: steps.map(t => old.find(s => s.text === t) || { text: t, status: 'todo', history: [] }) };
+  return '';
+}
+function applyProjectStep(ctx, e) {
+  const [h, why] = leadProject(ctx, e);
+  if (why) return `project_step: ${why}`;
+  const b = e.body, s = h.plan?.steps?.[b.step];
+  if (!h.plan) return 'project_step: the project has no plan yet (project_plan)';
+  if (!Number.isInteger(b.step) || !s) return `project_step: step 0..${h.plan.steps.length - 1}`;
+  if (!STEP_STATUS.includes(b.status)) return `project_step: status ${STEP_STATUS.join(' | ')}`;
+  const note = typeof b.note === 'string' ? b.note.trim().slice(0, 200) : '';
+  if (b.status === s.status && !note) return `project_step: the step is ${s.status} already`;
+  s.status = b.status;
+  if (b.status === 'in_progress' && !s.started_at) s.started_at = e.at;
+  if (b.status === 'done') s.done_at = e.at; else delete s.done_at;
+  s.history.push({ status: b.status, at: e.at, event: e._hash, ...(note ? { note } : {}) });
+  return '';
+}
+/** Finished projects as templates (user 2026-12-09: "When I complete the project it should be saved as template"): a
+ *  project delivered, or with every step of its plan done, lends its plan, shares and what a share asked to the next one
+ *  like it. Derived from the ledger, so every node lists the same. → [{ id: 'saved:<project>', project, base, name, … }] */
+export function projectTemplates(S) {
+  const out = [];
+  for (const h of S.holdings.values()) {
+    if (h.gsp !== 'promise' || h.revoked || !h.plan?.steps?.length) continue;
+    const allDone = h.plan.steps.every(s => s.status === 'done');
+    if (!allDone && !h.fulfilled) continue;
+    const o = [...S.offers.values()].filter(x => x.holding === h.id && x.seller === h.author).sort((a, b) => (a.at < b.at ? -1 : 1))[0];
+    const doneAt = h.plan.steps.reduce((m, s) => (s.done_at && s.done_at > m ? s.done_at : m), '') || null;
+    out.push({ id: `saved:${h.id}`, project: h.id, base: { repo: h.def.repo, id: h.def.id }, name: h.title, lead: h.author, region: h.region || null,
+      shares: h.units, steps: h.plan.steps.map(s => s.text), needs: h.plan.needs || [], goal: h.plan.goal || '',
+      asks: (o?.want || []).map(w => ({ def: w.def, units: w.units })), per: o?.per || 1, done_at: h.fulfilled || doneAt, delivered: !!h.fulfilled });
+  }
+  return out.sort((a, b) => (String(a.done_at) < String(b.done_at) ? 1 : -1));
+}
+
+/** A project's plan as shown: each step with its status, the current one (in progress, else the first to do). */
+export function projectPlanView(h) {
+  const p = h?.plan;
+  if (!p) return null;
+  const steps = p.steps.map((s, i) => ({ i, text: s.text, status: s.status, started_at: s.started_at || null, done_at: s.done_at || null, note: s.history.at(-1)?.note || null, history: s.history }));
+  const cur = steps.find(s => s.status === 'in_progress') || steps.find(s => s.status === 'todo') || null;
+  return { rev: p.rev, at: p.at, goal: p.goal, needs: p.needs, steps, current: cur ? cur.i : null, done: steps.filter(s => s.status === 'done').length };
+}
+
+/** Every rule a rule_change may set: [{ path, value, bounds? }] (numbers and booleans, the protected ones left out). */
+export function changeableRules(R) {
+  const out = [];
+  const walk = (o, pre) => { for (const [k, v] of Object.entries(o || {})) { const p = pre ? `${pre}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, p);
+    else if (pre && ruleLeaf(R, p)) out.push({ path: p, value: v, ...(RULE_BOUNDS[p] ? { bounds: RULE_BOUNDS[p] } : {}) }); } };
+  walk(R, '');
+  return out;
+}
+/** The checks of a proposal body that need no signer (a draft is checked before it is shown): kind, rule_change, monthly_package. */
+export function proposalProblem(S, catalog, b) {
+  if (!b || !PROPOSAL_KINDS.includes(b.kind)) return `proposal kind must be one of ${PROPOSAL_KINDS.join(', ')}`;
+  if (b.kind === 'rule_change') return ruleValueProblem(S.rules, b.path, b.value);
+  if (b.kind === 'monthly_package') return packageProblem({ S, R: S.rules, catalog }, b.items);
   return '';
 }
 
@@ -1797,7 +2032,7 @@ export function voucherTrace(S, hid) {
   const h = S.holdings.get(hid);
   if (!h) return null;
   const has = (legs) => (legs || []).filter(l => l.holding === hid);
-  const out = [{ at: h.at, what: h.obligation ? 'obligation issued (monthly package)' : h.made_from ? `produced from ${h.made_from.length} input${h.made_from.length > 1 ? 's' : ''}` : 'registered', by: h.author, units: h.units, loc: h.loc, event: h.obligation ? null : h.id }];
+  const out = [{ at: h.at, what: h.obligation ? 'obligation issued (monthly package)' : h.reissued ? 'issued by the station when taken home (the old voucher burned)' : h.made_from ? `produced from ${h.made_from.length} input${h.made_from.length > 1 ? 's' : ''}` : 'registered', by: h.author, units: h.units, loc: h.loc, event: h.obligation ? null : h.id }];
   for (const t of S.trades.values()) {
     const ev = t.id.split(':')[0];
     if (t.holding === hid) out.push({ at: t.at, what: t.gift ? 'taken as a gift' : 'bartered', from: t.seller, to: t.buyer, units: t.units, loc: t.loc, event: ev });
@@ -1817,12 +2052,36 @@ export function voucherTrace(S, hid) {
   for (const d of S.deliveries?.values() || []) if (d.holding === hid) for (const x of d.history) out.push({ at: x.at, what: `delivery ${x.status.replace('_', ' ')}`, from: d.from, to: d.to || undefined, by: x.by, units: d.units, delivery: d.id, loc: x.loc || null, event: x.event || null, note: x.note });
   for (const d of h.delivered || []) out.push({ at: d.at, what: `delivered ${d.name} ×${d.units} (project fulfilled)`, from: h.author, to: d.to, units: d.units, loc: d.loc, event: d.event });
   for (const pid of h.for_promise || []) { const P = S.holdings.get(pid); for (const d of P?.delivered || []) if (d.holding === hid) out.push({ at: d.at, what: `delivered for the project ${P.title}`, from: P.author, to: d.to, units: d.units, loc: d.loc, event: d.event }); }
+  // a project's plan: signed / revised, each step started, done or reopened (user 2026-12-09: "I have two points of the plan done … but I dont see it in the supply chain")
+  for (const r of h.plan?.revs || []) out.push({ at: r.at, what: r.rev === 1 ? `plan signed (${r.steps} steps)` : `plan revised (revision ${r.rev}, ${r.steps} steps)`, by: h.author, event: r.event });
+  for (const s of h.plan?.steps || []) for (const x of s.history) out.push({ at: x.at, what: `plan: ${x.status === 'done' ? 'done' : x.status === 'in_progress' ? 'started' : 'back to do'} — ${s.text}${x.note ? ` (${x.note})` : ''}`, by: h.author, event: x.event });
   for (const r of S.redemptions || []) if (r.holding === hid) out.push({ at: r.at, what: r.how, by: r.by, station: r.station, provider: r.provider, units: r.units, loc: r.loc, burned: true, event: r.station_ack || r.id });
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return { holding: hid, def: h.def.id, name: h.title, gsp: h.gsp, issuer: h.author, units: h.units, outstanding: outstanding(h), burned: h.units - outstanding(h),
     stocked_at: stationsOf(S, hid), chain_complete: outstanding(h) === 0, steps: out };
 }
 
+// What my next monthly package holds (user 2026-12-09: "I should see my monthly remuneration package from the global
+// pool, when should the next one come, and what it contains"): each item at my wealth share, what the pools hold of it
+// now (short = the pool lacks it today), and the obligations I still owe this month.
+const defIdOf = (d) => (typeof d === 'string' ? d.split('/').pop() : d?.id);
+function packageView(S, id) {
+  const p = S.persons.get(id), region = p?.region || null, pk = packageOf(S, region), share = wealthShare(S, id);
+  const stock = (defId) => { let n = 0; for (const h of S.holdings.values()) if (h.def.id === defId && !h.revoked && !h.obligation && (h.gsp !== 'good' || h.minted)) n += unitsOf(h, POOL(region)) + (region ? unitsOf(h, POOL('global')) : 0); return n; };
+  const items = (pk?.items || []).map(it => {
+    const d = defIdOf(it.def), value = S.market.get(d)?.value ?? null;
+    if (it.obligation) return { def: it.def, units: it.units, obligation: true, value };
+    const get = Math.round(it.units * share), has = stock(d);
+    return { def: it.def, units: it.units, get, value, pool_has: has, short: Math.max(0, get - has) };
+  });
+  const done = new Map(); for (const r of S.redemptions || []) if (r.by === id && r.how === 'obligation done') done.set(r.holding, (done.get(r.holding) || 0) + r.units);
+  const owed = [...S.holdings.values()].filter(h => h.obligation && !h.closed && !h.revoked && ((h.owners.get(id) || 0) > 0 || (h.obligated === id && done.has(h.id))))
+    .map(h => ({ holding: h.id, def: h.def.id, name: h.title, units: h.owners.get(id) || 0, issued: h.units, done: done.get(h.id) || 0, due_by: h.due_by, month: h.month, ...(h.obligated !== id ? { from: h.obligated } : {}) }));
+  return { current: pk, next_at: S.clock.next_month ? iso(S.clock.next_month) : null, share: Math.round(share * 1000) / 1000, region, items,
+    value: items.reduce((a, x) => a + (x.obligation ? 0 : (x.value || 0) * x.get), 0), owed,
+    // each month received (user 2026-12-09: "I want to see the previous and next and current month"): its obligations with what was done
+    log: (S.package_log || []).filter(x => x.person === id).slice(-12).map(x => ({ ...x, got: x.got.map(g => (g.obligation ? { ...g, done: done.get(g.holding) || 0, closed: !!S.holdings.get(g.holding)?.closed } : g)) })) };
+}
 export function personView(S, id) {
   const p = S.persons.get(id);
   const lots = lotsOf(S, id);
@@ -1833,8 +2092,14 @@ export function personView(S, id) {
     vouchers: p ? [...p.vouchers] : [], balance: lots.reduce((a, l) => a + l.amount, 0),
     lots: lots.map(l => ({ serial: l.serial, amount: l.amount, since: l.since, flagged_at: l.flagged_at, parent: l.parent })),
     holdings: [...S.holdings.values()].filter(h => h.owners.has(id)).map(h => ({ id: h.id, def: h.def.id, name: h.title, gsp: h.gsp, units: h.owners.get(id), value: S.market.get(h.def.id)?.value, minted: h.minted, deliver_by: h.deliver_by || h.due_by || null, author: h.author, stocked_at: stationsOf(S, h.id), ...(h.obligation ? { obligation: true, month: h.month } : {}) })),
-    package: { current: packageOf(S, S.persons.get(id)?.region), log: (S.package_log || []).filter(x => x.person === id).slice(-12) },
+    package: packageView(S, id),
     redemptions: (S.redemptions || []).filter(r => r.by === id || r.provider === id).slice(-50),
+    // every trade I took part in, with the stars each side gave (rated once, optional: user 2026-12-09)
+    trades: [...S.trades.values()].filter(t => t.buyer === id || t.seller === id).slice(-100).reverse().map(t => {
+      const side = t.buyer === id ? 'buyer' : 'seller', other = side === 'buyer' ? t.seller : t.buyer;
+      return { id: t.id, at: t.at, side, with: other, def: t.def, units: t.units, gift: !!t.gift || (!t.barter?.length && !t.total), barter: t.barter || [],
+        my_stars: t.rated[side] || null, their_stars: t.rated[side === 'buyer' ? 'seller' : 'buyer'] || null };
+    }),
     pickups: (S.pickups || []).filter(p => p.by === id || p.station === id).slice(-50),
     deliveries: [...(S.deliveries?.values() || [])].filter(d => d.from === id || d.to === id || d.courier === id || d.drop === id).slice(-50),
     pending: [...(S.pending_swaps?.values() || [])].filter(p => p.by === id && p.status === 'pending').map(({ e, ...p }) => p),
@@ -1842,7 +2107,7 @@ export function personView(S, id) {
     measured_value: measured,
     wealth: barter(S.rules) ? { value: measured, mean: S.wealth?.mean ?? null, month: S.wealth?.month ?? null, share: Math.round(wealthShare(S, id) * 1000) / 1000,
       tolerance_pct: Math.round(tolerances(S, id).taker * 1000) / 10, seller_tolerance_pct: Math.round(tolerances(S, id).seller * 1000) / 10 } : null,
-    expiring: barter(S.rules) ? [...S.holdings.values()].filter(h => (h.owners.get(id) || 0) > 0).map(h => ({ holding: h.id, name: h.title, units: h.owners.get(id), at: expiresAt(S, h, id) })).filter(x => x.at !== null).sort((a, b) => a.at - b.at).slice(0, 30).map(x => ({ ...x, at: iso(x.at) })) : [],
+    expiring: barter(S.rules) ? [...S.holdings.values()].filter(h => (h.owners.get(id) || 0) > 0).map(h => ({ holding: h.id, name: h.title, units: h.owners.get(id), at: expiresAt(S, h, id) })).filter(x => x.at !== null).sort((a, b) => a.at - b.at).slice(0, 500).map(x => ({ ...x, at: iso(x.at) })) : [],
     expired: (S.expired || []).filter(x => x.from === id).slice(-30),
     rings: [...(S.rings?.values() || [])].filter(r => r.parties.includes(id)).slice(-50),
     swaps: [...(S.swaps?.values() || [])].filter(s => s.by === id || s.gave.some(l => l.to === id) || s.got.some(l => l.from === id)).slice(-50),

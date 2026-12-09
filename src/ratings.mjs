@@ -4,7 +4,8 @@
 //   common_good  pool gifts, pool projects ("Common good rating Param")
 //   infrastructure  infrastructure effort given to the common pool (road-work hours …), points bound to its gL value
 //   governance   votes, passed proposals, elected officers (rules.ratings.governance)
-//   trade        counterparty stars 1..5 (Bayesian, prior trade_prior_stars × trade_prior_weight)
+//   trade        counterparty stars 1..5 (Bayesian, prior trade_prior_stars × trade_prior_weight); each fair barter with
+//                another person counts as a virtual rating of fair_barter.stars at fair_barter.weight (a station swap does not)
 //   greedy       expired hoards, large raw-material holdings (paper §6 "greedy Param") — counts against you
 //   honesty      forks, upheld disputes, fake attests/vouches — counts against you
 //   aggression   upheld violence disputes (Prezi criterion "aggression") — counts against you
@@ -21,7 +22,7 @@ export const SCORE_WEIGHTS = { trade: 0.25, promise: 0.2, social: 0.15, common_g
 
 export function createRatings(R, S) {
   const raw = new Map();
-  const get = (id) => raw.get(id) || raw.set(id, { promise_kept: 0, promise_broken: 0, social: 0, common_good: 0, infrastructure: 0, governance: 0, stars: 0, rated: 0, greedy: 0, honesty: 0, aggression: 0, disputes: 0, log: [] }).get(id);
+  const get = (id) => raw.get(id) || raw.set(id, { promise_kept: 0, promise_broken: 0, social: 0, common_good: 0, infrastructure: 0, governance: 0, stars: 0, rated: 0, fair: 0, closer: 0, greedy: 0, honesty: 0, aggression: 0, disputes: 0, log: [] }).get(id);
   const richness = (id) => {
     let bal = 0;
     if ((R.trade?.settlement || 'lions') === 'barter') {
@@ -48,10 +49,16 @@ export function createRatings(R, S) {
 
   function trade(id, stars, ref = {}) { const r = get(id); r.stars += stars; r.rated += 1; r.log.push({ param: 'trade', stars, reason: `rated ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} by the other side`, ...stamp(), ...ref }); if (r.log.length > 600) r.log.shift(); }
 
+  function fair(id, ref = {}) { if (!id || String(id).startsWith('pool:')) return; const r = get(id); r.fair += 1; r.log.push({ param: 'trade', fair: 1, reason: 'a fair barter with another person', ...stamp(), ...ref }); if (r.log.length > 600) r.log.shift(); }
+
+  function closer(id, ref = {}) { if (!id || String(id).startsWith('pool:')) return; const r = get(id); r.closer += 1; r.log.push({ param: 'trade', closer: 1, reason: `closed a barter ring of ${ref.parties || '?'} — everyone got what they wanted`, ...stamp(), ...ref }); if (r.log.length > 600) r.log.shift(); }
+
   function parts(id) {
     const r = get(id);
     const P = R.ratings;
-    const tradeStars = (P.trade_prior_stars * P.trade_prior_weight + r.stars) / (P.trade_prior_weight + r.rated);
+    const fb = P.fair_barter || { stars: 0, weight: 0 }, fw = (fb.weight || 0) * r.fair;
+    const rc = P.ring_closer || { stars: 0, weight: 0 }, cw = (rc.weight || 0) * r.closer;   // closing a ring: a bonus rating
+    const tradeStars = (P.trade_prior_stars * P.trade_prior_weight + r.stars + fw * (fb.stars || 0) + cw * (rc.stars || 0)) / (P.trade_prior_weight + r.rated + fw + cw);
     return {
       trade: Math.round(((tradeStars - 1) / 4) * 100),
       promise: Math.round(((r.promise_kept + 1) / (r.promise_kept + r.promise_broken + 2)) * 100),
@@ -77,6 +84,6 @@ export function createRatings(R, S) {
   }
 
   const view = (id) => { const r = get(id); return { ...parts(id), score: score(id), voting_power: votingPower(id), log: r.log,
-    points: { social: r.social, common_good: r.common_good, infrastructure: r.infrastructure, governance: r.governance, disputes: r.disputes, promise_kept: r.promise_kept, promise_broken: r.promise_broken, stars: r.stars, rated: r.rated } }; };
-  return { bump, trade, score, votingPower, view, raw, at };
+    points: { social: r.social, common_good: r.common_good, infrastructure: r.infrastructure, governance: r.governance, disputes: r.disputes, promise_kept: r.promise_kept, promise_broken: r.promise_broken, stars: r.stars, rated: r.rated, fair_barters: r.fair, rings_closed: r.closer } }; };
+  return { bump, trade, fair, closer, score, votingPower, view, raw, at };
 }

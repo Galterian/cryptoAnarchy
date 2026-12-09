@@ -6,6 +6,7 @@
 // `--settlement lions` runs the paper money layer instead (prices paid in gL, speculation fee, pools).
 //   node tools/simulate.mjs [--persons 40] [--days 120] [--seed 7] [--settlement barter|lions] [--out demo-events.json]
 //                           [--me <node home with identity.pem> --me-handle galt]   this node's own person joins in Sofia
+//                           [--player phone[,…]]   more people humans play (demo keys; another node runs them with --as phone)
 //   ca serve --demo demo-events.json      (read-only node over the result)
 // Keys are fresh each run; the behaviour is fixed by --seed. The report ends with the ledger invariant (drift 0).
 import fs from 'node:fs';
@@ -38,7 +39,7 @@ function mulberry32(a) {
   return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, settlement = 'barter', me = null } = {}) {
+export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, settlement = 'barter', me = null, players = [] } = {}) {
   const rnd = mulberry32(seed);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const chance = (p) => rnd() < p;
@@ -54,6 +55,14 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   // registered directly: only what is not made from parts (a made good comes out of its supply chain), no effort hours
   const makeable = sellable.filter(d => !compound(d) && !effort(d)), wantable = sellable.filter(d => !effort(d));
   const ref = (d) => ({ repo: d.repo, id: d.id });
+  // the monthly package Sofia votes (user 2026-12-09: a month of goods and services — food, care, clothing, a flat,
+  // utilities, telecom, transport, health, eating out, the gym, cleaning — plus the infrastructure hours each owes)
+  const BASKET = [['good_beef_kg', 2], ['good_chicken_kg', 2], ['good_cheese_kg', 2], ['good_milk_l', 12], ['good_eggs_dozen', 3], ['good_vegetables_kg', 8], ['good_fruit_kg', 6],
+    ['good_coffee_250g', 2], ['good_wine_bottle', 2], ['good_cleaning_kit', 1], ['good_personal_care_kit', 1], ['good_vitamins_month', 1], ['good_otc_medicine_pack', 1], ['good_tshirt', 1], ['good_household_kit', 1],
+    ['svc_apartment_rent_month', 1], ['svc_utilities_month', 1], ['svc_broadband_month', 1], ['svc_mobile_plan_month', 1], ['svc_streaming_month', 1], ['svc_transit_pass_month', 1], ['svc_taxi_ride', 12],
+    ['svc_health_plan_month', 1], ['svc_casual_lunch', 8], ['svc_dinner_out', 2], ['svc_cappuccino', 8], ['svc_gym_month', 1], ['svc_house_cleaning_hour', 8],
+    ['infra_road_work_hour', 2, true], ['infra_food_bank_hour', 2, true]];
+  const basket = BASKET.map(([id, units, obligation]) => ({ d: defs.find(d => d.id === id), units, obligation: !!obligation })).filter(x => x.d).map(x => ({ ...x, def: ref(x.d) }));
 
   const w = createWorld({ keySeed: `cryptoanarchy-demo:${seed}` });   // stable keys: the published demo-<name> branches stay the same people
   const cityWeights = CITIES.flatMap(c => Array(c.w).fill(c));
@@ -73,6 +82,13 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     const city = CITIES[0];
     w.people.set(me.handle, me.identity);
     people.splice(4, 0, { name: me.handle, id: me.identity, city, home: { lat: +(city.lat + 0.006).toFixed(5), lon: +(city.lon - 0.004).toFixed(5) }, member: false, joined: false, isMe: true,
+      makes: [pick(makeable), pick(makeable)], wants: [pick(wantable), pick(wantable)] });
+  }
+  // more people humans play (user 2026-12-09: the phone as its own account next to the desktop): demo keys from the
+  // seed (the phone's node derives the same key from the demo file — no key is copied), treated like this node's person
+  for (const [i, handle] of players.entries()) {
+    const city = CITIES[0];
+    people.splice(5 + i, 0, { name: handle, id: w.person(handle), city, home: { lat: +(city.lat - 0.005 - 0.003 * i).toFixed(5), lon: +(city.lon + 0.006).toFixed(5) }, member: false, joined: false, isMe: true,
       makes: [pick(makeable), pick(makeable)], wants: [pick(wantable), pick(wantable)] });
   }
   const genesis = people.slice(0, 4);
@@ -534,7 +550,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
           const gid = pick([...shelf.keys()]), G = S.holdings.get(gid);
           const ug = Math.min(int(1, 3), shelf.get(gid));
           for (const H of goodsOf(p).filter(h => h.def.id !== G.def.id).sort(() => rnd() - 0.5)) {
-            const uh = Math.round((val(G) * ug) / val(H));
+            const uh = Math.ceil((val(G) * ug) / val(H));   // the station gives at most +5 %: round what I give up
             if (uh < 1 || uh > held(p, H) || Math.abs(uh * val(H) - ug * val(G)) > 0.1 * Math.max(uh * val(H), ug * val(G))) continue;
             const take = chance(0.7), deliver = chance(0.45);
             const sw = emit(p, 'swap', { give: [{ holding: H.id, units: uh }], want: [{ def: ref(G.def), units: ug }], station: st.id.id, ...(take ? { take: true } : {}), ...(deliver ? { deliver: true } : {}) }, { loc: atStation(st) });
@@ -568,9 +584,9 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         const food = mine.find(h => ((h.def.category || h.def.raw?.category) === 'food' || h.lifespan === 'short') && free(h, p.id.id) > 0);
         if (food && chance(0.25)) emit(p, 'redeem', { holding: food.id, units: Math.min(free(food, p.id.id), int(1, 3)) });
         const st = stations.find(s => mine.some(h => (S.stock?.get(h.id)?.get(s.id.id) || 0) > 0));
-        const onShelf = st && mine.find(h => (S.stock?.get(h.id)?.get(st.id.id) || 0) > 0 && h.owners.get(p.id.id) > 0);
+        const onShelf = st && mine.find(h => (S.stock?.get(h.id)?.get(st.id.id) || 0) > 0 && free(h, p.id.id) > 0);   // the station re-issues it: free units only
         if (onShelf && st !== p && chance(0.4)) {
-          const n = Math.min(onShelf.owners.get(p.id.id), S.stock.get(onShelf.id).get(st.id.id));
+          const n = Math.min(free(onShelf, p.id.id), S.stock.get(onShelf.id).get(st.id.id));
           const pu = emit(p, 'pickup', { holding: onShelf.id, units: n, station: st.id.id }, { loc: atStation(st) });
           emit(st, 'station_ack', { pickup: pu._h }, { other_parent: pu._h, loc: atStation(st) });
           S.stock.get(onShelf.id).set(st.id.id, S.stock.get(onShelf.id).get(st.id.id) - n);   // the shelf empties for the next shopper
@@ -594,8 +610,9 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     const propose = (p, body, lean, share) => { const e = emit(p, 'proposal', { vote_days: 6, ...body }); vote({ e, by: p.name }, lean, share); };
     if (B && day === 30 && stations[0]) propose(M[1], { kind: 'officer_election', role: 'district_officer', person: stations[0].id.id, region: 'BG-22', title: `${stations[0].name} as district officer for Sofia` }, 0.85);
     if (B && day === 40 && roadWork) {
-      const bread = defs.find(d => d.id === 'good_bread_loaf');
-      propose(M[2], { kind: 'monthly_package', region: 'BG-22', title: 'Monthly package for Sofia', items: [...(bread ? [{ def: ref(bread), units: 2 }] : []), { def: ref(roadWork), units: 2, obligation: true }] }, 0.8);
+      const items = basket.length >= 3 ? basket.map(x => ({ def: x.def, units: x.units, ...(x.obligation ? { obligation: true } : {}) }))
+        : [...(defs.find(d => d.id === 'good_bread_loaf') ? [{ def: ref(defs.find(d => d.id === 'good_bread_loaf')), units: 2 }] : []), { def: ref(roadWork), units: 2, obligation: true }];
+      propose(M[2], { kind: 'monthly_package', region: 'BG-22', title: 'Monthly package for Sofia', items }, 0.8);
     }
     if (B && day === 70) propose(M[3], { kind: 'rule_change', path: 'trade.barter_tolerance_pct', value: 30, title: 'Allow ±30 % in barters' }, 0.25);
     // still open when the demo ends: something to vote on, half-way through its tally
@@ -605,6 +622,19 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     }
     if (B && day === 85) propose(M[4], { kind: 'text', title: 'Open a second station in Plovdiv', text: 'A second barter market near the central square.' }, 0.9);
 
+    // the package's suppliers: Sofia's members make what the voted package hands out and give it to the pool, three
+    // times a month — about what everyone gets, so some months run a little short
+    if (B && day > 40 && day % 10 === 9 && basket.length >= 3) {
+      const locals = M.filter(m => m.city.region === 'BG-22' && !m.isMe);
+      for (const it of basket.filter(x => !x.obligation)) {
+        const p = pick(locals);
+        if (!p || locals.length < 3) break;
+        const n = Math.max(1, Math.round(it.units * locals.length * (0.25 + rnd() * 0.2)));
+        const e = emit(p, 'gsp_register', { def: it.def, units: n });
+        if (it.d.gsp === 'good') attest(e._h, locals.filter(x => x !== p).sort(() => rnd() - 0.5));
+        emit(p, 'give', { holding: e._h, units: n, to: 'pool:BG-22' });
+      }
+    }
     // common good: road-work hours given to the regional pool (infrastructure participation), or Lions in 'lions'
     for (const p of M) {
       if (!chance(0.02)) continue;
@@ -631,19 +661,25 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     }
   }
 
-  const profiles = people.filter(p => p.joined).map(p => newPerson(p.id, { handle: p.name, display_name: p.name[0].toUpperCase() + p.name.slice(1), region: p.city.region, home: p.home, bio: `lives in ${p.city.name}`, at: w.events[0].at }));
+  // about each demo person (age, interests, expertise: what the obligations are matched to); this node's own person fills its own
+  const EXPERTISE = ['software', 'accounting', 'carpentry', 'nursing', 'teaching', 'cooking', 'law', 'engineering', 'gardening', 'design', 'logistics', 'painting'];
+  const INTERESTS = ['gardening', 'music', 'outdoors', 'reading', 'children', 'elderly', 'environment', 'games', 'languages', 'social', 'sport', 'cooking'];
+  const some = (a, n) => [...a].sort(() => rnd() - 0.5).slice(0, n);
+  const profiles = people.filter(p => p.joined).map(p => newPerson(p.id, { handle: p.name, display_name: p.name[0].toUpperCase() + p.name.slice(1), region: p.city.region, home: p.home, bio: `lives in ${p.city.name}`,
+    ...(p.isMe ? {} : { birth_year: int(1948, 2006), interests: some(INTERESTS, 2), expertise: some(EXPERTISE, 1) }), at: w.events[0].at }));
   const S = foldLedger(w.events, { rules, catalog, profiles: new Map(profiles.map(x => [x.id, x])), asOf: w.now() });
   const inv = invariant(S);
-  return { events: w.events, profiles, rules, S, drift: inv.drift, invariant: inv, pools: poolsView(S), key_seed: `cryptoanarchy-demo:${seed}`, me: me?.identity.id || null };
+  return { events: w.events, profiles, rules, S, drift: inv.drift, invariant: inv, pools: poolsView(S), key_seed: `cryptoanarchy-demo:${seed}`, me: me?.identity.id || null, players: people.filter(p => p.isMe).map(p => p.id.id) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
   const meDir = arg('me', null);
   const me = meDir ? { identity: loadOrCreateIdentity(meDir), handle: arg('me-handle', 'me') } : null;
-  const r = simulate({ persons: Number(arg('persons', 40)), days: Number(arg('days', 120)), seed: Number(arg('seed', 7)), settlement: arg('settlement', 'barter'), me });
+  const players = String(arg('player', '') || '').split(',').map(x => x.trim()).filter(Boolean);
+  const r = simulate({ persons: Number(arg('persons', 40)), days: Number(arg('days', 120)), seed: Number(arg('seed', 7)), settlement: arg('settlement', 'barter'), me, players });
   const out = arg('out', null);
-  if (out) fs.writeFileSync(out, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me }));
+  if (out) fs.writeFileSync(out, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me, players: r.players }));
   const why = {};
   for (const x of r.S.rejected) why[x.why] = (why[x.why] || 0) + 1;
   const rings = {};

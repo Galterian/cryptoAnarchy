@@ -7,6 +7,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { foldLedger } from '../../src/economy.mjs';
+import { loadCatalog } from '../../src/catalog.mjs';
+import { demoBranch, branchHead, linkConfig, DATA_REPOS } from '../../src/radicle-links.mjs';
+import { demoRecords } from '../publish/demo-publish.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, 'dist', 'firebase');
@@ -41,6 +45,7 @@ const page = (title, body) => `<!doctype html>
     <nav class="site-nav">
       <a href="/crypto-anarchy/rules">Rules</a>
       <a href="/crypto-anarchy/architecture">Architecture</a>
+      <a href="/crypto-anarchy/demo">Demo</a>
       <a href="${explorer(RIDS.cryptoAnarchy)}">Radicle Explorer</a>
     </nav>
   </header>
@@ -192,6 +197,8 @@ const rulesPage = page('cryptoAnarchy — the rules', `    <h1 class="page-title
     <h2 class="page-title lvl2">Key parameters (${esc(R.version)})</h2>
     <table class="ca-table"><thead><tr><th>rule</th><th>value</th><th>meaning</th></tr></thead><tbody>
       ${param('trade.barter_tolerance_pct', `±${T.barter_tolerance_pct} %`, 'how lopsided a deal may be before the favoured side is marked greedy')}
+      ${param('trade.station_tolerance_pct', `+${T.station_tolerance_pct ?? T.barter_tolerance_pct} %`, 'the most a pool / station gives over what it gets (it proposes the swap)')}
+      ${param('ratings.fair_barter', D.ratings.fair_barter ? `${D.ratings.fair_barter.stars}★ × ${D.ratings.fair_barter.weight}, once per ${D.ratings.fair_barter.pair_days} days a pair` : 'off', 'a fair barter with a person raises both trade ratings; a station swap does not')}
       ${param('trade.ring_max_legs', T.ring_max_legs, 'the most people in one barter ring')}
       ${param('trade.delivery_days', T.delivery_days, 'days to deliver a Good bartered online')}
       ${param('vouchers.expire_days_short / long / lasting', `${D.vouchers?.expire_days_short ?? 30} / ${D.vouchers?.expire_days_long ?? 365} / ${D.vouchers?.expire_days_lasting ?? 36500}`, 'days until an unbartered voucher goes to the pool')}
@@ -238,6 +245,45 @@ ${repoList}
     </ul>
 `);
 
+// ---- the demo people (user 2026-12-09: "I want to be able to see demo-* wallets and profiles as a link"): each one's
+// signed profile, events and wallet (one wallet.json per data repo) on their demo-<name> branches, opened in the
+// explorer at the branch's commit (the explorer resolves a branch name by prefix: demo-filip2 → demo-filip)
+const demoPage = (() => {
+  const file = path.join(ROOT, 'demo', 'demo-events.json');
+  if (!fs.existsSync(file)) return null;
+  const demo = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const catalog = loadCatalog(path.resolve(ROOT, '..'));
+  const S = foldLedger(demo.events, { rules: demo.rules, catalog, asOf: demo.events.at(-1)?.at });
+  const recs = demoRecords(demo, catalog);
+  const { nid } = linkConfig();
+  const stations = new Set(demo.events.filter(e => e.type === 'station_ack').map(e => e.author));
+  const link = (repo, branch, f, label) => {
+    const sha = branchHead(path.join(ROOT, '..', repo), branch);
+    if (!sha) return `<span class="muted" title="not published yet: node tools/publish/demo-publish.mjs --push">${esc(label)}</span>`;
+    return `<a href="${explorer(RIDS[repo])}/remotes/${nid}/tree/${sha}${f ? `/${f}` : ''}">${esc(label)}</a>`;
+  };
+  const rows = [...demo.profiles].sort((a, b) => (a.handle < b.handle ? -1 : 1)).map(p => {
+    const br = demoBranch(p.handle);
+    let n = 0, value = 0;
+    for (const h of S.holdings.values()) { const u = h.owners.get(p.id) || 0; if (u > 0 && !h.revoked) { n++; value += (S.market.get(h.def.id)?.value || 0) * u; } }
+    const r = S.ratings.view(p.id);
+    const wallets = Object.entries(DATA_REPOS).filter(([, repo]) => JSON.parse(recs.get(repo)?.get(br)?.files?.['wallet.json'] || '{"holdings":[]}').holdings.length)
+      .map(([kind, repo]) => link(repo, br, 'wallet.json', kind)).join(' · ');
+    const who = (demo.players || []).includes(p.id) ? ' <span class="muted">(played by a person)</span>' : stations.has(p.id) ? ' <span class="muted">(station)</span>' : '';
+    return `      <tr><td><b>${esc(p.display_name || p.handle)}</b>${who}<br><code>${esc(br)}</code></td><td>${esc(p.region || '')}</td><td class="num">${n} · ${gl(value)}</td><td class="num">${r.trade} / ${r.score}</td>
+        <td>${link('cryptoAnarchy-Profiles', br, 'profile.json', 'profile')} · ${link('cryptoAnarchy-HashGraph', br, '', 'events')}</td><td>${wallets || '<span class="muted">—</span>'}</td></tr>`;
+  }).join('\n');
+  return page('cryptoAnarchy — the demo people', `    <h1 class="page-title">The demo people</h1>
+    <p class="page-sub">${demo.profiles.length} simulated people of the cryptoAnarchy demo, ${demo.events.length} signed events up to ${esc(String(demo.events.at(-1)?.at || '').slice(0, 10))}.
+      Each one's records are on their own <code>demo-&lt;name&gt;</code> branch in the data repos (never in the real <code>ledger/…</code> / <code>persons/…</code> branches):
+      the signed profile (Profiles), the signed events (HashGraph), and per data repo a <code>wallet.json</code> of what they hold and the vouchers they issued, each with its provenance.
+      Clone one alone: <code>git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/&lt;rid&gt;.git/&lt;nid&gt;</code>.</p>
+    <table class="ca-table"><thead><tr><th>person</th><th>region</th><th>vouchers · measure</th><th>trade / score</th><th>profile · events</th><th>wallet</th></tr></thead><tbody>
+${rows}
+    </tbody></table>
+`);
+})();
+
 const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 .brand .logo { font-weight: 800; }
 .ca-list { line-height: 1.6; padding-left: 1.2em; }
@@ -246,10 +292,11 @@ const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 .ca-table th, .ca-table td { text-align: left; vertical-align: top; padding: .45em .6em; border-bottom: 1px solid rgba(127,127,127,.25); }
 .ca-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .repo-list .ri-meta code { font-size: .85em; opacity: .75; }
+.muted { opacity: .65; }
 `;
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
-const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ca.css': css };
+const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
 for (const f of fs.readdirSync(OUT, { recursive: true })) { const p = path.join(OUT, f); if (fs.statSync(p).isFile()) console.log(`${String(fs.statSync(p).size).padStart(10)}  /${f.replace(/\\/g, '/')}`); }

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // cryptoAnarchy command line.
 //   ca whoami                                   my id (creates ~/.local/share/cryptoanarchy/identity.pem once)
-//   ca profile --handle ana --region BG-22 --home 42.69,23.32 [--bio …]
+//   ca profile --handle ana --region BG-22 --home 42.69,23.32 [--bio …] [--name …] [--born 1985] [--gender …] [--interests a,b] [--expertise a,b]
 //   ca act <type> '<json body>' [--other <hash>] [--loc lat,lon,REGION] [--as group:slug]
 //   ca state | ca person [<id>] | ca market | ca proposals
-//   ca serve [--port 7457] [--demo <events.json>] [--no-live]   API + web UI; live tiers libp2p/Nostr/Gun
+//   ca serve [--port 7457] [--demo <events.json> [--as <handle>] [--peer <url>] [--answers]] [--no-live]   API + web UI; live tiers libp2p/Nostr/Gun
+//            demo peers: the host (no --peer) answers for the demo people; a peer (--peer http://host:port) shares the sandbox with it
 //   ca sync [--no-push]                         Radicle fetch + publish my ledger and profile branches
 //   ca tmj [--out hashgraph-map.tmj] [--ppd 2000]   the HashGraph map as a Tiled JSON map
 //   ca barter [--for <id>] [--limit 10]             barter rings the matcher finds
@@ -39,7 +40,7 @@ async function main() {
     const me = has('me') ? { identity: openNode().identity, handle: flag('me-handle', 'me') } : null;
     const r = simulate({ persons: Number(flag('persons', 40)), days: Number(flag('days', 120)), seed: Number(flag('seed', 7)), me });
     const file = flag('out', 'demo-events.json');
-    fs.writeFileSync(file, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me }, null, 0));
+    fs.writeFileSync(file, JSON.stringify({ events: r.events, profiles: r.profiles, rules: r.rules, key_seed: r.key_seed, me: r.me, players: r.players }, null, 0));
     console.log(`wrote ${r.events.length} events for ${r.profiles.length} persons to ${file}; invariant drift ${r.drift}`);
     return;
   }
@@ -48,14 +49,19 @@ async function main() {
   if (demo) {
     const d = JSON.parse(fs.readFileSync(demo, 'utf8'));
     demoMe = d.me?.id || d.me || null;
-    node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules, keySeed: d.key_seed || null });
+    // demo peers: --as <handle> plays that demo person; --peer <url> syncs the sandbox with a host; a node with a peer
+    // does not answer for the demo people (--answers forces it; the host is the one without a peer)
+    node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules, keySeed: d.key_seed || null, players: d.players || (d.me ? [d.me] : []),
+      as: flag('as') || null, answers: has('answers') || !flag('peer') });
   } else node = openNode();
   const V = views(node);
   switch (cmd) {
     case 'whoami': return console.log(node.identity.id);
     case 'profile': {
       const home = parseLoc(flag('home'));
-      return out(node.saveMyProfile({ handle: flag('handle', node.myProfile()?.handle), ...(flag('region') ? { region: flag('region') } : {}), ...(home ? { home: { lat: home.lat, lon: home.lon } } : {}), ...(flag('bio') ? { bio: flag('bio') } : {}), ...(flag('name') ? { display_name: flag('name') } : {}) }));
+      return out(node.saveMyProfile({ handle: flag('handle', node.myProfile()?.handle), ...(flag('region') ? { region: flag('region') } : {}), ...(home ? { home: { lat: home.lat, lon: home.lon } } : {}), ...(flag('bio') ? { bio: flag('bio') } : {}), ...(flag('name') ? { display_name: flag('name') } : {}),
+        ...(flag('born') ? { birth_year: Number(flag('born')) } : {}), ...(flag('gender') ? { gender: flag('gender') } : {}),
+        ...(flag('interests') ? { interests: flag('interests').split(',').map(x => x.trim()).filter(Boolean) } : {}), ...(flag('expertise') ? { expertise: flag('expertise').split(',').map(x => x.trim()).filter(Boolean) } : {}) }));
     }
     case 'act': {
       const [type, json = '{}'] = rest.filter(a => !a.startsWith('--') && ![flag('other'), flag('loc'), flag('as')].includes(a));
@@ -136,9 +142,32 @@ ${v.uri}`);
         node.attachLive(live);
         console.log(`live tiers: ${JSON.stringify(live.stats().tiers)}`);
       }
-      console.log(`cryptoAnarchy ${demo ? '(demo, read-only) ' : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
+      // demo peers: every 3 s, my new sandbox events to the peer, then the peer's new ones to me (signatures checked;
+      // a restarted peer gets the whole shared sandbox again)
+      const peer = demo && flag('peer') ? String(flag('peer')).replace(/\/+$/, '') : null;
+      if (peer) {
+        let from = 0, sent = 0, up = null;
+        const tick = async () => {
+          try {
+            const mine = node.peerEvents(sent);
+            for (let i = 0; i < mine.events.length; i += 150) {
+              const r = await fetch(`${peer}/api/peer/events`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events: mine.events.slice(i, i + 150) }), signal: AbortSignal.timeout(20_000) });
+              if (!r.ok) throw new Error(`http ${r.status}`);
+            }
+            sent = mine.total;
+            const g = await (await fetch(`${peer}/api/peer/events?from=${from}`, { signal: AbortSignal.timeout(20_000) })).json();
+            if (g.total < from) { from = 0; sent = 0; }               // the peer restarted: share everything again
+            else { const r = node.peerReceive(g.events || []); from = g.total; if (r.refused.length) console.warn(`peer: refused ${r.refused.length} (${r.refused[0].why})`); }
+            if (up !== true) console.log(`peer ${peer}: in sync`); up = true;
+          } catch (e) { if (up !== false) console.warn(`peer ${peer}: not reachable (${e.cause?.code || e.message})`); up = false; }
+          setTimeout(tick, 3000);
+        };
+        tick();
+      }
+      if (demo) console.log(`demo: playing ${node.selfId()}${node.answers ? '; hosting the demo people (answers offers, acks the stations)' : ''}${peer ? `; peer ${peer}` : ''}`);
+      console.log(`cryptoAnarchy ${demo ? (node.canPlay ? '(demo sandbox: acts kept in memory until restart) ' : '(demo, read-only) ') : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
       // the demo was made for another node's person: say so, else the wallet is silently empty (user 2026-12-09)
-      if (demoMe && demoMe !== node.identity.id) console.warn(`!! this node (${node.identity.id}, home ${defaultHome()}) is not in the demo: the demo's own person is ${demoMe}. Start with CA_HOME=<the node home holding that identity.pem> to be them.`);
+      if (demoMe && demoMe !== node.identity.id && !flag('as')) console.warn(`!! this node (${node.identity.id}, home ${defaultHome()}) is not in the demo: the demo's own person is ${demoMe}. Start with CA_HOME=<the node home holding that identity.pem> to be them.`);
       return;
     }
     default:

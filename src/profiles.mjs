@@ -30,6 +30,11 @@ export function personProblem(p) {
   if (!Array.isArray(p.devices) || !p.devices.every(d => ID_RE.test(String(d?.id)))) return 'bad devices';
   if (p.offers_services !== undefined && !Array.isArray(p.offers_services)) return 'bad offers_services';
   if (p.groups !== undefined && !Array.isArray(p.groups)) return 'bad groups';
+  // about me, all optional (user 2026-12-09: "include in your profile: age, gender, interests, strong expertise"): the
+  // birth year (an age goes stale), free-text gender, and short tag lists that match the community obligations
+  if (p.birth_year !== undefined && !(Number.isInteger(p.birth_year) && p.birth_year >= 1900 && p.birth_year <= 2100)) return 'birth_year: 1900..2100';
+  if (p.gender !== undefined && !(typeof p.gender === 'string' && p.gender.length <= 32)) return 'gender: text up to 32';
+  for (const k of ['interests', 'expertise']) if (p[k] !== undefined && !(Array.isArray(p[k]) && p[k].length <= 20 && p[k].every(x => typeof x === 'string' && x.length >= 1 && x.length <= 40))) return `${k}: up to 20 words of 1..40`;
   if (Buffer.byteLength(JSON.stringify(p)) > MAX_PROFILE_BYTES) return 'profile too big';
   return '';
 }
@@ -48,8 +53,9 @@ export function groupProblem(g) {
 }
 
 /** A new person profile, signed. */
-export function newPerson(identity, { handle, display_name = '', region, home, bio = '', offers_services = [], at = new Date().toISOString() }) {
-  const p = { schema: PERSON_SCHEMA, id: identity.id, rev: 1, handle, display_name, ...(region ? { region } : {}), ...(home ? { home } : {}), bio, offers_services, groups: [], devices: [], created_at: at, updated_at: at };
+export function newPerson(identity, { handle, display_name = '', region, home, bio = '', offers_services = [], birth_year, gender, interests, expertise, at = new Date().toISOString() }) {
+  const p = { schema: PERSON_SCHEMA, id: identity.id, rev: 1, handle, display_name, ...(region ? { region } : {}), ...(home ? { home } : {}), bio, offers_services,
+    ...(birth_year !== undefined ? { birth_year } : {}), ...(gender !== undefined ? { gender } : {}), ...(interests ? { interests } : {}), ...(expertise ? { expertise } : {}), groups: [], devices: [], created_at: at, updated_at: at };
   const why = personProblem(p);
   if (why) throw new Error(why);
   return signRecord(DOMAIN, { ...p, signer: identity.id }, identity.privateKeyPem);

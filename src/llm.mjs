@@ -13,6 +13,9 @@
 // Config: <home>/llm.json { big_url, big_key, local_big_url, local_big_key } (mode 600, never committed);
 // env CA_LLM_BIG_URL (that url only; "0" = off), CA_LLM_BIG_KEY, CA_LLM_MODEL (qwen3-8b), CA_LLM_TIMEOUT_MS,
 // CA_OCI_HOST (ca.92-5-138-121.sslip.io), CA_MOBILE=1 (no local model: OCI only).
+// The 1.7B (tier 'small', user 2026-12-09: "Use 1.7B for helping me generate my offer"): Qwen3-1.7B, local
+// http://127.0.0.1:8095 first, else the OCI gate's /llm; <home>/llm.json { small_url, small_key, local_small_url,
+// local_small_key }, env CA_LLM_SMALL_URL ("0" = off), CA_LLM_SMALL_KEY, CA_LLM_SMALL_MODEL (qwen3-1.7b). Same signature.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -54,9 +57,10 @@ export function authHeaders(cfg, method, url, body = '') {
 
 const readLlmFile = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'llm.json'), 'utf8')) || {}; } catch { return {}; } };
 
-/** Where the 8B is: { url, key, signer, fallback, model, timeoutMs } — url '' = no 8B configured. */
-export function llmConfig(home, env = ENV) {
+/** Where the 8B is (tier 'small': the 1.7B): { url, key, signer, fallback, model, timeoutMs } — url '' = none configured. */
+export function llmConfig(home, env = ENV, { tier = 'big' } = {}) {
   const f = readLlmFile(home);
+  if (tier === 'small') return smallConfig(home, env, f);
   const clean = (u) => { const s = String(u ?? '').replace(/\/+$/, ''); return s === '0' ? '' : s; };
   const desktop = env.CA_LLM_BIG_URL === undefined && env.CA_MOBILE !== '1';
   const signer = deviceSigner(home);
@@ -69,7 +73,22 @@ export function llmConfig(home, env = ENV) {
     fallback: desktop && local && oci !== url ? { url: oci, key: ociKey } : null,
     model: env.CA_LLM_MODEL || 'qwen3-8b',
     // OCI is slow (chaosD6 2026-11-23: ~8 prompt / 0.75 answer tok/s on 2 threads): minutes, not seconds
-    timeoutMs: Math.max(10_000, Number(env.CA_LLM_TIMEOUT_MS) || (local ? 5 : 20) * 60_000),
+    timeoutMs: Math.max(10_000, Number(env.CA_LLM_TIMEOUT_MS) || (local ? 5 : 30) * 60_000),
+  };
+}
+
+function smallConfig(home, env, f) {
+  const clean = (u) => { const s = String(u ?? '').replace(/\/+$/, ''); return s === '0' ? '' : s; };
+  const desktop = env.CA_LLM_SMALL_URL === undefined && env.CA_MOBILE !== '1';
+  const oci = clean(f.small_url) || OCI_URLS.llm;
+  const ociKey = String(env.CA_LLM_SMALL_KEY ?? f.small_key ?? '');
+  const url = env.CA_LLM_SMALL_URL !== undefined ? clean(env.CA_LLM_SMALL_URL) : desktop ? clean(f.local_small_url ?? 'http://127.0.0.1:8095') : oci;
+  const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(url);
+  return {
+    url, key: desktop && local ? String(f.local_small_key ?? '') : ociKey, signer: deviceSigner(home),
+    fallback: desktop && local && oci !== url ? { url: oci, key: ociKey } : null,
+    model: env.CA_LLM_SMALL_MODEL || 'qwen3-1.7b', tier: 'small',
+    timeoutMs: Math.max(10_000, Number(env.CA_LLM_TIMEOUT_MS) || (local ? 2 : 5) * 60_000),
   };
 }
 
@@ -80,7 +99,7 @@ export function longFetch(url, { method = 'POST', headers = {}, body = '', signa
     const mod = u.protocol === 'https:' ? https : http;
     const req = mod.request(u, { method, headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, signal }, (res) => {
       const read = async () => { let s = ''; for await (const c of res) s += c; return s; };
-      resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: read, json: async () => JSON.parse(await read()) });
+      resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: read, json: async () => JSON.parse(await read()), chunks: () => res });
     });
     req.on('error', (e) => reject(e.name === 'AbortError' ? Object.assign(new Error('timeout'), { name: 'TimeoutError' }) : e));
     req.end(body);
@@ -89,30 +108,50 @@ export function longFetch(url, { method = 'POST', headers = {}, body = '', signa
 
 const UNREACHABLE = /^(ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ECONNRESET|EADDRNOTAVAIL)$/;
 
-/** One JSON answer held to `schema`. → { json, ms, via } | { error, ms }. The local 8B unreachable → the OCI one, once. */
-export async function askJson(cfg, { system, user, schema, name = 'answer', maxTokens = 1200, temperature = 0.3, fetchImpl = longFetch }) {
-  if (!cfg?.url) return { error: 'no 8B configured', ms: 0 };
-  const r = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl });
+/** One JSON answer held to `schema`. → { json, ms, via } | { error, ms }. The local 8B unreachable → the OCI one, once.
+ *  onText(textSoFar): the answer streams (SSE) and each new piece is reported — the findings so far, before the end
+ *  (user 2026-12-09: "can you show the 8B findings so far, or they need to be served at the end?"). */
+export async function askJson(cfg, { system, user, schema, name = 'answer', maxTokens = 1200, temperature = 0.3, fetchImpl = longFetch, onText = null }) {
+  if (!cfg?.url) return { error: cfg?.tier === 'small' ? 'no 1.7B configured' : 'no 8B configured', ms: 0 };
+  const r = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText });
   if (!r.error || !cfg.fallback || !UNREACHABLE.test(r.error)) return r;
   const from = cfg.url;
-  Object.assign(cfg, { url: cfg.fallback.url, key: cfg.fallback.key, fallback: null, timeoutMs: Math.max(cfg.timeoutMs, 20 * 60_000) });
-  const again = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl });
+  Object.assign(cfg, { url: cfg.fallback.url, key: cfg.fallback.key, fallback: null, timeoutMs: Math.max(cfg.timeoutMs, (cfg.tier === 'small' ? 5 : 30) * 60_000) });
+  const again = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText });
   return { ...again, ms: again.ms + r.ms, fell_back: { from, error: r.error } };
 }
 
-async function askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl }) {
+async function askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText }) {
   const t0 = Date.now();
   const url = `${cfg.url}/v1/chat/completions`;
   const body = JSON.stringify({
     model: cfg.model, messages: [{ role: 'system', content: system }, { role: 'user', content: `${user}\n/no_think` }],
-    temperature, max_tokens: maxTokens, cache_prompt: true, chat_template_kwargs: { enable_thinking: false },
+    temperature, max_tokens: maxTokens, cache_prompt: true, chat_template_kwargs: { enable_thinking: false }, ...(onText ? { stream: true } : {}),
     ...(schema ? { response_format: { type: 'json_schema', json_schema: { name, strict: false, schema } } } : {}),
   });
   try {
     const r = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders(cfg, 'POST', url, body) }, body, signal: AbortSignal.timeout(cfg.timeoutMs) });
     if (!r.ok) return { error: `http ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`, ms: Date.now() - t0 };
-    const j = await r.json();
-    const text = String(j?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+    let j, raw;
+    if (onText && r.chunks) {
+      // SSE: data: {choices:[{delta:{content}}]} … data: [DONE]; a server that ignored stream answers plain JSON
+      let buf = '', all = '', sse = false, got = '', usage = null;
+      const dec = new TextDecoder();   // a character may be split between two chunks
+      for await (const c of r.chunks()) {
+        const s = typeof c === 'string' ? c : dec.decode(c, { stream: true }); buf += s; all += s;
+        for (let i; (i = buf.indexOf('\n')) >= 0;) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          sse = true;
+          const d = line.slice(5).trim();
+          if (d === '[DONE]') continue;
+          try { const x = JSON.parse(d); const t = x.choices?.[0]?.delta?.content; if (t) { got += t; onText(got); } if (x.usage) usage = x.usage; } catch { /* a partial line */ }
+        }
+      }
+      j = sse ? { choices: [{ message: { content: got } }], usage } : JSON.parse(all);
+    } else j = await r.json();
+    raw = j;
+    const text = String(raw?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '');
     const m = text.match(/\{[\s\S]*\}/);
     let o = null; try { o = m ? JSON.parse(m[0]) : null; } catch { o = null; }
     return o ? { json: o, ms: Date.now() - t0, via: cfg.url, usage: j?.usage || null } : { error: 'malformed answer', text: text.slice(0, 400), ms: Date.now() - t0 };

@@ -118,6 +118,18 @@ refresh();
 ok(picked.applied && dropped.applied && dropped.delivery?.status === 'delivered', `courier: picked up, the station confirms delivered (${picked.why} ${dropped.why})`);
 ok(nodes.station.state().S.stock.get(hid)?.get(ids.station) === 1, 'the delivered honey is on the station shelf');
 
+// what the act forms pick from, by name: no id or hash is typed (user 2026-12-09)
+{
+  const eg2 = await act('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 2 });
+  const off = await act('ana', 'offer', { holding: eg2.event._hash, units: 1, want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 1 }] });
+  const C = await get('boris', `choices?as=${ids.boris}`), Ca = await get('ana', `choices?as=${ids.ana}`);
+  const o = C.offers?.find(x => x.v === off.event._hash);
+  ok(off.applied && o && /eggs/i.test(o.l) && /honey/i.test(o.l) && o.g === 'others', `an open offer is listed by its goods, not its hash (${o?.l})`);
+  ok(Ca.my_offers?.some(x => x.v === off.event._hash) && !C.my_offers?.some(x => x.v === off.event._hash), 'my offers are mine only');
+  ok(C.pools?.some(x => x.v === 'pool:global') && C.targets?.some(x => x.v === ids.ana) && !C.targets?.some(x => x.v === ids.boris), 'give / pay targets: pools, people — not myself');
+  ok(C.rule_paths?.some(x => x.v === 'trade.station_tolerance_pct'), 'rule changes pick a rule by its path');
+  ok(['rings', 'proposals', 'trades', 'stations', 'attest', 'deliveries', 'goods', 'pool_holdings', 'newcomers', 'fund_targets'].every(k => Array.isArray(C[k])), 'every list the forms use is there');
+}
 for (const s of Object.values(servers)) { s.closeAllConnections?.(); s.close(); }
 fs.rmSync(tmp, { recursive: true, force: true });
 if (fails) { console.log(`${fails}/${checks} station checks FAILED`); process.exit(1); }

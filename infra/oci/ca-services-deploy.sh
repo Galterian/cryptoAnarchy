@@ -55,6 +55,15 @@ set -euo pipefail
 NODE=$(command -v node); [ "$($NODE -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { echo "node >= 18 needed" >&2; exit 1; }
 echo "== user + files ($NODE $($NODE -v))"
 id cryptoanarchy >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cryptoanarchy
+# the gate reads the published profiles (Radicle storage, owned by radicle): read-only ACLs for cryptoanarchy, also on
+# objects written later (default ACL) — else every device is "no verified profile" (2026-12-09)
+command -v setfacl >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y acl; }
+if sudo test -d "$STORE"; then
+  sudo setfacl -m u:cryptoanarchy:x /home/radicle /home/radicle/.radicle /home/radicle/.radicle/storage
+  sudo setfacl -R -m u:cryptoanarchy:rX "$STORE"
+  sudo setfacl -R -d -m u:cryptoanarchy:rX "$STORE"
+  sudo -u cryptoanarchy git --git-dir="$STORE" rev-parse --git-dir >/dev/null 2>&1 && echo "  profiles readable by cryptoanarchy" || echo "  !! cryptoanarchy still cannot read $STORE" >&2
+else echo "  !! no profiles repo at $STORE yet (seed it, then rerun)" >&2; fi
 T=$(mktemp -d); tar -xzf /tmp/cryptoanarchy-services.tgz -C "$T"; rm -f /tmp/cryptoanarchy-services.tgz
 for x in gate:/opt/cryptoanarchy-llm-gate bus:/opt/cryptoanarchy-bus; do
   S=${x%%:*}; D=${x#*:}
