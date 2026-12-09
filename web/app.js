@@ -1502,7 +1502,7 @@ function renderGovernance(st, props) {
     </div>`;
   }).join('') : '<div class="empty">no proposals yet — make one with “New proposal”</div>';
   setTimeout(focusProp, 0);
-  for (const f of $('#proposals .voteform')) {
+  for (const f of $$('#proposals .voteform')) {
     const r = f.querySelector('input[type=range]'), out = f.querySelector('.vout');
     r.oninput = () => { f.querySelector('.vval').textContent = (r.value > 0 ? '+' : '') + r.value; };
     f.querySelector('.vbtn').onclick = async () => {

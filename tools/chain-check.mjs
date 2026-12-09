@@ -705,5 +705,29 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(Math.abs(tolerances(S, a.id).seller - 0.15) < 1e-9, 'a bad rating never shrinks it under the base tolerance (the greedy mark and the score do that)');
 }
 
+// 19. founding goods (rules 1.2.0 goods.founding_attest): the genesis member's Goods count as attested while fewer
+// other members than attest_required exist; after that, and for everyone else, the attests are needed
+for (const on of [true, false]) {
+  const w = createWorld();
+  const [a, b, c] = NAMES.map(w.person);
+  const rules = JSON.parse(JSON.stringify(baseRules)), d = rules.versions.at(-1).data;
+  d.start_pack.genesis = [a.id]; d.start_pack.vouches_required = 1; d.goods.attest_required = 2; d.goods.founding_attest = on; d.trade.settlement = 'barter';
+  const fold = () => foldLedger(w.events, { rules, catalog, asOf: w.now() });
+  w.emit('ana', 'person_join', {}, { loc: SOF });
+  const g1 = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 3 }, { loc: SOF })._h;
+  w.emit('boris', 'person_join', {}, { loc: SOF }); w.emit('ana', 'vouch', { person: b.id });
+  const g2 = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 2 }, { loc: SOF })._h;
+  const gb = w.emit('boris', 'gsp_register', { def: G('good_tomato_kg'), units: 4 }, { loc: SOF })._h;
+  w.emit('cveta', 'person_join', {}, { loc: SOF }); w.emit('ana', 'vouch', { person: c.id });
+  const g3 = w.emit('ana', 'gsp_register', { def: G('good_potato_kg'), units: 5 }, { loc: SOF })._h;
+  const S = fold(), m = (h) => !!S.holdings.get(h)?.minted;
+  if (on) {
+    ok(m(g1) && m(g2) && S.holdings.get(g1).founding, 'founding: ana\'s goods count as attested while she has fewer than 2 fellow members');
+    ok(!m(gb), 'founding is only for the genesis member: boris\'s good still waits for 2 attests');
+    ok(!m(g3), 'with 2 fellow members the founding ends: ana\'s next good needs attests again');
+    ok(invariant(S).drift === 0, 'founding: invariant drift 0');
+  } else ok(!m(g1) && !m(g2) && !m(g3), 'founding_attest off (rules 1.1.0): nothing is attested without attests');
+}
+
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
 console.log(`all chain checks passed (${checks})`);

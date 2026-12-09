@@ -588,7 +588,7 @@ function applyProduce(ctx, e) {
   }
   S.holdings.set(h.id, h);
   marketOf(ctx, h.def);
-  if (h.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+  if (h.gsp === 'good' && (R.goods.attest_required <= 0 || founding(ctx, me))) { if (R.goods.attest_required > 0) h.founding = true; mintGood(ctx, h, at); }
   S.totals.produced = (S.totals.produced || 0) + h.made_from.reduce((a, x) => a + x.value, 0);
   return '';
 }
@@ -694,6 +694,15 @@ function member(ctx, id) {
   const p = ctx.S.persons.get(id);
   return p && p.start_paid && !p.left ? p : null;
 }
+// Founding (rules goods.founding_attest, user 2026-12-09 "boost real"): a genesis member's Good counts as attested
+// while there are fewer other members than goods.attest_required — at the start nobody else can attest it.
+function founding(ctx, id) {
+  const R = ctx.R;
+  if (!R.goods.founding_attest || !R.start_pack.genesis.includes(id)) return false;
+  let others = 0;
+  for (const p of ctx.S.persons.values()) if (p.id !== id && p.start_paid && !p.left) others++;
+  return others < R.goods.attest_required;
+}
 const owner = (ctx, id) => (GROUP_RE.test(id) ? (ctx.profiles.get(id) ? { id, group: true } : null) : member(ctx, id));
 
 function payStartPack(ctx, p, at, seed) {
@@ -753,7 +762,7 @@ function applyEvent(ctx, e) {
       if (typeof h === 'string') return h;
       S.holdings.set(h.id, h);
       marketOf(ctx, h.def);
-      if (h.gsp === 'good' && R.goods.attest_required <= 0) mintGood(ctx, h, at);
+      if (h.gsp === 'good' && (R.goods.attest_required <= 0 || founding(ctx, me))) { if (R.goods.attest_required > 0) h.founding = true; mintGood(ctx, h, at); }
       return '';
     }
     case 'produce': return applyProduce(ctx, e);

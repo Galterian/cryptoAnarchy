@@ -113,7 +113,7 @@ dialog.tree .chainbox svg a:hover rect:first-of-type { stroke-width: 3; }
 .rowpair { display: flex; gap: 6px; align-items: center; }
 .rowpair select { flex: 1; min-width: 0; }
 .fields label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink-2); }
-.ringgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 10px; }
+.ringgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr)); gap: 10px; }
 .ringcard { display: flex; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--surface-2); min-width: 0; }
 .ringcard svg { flex: none; }
 .ringcard > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -149,3 +149,15 @@ button.ghost { opacity: 0.55; }
 .routemap { max-width: 640px; display: block; }
 .routemap .mapgo { cursor: pointer; }
 .routemap .mapgo:hover { stroke-width: 4; }
+
+/* a phone held upright (user 2026-12-09): proposals and ring cards stack instead of running off the screen
+   (last in the file, so it wins over the rules above) */
+@media (max-width: 640px) {
+  .gov { grid-template-columns: 1fr; }
+  .gov svg { max-width: 100%; height: auto; }
+  .ringcard { flex-direction: column; align-items: center; }
+  .ringcard > div { align-self: stretch; }
+  .ringcard svg { max-width: 100%; height: auto; }
+  .vote-row { grid-template-columns: 1fr 90px; }
+  .voteform .vcomment { width: 100%; min-width: 0; }
+}
