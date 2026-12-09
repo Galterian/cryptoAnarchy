@@ -23,7 +23,7 @@
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file] [--me --me-handle galt]   a demo HashGraph for the viewer (--me: this node joins it)
 import fs from 'node:fs';
-import { openNode } from '../src/node.mjs';
+import { openNode, defaultHome } from '../src/node.mjs';
 import { startServer, views } from '../src/server.mjs';
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
@@ -44,9 +44,10 @@ async function main() {
     return;
   }
   const demo = flag('demo');
-  let node;
+  let node, demoMe = null;
   if (demo) {
     const d = JSON.parse(fs.readFileSync(demo, 'utf8'));
+    demoMe = d.me?.id || d.me || null;
     node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules, keySeed: d.key_seed || null });
   } else node = openNode();
   const V = views(node);
@@ -135,7 +136,10 @@ ${v.uri}`);
         node.attachLive(live);
         console.log(`live tiers: ${JSON.stringify(live.stats().tiers)}`);
       }
-      return console.log(`cryptoAnarchy ${demo ? '(demo, read-only) ' : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
+      console.log(`cryptoAnarchy ${demo ? '(demo, read-only) ' : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
+      // the demo was made for another node's person: say so, else the wallet is silently empty (user 2026-12-09)
+      if (demoMe && demoMe !== node.identity.id) console.warn(`!! this node (${node.identity.id}, home ${defaultHome()}) is not in the demo: the demo's own person is ${demoMe}. Start with CA_HOME=<the node home holding that identity.pem> to be them.`);
+      return;
     }
     default:
       console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('//')).map(l => l.slice(3)).join('\n'));
