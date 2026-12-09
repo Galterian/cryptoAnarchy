@@ -49,6 +49,14 @@ import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { planProject } from './project-plan.mjs';
+
+// The stations: whoever acks swaps and pick-ups, with their home (to pick the one I am at). → [{ id, name, region, lat, lon, acks }]
+function stationsList(events, profiles) {
+  const n = new Map();
+  for (const e of events) if (e.type === 'station_ack') n.set(e.author, (n.get(e.author) || 0) + 1);
+  return [...n].map(([id, acks]) => { const p = profiles.get(id); return { id, name: p?.display_name || p?.handle || id.slice(0, 10), region: p?.region || null, lat: p?.home?.lat ?? null, lon: p?.home?.lon ?? null, acks }; })
+    .sort((a, b) => b.acks - a.acks);
+}
 import { llmConfig, llmHealth } from './llm.mjs';
 import { voucherQr, verifyCard, decodeSwap, swapQr, deliveryQr, verifyDelivery } from './voucher-card.mjs';
 import { verifyEvent, eventHash } from './events.mjs';
@@ -66,7 +74,7 @@ export function views(node) {
       return { id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, profile: node.myProfile(), wallet: plain(personView(S, node.identity.id)), suggestions: suggestions(S, node.identity.id, { where: whereIs(events, profiles) }), rules: S.rules };
     },
     state() {
-      const { S, events, sources } = st();
+      const { S, events, sources, profiles } = st();
       return plain({
         as_of: S.as_of, totals: S.totals, pools: poolsView(S), invariant: invariant(S),
         persons: S.persons.size, members: [...S.persons.values()].filter(p => p.start_paid && !p.left).length,
@@ -74,6 +82,7 @@ export function views(node) {
         market: [...S.market.values()].map(m => ({ id: m.id, gsp: m.gsp, value: m.value, history: m.history.slice(-12) })),
         rejected: S.rejected.slice(-50), forks: S.forks, gaps: S.gaps, sources: sources.length, mandates: S.mandates, officers: S.officers,
         currency: S.rules.currency,
+        stations: stationsList(events, profiles),
       });
     },
     person(id) { return plain(personView(st().S, id)); },

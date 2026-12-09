@@ -340,6 +340,7 @@ async function drawWallet(id) {
   $('#deliveries').innerHTML = `<div class="scroll short">${table([
     { h: 'goods', f: d => `${esc(d.name || defName(d.def))} ×${d.units}` },
     { h: 'from → to', f: d => `${who(d.from)} → ${d.to ? who(d.to) : 'any station'}` },
+    { h: 'how', f: d => (d.via === 'post' ? `📮 post${d.tracking ? ` <code title="${esc(d.courier?.slice(5) || '')}">${esc(d.tracking)}</code>` : ''}` : d.via === 'station' ? `🏪 at ${who(d.drop)}` : `🚚 courier${d.courier ? ` ${who(d.courier)}` : ''}`) },
     { h: 'status', f: d => `<span class="flag ${dflag(d)}">${esc(d.status.replace('_', ' '))}${d.late && d.status === 'delivered' ? ' late' : ''}</span>${d.courier ? ` <span class="muted small">courier ${who(d.courier)}</span>` : ''}` },
     { h: 'due', f: d => (d.status === 'owed' ? `${day(d.due_by)} <span class="muted small">${Math.max(0, Math.round((Date.parse(d.due_by) - now) / 3600000))} h left</span>` : day(d.delivered_at || d.due_by)), s: d => d.due_by },
     { h: '', f: d => (['owed', 'late', 'picked_up'].includes(d.status) && (d.from === S.me.id || d.to === S.me.id) ? `<button class="small" data-dqr="${esc(d.id)}" title="show it to the courier">QR</button>` : '') },
@@ -420,6 +421,20 @@ const optgroups = (items, groupOf, opt) => { const by = new Map(); for (const x 
   return [...by.keys()].sort().map(g => `<optgroup label="${esc(g)}">${by.get(g).sort((a, b) => strip(opt(a)).localeCompare(strip(opt(b)))).map(opt).join('')}</optgroup>`).join(''); };
 const defOptions = () => optgroups(S.catalog, d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} (≈ ${nf.format(d.ref_value / 100)} gL)</option>`);
 // my vouchers; in the read-only demo the viewed wallet stands in, so the forms show something real
+// The station I am at (user 2026-12-09: "barter in a Station where I am currently"): the nearest station (whoever acks
+// swaps, GET /api/state stations) to the device's position, else to my home. 'here' in a station field means it.
+const hereNow = () => S.here || S.me?.profile?.home || null;
+function nearestStation() {
+  const me = hereNow(), list = (S.state?.stations || []).filter(x => x.id !== (S.actAs || S.me.id));
+  if (!list.length) return null;
+  if (!me) return list[0];
+  const d = (x) => (Number.isFinite(x.lat) ? Math.hypot(x.lat - me.lat, (x.lon - me.lon) * Math.cos(me.lat * Math.PI / 180)) : 99);
+  return [...list].sort((a, b) => d(a) - d(b))[0];
+}
+const stationOf = (v) => (String(v || '').trim().toLowerCase() === 'here' ? nearestStation()?.id || '' : String(v || '').trim());
+if (navigator.geolocation) navigator.geolocation.getCurrentPosition(p => { S.here = { lat: p.coords.latitude, lon: p.coords.longitude }; }, () => {}, { maximumAge: 600000, timeout: 8000 });
+// free units of my voucher: what I hold minus what my open, unexpired offers promise (the ledger's reserved())
+const freeUnits = (h, w = actWallet()) => h.units - (w.offers || []).filter(o => o.open && o.holding === h.id && (!S.state?.as_of || o.expires_at >= S.state.as_of)).reduce((a, o) => a + o.units_left, 0);
 const actWallet = () => (S.demo && S.viewWallet ? S.viewWallet : S.me.wallet);
 const myHoldingOptions = () => optgroups((actWallet().holdings || []).filter(h => h.units > 0), h => groupOfDef(h.def), h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL) · ${esc(h.id.slice(0, 8))}</option>`);
 const ACTS = {
@@ -433,20 +448,26 @@ const ACTS = {
       ? { holding: f.holding, units: f.units, days: f.days, ...(f.per > 1 ? { per: f.per } : {}), ...(f.to ? { to: f.to } : {}), ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
       : { holding: f.holding, units: f.units, price: f.price, days: f.days, ...(f.want.length ? { want: f.want } : {}) }) },
   accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
-    fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives'], ...(isBarter() ? [['deliver', 'online: the goods of both sides are delivered (courier or by hand)', 'check'], ['delivery_days', 'within days (retention)', 'int?']] : [])],
-    body: f => ({ offer: f.offer, units: f.units, ...(f.give.length ? { give: f.give } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }), other: f => f.offer },
+    fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives'], ...(isBarter() ? [['handover', 'how the goods travel', 'select:in person,courier,post,station'], ['station', `station (for station; here = the one I am at${nearestStation() ? `: ${nearestStation().name}` : ''})`, 'text?', 'here'], ['delivery_days', 'within days (retention; post: 5)', 'int?']] : [])],
+    body: f => {
+      const via = f.handover && f.handover !== 'in person' ? f.handover : null;
+      const station = via === 'station' ? stationOf(f.station) : '';
+      if (via === 'station' && !station) throw new Error('no station known near you: type its id');
+      const days = f.delivery_days || (via === 'post' ? 5 : 0);
+      return { offer: f.offer, units: f.units, ...(f.give.length ? { give: f.give } : {}), ...(via ? { deliver: true, via, ...(station ? { station } : {}), ...(days ? { delivery_days: days } : {}) } : {}) };
+    }, other: f => f.offer },
   offer_withdraw: { help: 'Close one of my open offers: its units are free again (to offer, give or swap). The button in “My open offers” fills this in.', fields: () => [['offer', 'offer (hash)']], body: f => ({ offer: f.offer }) },
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
   swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
-    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', 'at a station (id or any; empty = now)', 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`],
+    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station (id, any, or here = the one I am at${nearestStation() ? `: ${nearestStation().name}` : ''}; empty = now)`, 'text?'], ['pool', 'pool', 'text', () => `pool:${S.me.wallet.region || 'global'}`],
       ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'online: my goods are at home (I send them), goods on no shelf come to me — courier or by hand', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
-    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: f.station } : {}),
+    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: stationOf(f.station) } : {}),
       ...(f.take ? { take: true } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }) },
   redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'pick up / confirm at a station (id or any; empty = at home)', 'text?'], ['provider', 'service received from (its issuer)', 'text?']],
-    body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: f.station } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
+    body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: stationOf(f.station) } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
   produce: { help: 'Make a product (a new good, project or compound) out of vouchers I hold: goods, service or effort hours, project or industry effort, infrastructure participation. The inputs are burned into it, and its provenance tree shows each one with its owners, places and times. A new Good still needs its attests.',
     fields: () => [['def', 'product', 'def'], ['units', 'units made', 'int', 1], ['inputs', 'made of (my vouchers)', 'gives'], ['title', 'title (optional)', 'text'], ['lat', 'where: lat (empty = my home)', 'text?'], ['lon', 'where: lon', 'text?']],
     body: f => ({ def: f.def, units: f.units, inputs: need(f.inputs, 'name what it is made of'), ...(f.title ? { title: f.title } : {}) }), loc: f => locOf(f) },
@@ -455,10 +476,10 @@ const ACTS = {
     body: f => ({ holding: f.holding, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
   pickup: { only: 'barter', help: 'Take a Good home from a station\'s shelf and keep it: the voucher stays mine, I can re-trade it later (a bicycle). It waits for that station (or any): show the QR there. To eat it, use “redeem” instead (burned).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'station (id or any)', 'text', 'any']],
-    body: f => ({ holding: f.holding, units: f.units, station: f.station }) },
+    body: f => ({ holding: f.holding, units: f.units, station: stationOf(f.station) }) },
   courier: { only: 'barter', help: 'Courier or receiver: update a delivery owed after an online swap. picked_up = I have the goods (the courier); delivered = they arrived (the receiver, or the courier when the receiver is named). Easier: scan its delivery QR.',
-    fields: () => [['delivery', 'delivery id'], ['status', 'status', 'select:picked_up,checkpoint,delivered'], ['note', 'note', 'text?'], ['lat', 'where: lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
-    body: f => ({ delivery: f.delivery, status: f.status, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
+    fields: () => [['delivery', 'delivery id'], ['status', 'status', 'select:picked_up,checkpoint,delivered,posted'], ['carrier', 'posted: the postal service', 'text?', 'Bulgarian Posts'], ['tracking', 'posted: the tracking number', 'text?'], ['note', 'note', 'text?'], ['lat', 'where: lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
+    body: f => ({ delivery: f.delivery, status: f.status, ...(f.status === 'posted' ? { carrier: f.carrier || 'post', tracking: need(f.tracking, 'posted: the tracking number') } : {}), ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'voucher (hash)', 'text'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
@@ -996,7 +1017,7 @@ async function refresh() {
 function drawForMine(m, { takeV, isGift, lacks }) {
   const me = S.actAs || S.me.id;
   const unit = (h) => h.value || valueOf(h.def) || 0;
-  const mineV = (actWallet().holdings || []).filter(h => h.units > 0 && !h.obligation && h.gsp !== 'promise' && (h.gsp !== 'good' || h.minted) && unit(h) > 0);
+  const mineV = (actWallet().holdings || []).map(h => ({ ...h, units: Math.max(0, freeUnits(h)) })).filter(h => h.units > 0 && !h.obligation && h.gsp !== 'promise' && (h.gsp !== 'good' || h.minted) && unit(h) > 0);
   const forMe = (o) => o.seller !== me && (!o.to || o.to === me) && o.units_left > 0;
   const gets = (o) => `${esc(o.title || defName(o.def))} ×${o.per || 1} ${glb(takeV(o) * (o.per || 1))} <span class="muted small">from ${esc(o.seller_name)}</span>`;
   const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => takeV(b) - takeV(a));
@@ -1050,10 +1071,10 @@ async function renderMarket() {
   const isGift = (o) => o.gift || (!o.want && o.price === 0);
   const greedy = (o) => !!o.want && wantV(o) > 1.15 * takeV(o);
   // what the acting wallet is missing to take one bundle of an offer ('' = it can)
-  const have = new Map(); for (const h of actWallet().holdings || []) have.set(h.def, (have.get(h.def) || 0) + h.units);
+  const have = new Map(); for (const h of actWallet().holdings || []) have.set(h.def, (have.get(h.def) || 0) + Math.max(0, freeUnits(h)));
   const lacks = (o) => (o.want || []).filter(x => (have.get(x.def) || 0) < x.units).map(x => `${x.units - (have.get(x.def) || 0)}× ${defName(x.def)}`).join(', ');
   const takeOffer = (o) => {
-    const mine = (actWallet().holdings || []).filter(h => h.units > 0), give = [];
+    const mine = (actWallet().holdings || []).map(h => ({ ...h, units: Math.max(0, freeUnits(h)) })).filter(h => h.units > 0), give = [];
     for (const x of o.want || []) { let n = x.units; for (const h of mine.filter(h => h.def === x.def)) { if (n <= 0) break; const u = Math.min(n, h.units); give.push({ holding: h.id, units: u }); n -= u; } if (n > 0) give.push({ holding: '', units: n }); }
     prefill('accept', { offer: o.id, units: 1, give });
   };

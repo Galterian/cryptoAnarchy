@@ -763,5 +763,64 @@ for (const on of [true, false]) {
   ok(!why(S, reg) && o?.open && o.units_left === 10 && o.want[0].def === 'svc_project_work_hour' && o.want[0].units === 15, `the plan's two events start the project: 10 shares, each for 15 work hours (${why(S, reg) || why(S, off)})`);
 }
 
+// 22. how it travels (user 2026-12-09: "postal service, courier service and the Station"): via post the sender says
+// posted with a tracking number (on time), the receiver confirms; a lost parcel is the sender's. Via station the sender
+// drops it there, the station confirms it is on its shelf, the receiver takes it home.
+{
+  const { w, a, b, st, fold } = setup();
+  const pb = (S, x) => S.ratings.raw.get(x.id)?.promise_broken || 0;
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 20 }, { loc: SOF })._h;
+  const off = w.emit('ana', 'offer', { holding: bread, units: 12, per: 4, want: [{ def: G('good_honey_jar'), units: 1 }] });
+  const badVia = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: true, via: 'pigeon' }, { other_parent: off._h });
+  const noSt = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: true, via: 'station' }, { other_parent: off._h });
+  const post = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: true, via: 'post', delivery_days: 5 }, { other_parent: off._h, loc: SOF });
+  let S = fold();
+  ok(/via is courier \| post \| station/.test(why(S, badVia)) && /name the station/.test(why(S, noSt)), `via is courier, post or station; via station names it (${why(S, noSt)})`);
+  const ds = [...S.deliveries.values()].filter(d => d.swap === post._h), bread2b = ds.find(d => d.from === a.id), honey2a = ds.find(d => d.from === b.id);
+  ok(!why(S, post) && ds.every(d => d.via === 'post'), `accept via post: both deliveries go by post (${why(S, post)})`);
+  const noTrack = w.emit('ana', 'courier', { delivery: bread2b.id, status: 'posted', carrier: 'Bulgarian Posts' });
+  const posted = w.emit('ana', 'courier', { delivery: bread2b.id, status: 'posted', carrier: 'Bulgarian Posts', tracking: 'RR123456789BG' });
+  const byCourier = w.emit('cveta', 'courier', { delivery: honey2a.id, status: 'picked_up' });
+  const boris2 = w.emit('boris', 'courier', { delivery: honey2a.id, status: 'posted', carrier: 'Econt', tracking: 'EC-998877' });
+  w.days(3);
+  const got = w.emit('boris', 'courier', { delivery: bread2b.id, status: 'delivered' });
+  S = fold();
+  const d1 = S.deliveries.get(bread2b.id);
+  ok(/tracking number/.test(why(S, noTrack)) && !why(S, posted) && d1.tracking === 'RR123456789BG' && d1.courier === 'post:Bulgarian Posts', `posted needs a tracking number; Ana posted the bread (${why(S, noTrack)})`);
+  ok(/via post: the sender says posted/.test(why(S, byCourier)), 'via post no courier picks it up');
+  ok(!why(S, got) && d1.status === 'delivered' && !d1.late && pb(S, a) === 0, 'Boris confirms the parcel came: delivered, on time for Ana');
+  w.days(12);
+  w.emit('cveta', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  S = fold();
+  ok(S.deliveries.get(honey2a.id).status === 'failed' && pb(S, b) === 1, `Boris's parcel never came: failed, the sender's penalty (${S.deliveries.get(honey2a.id).status}, ${why(S, boris2)})`);
+  // via station: Boris drops the honey at the station, it confirms, Ana takes it home
+  const off2 = w.emit('boris', 'offer', { holding: honey, units: 2, want: [{ def: G('good_bread_loaf'), units: 3 }] });
+  const viaSt = w.emit('ana', 'accept', { offer: off2._h, units: 1, give: [{ holding: bread, units: 3 }], deliver: true, via: 'station', station: st.id }, { other_parent: off2._h, loc: SOF });
+  S = fold();
+  const h2a = [...S.deliveries.values()].find(d => d.swap === viaSt._h && d.from === b.id);
+  ok(!why(S, viaSt) && h2a?.drop === st.id, `accept via the station: Boris's honey is owed to the station (${why(S, viaSt)})`);
+  const anaSays = w.emit('ana', 'courier', { delivery: h2a.id, status: 'delivered' });
+  const shelf = w.emit('station', 'courier', { delivery: h2a.id, status: 'delivered' });
+  const pick = w.emit('ana', 'pickup', { holding: honey, units: 1, station: st.id });
+  w.emit('station', 'station_ack', { pickup: pick._h }, { other_parent: pick._h, loc: SOF });
+  S = fold();
+  ok(/the station confirms/.test(why(S, anaSays)) && !why(S, shelf) && S.deliveries.get(h2a.id).delivered_to === st.id, `only the station confirms it is on its shelf (${why(S, anaSays)})`);
+  ok((S.pickups || []).some(p => p.by === a.id && p.holding === honey && p.station === st.id), 'Ana takes the honey home from the station');
+  ok(invariant(S).drift === 0, 'delivery via: invariant drift 0');
+}
+
+// 23. an expired offer no longer holds its units (user 2026-12-09: "take" was refused for aluminium an offer of April held)
+{
+  const { w, b, fold } = setup();
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 4 }, { loc: SOF })._h;
+  w.emit('ana', 'offer', { holding: bread, units: 4, want: [{ def: G('good_honey_jar'), units: 1 }], days: 2 });
+  const early = w.emit('ana', 'give', { holding: bread, units: 4, to: b.id });
+  w.days(3);
+  const later = w.emit('ana', 'give', { holding: bread, units: 4, to: b.id });
+  const S = fold();
+  ok(why(S, early) === 'not enough free units' && !why(S, later) && units(S, bread, b.id) === 4, `units in an open offer are held; once it expired they are free (${why(S, later)})`);
+}
+
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
 console.log(`all chain checks passed (${checks})`);

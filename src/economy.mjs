@@ -232,7 +232,8 @@ function moveUnits(h, from, to, units) {
 // units promised elsewhere: open offers + swaps waiting for a station (until they expire)
 function reserved(S, holding, seller) {      // plain loops: it runs for every give, offer and swap
   let n = 0;
-  for (const o of S.offers.values()) if (o.open && o.holding === holding && o.seller === seller) n += o.units_left;
+  // an expired offer no longer holds its units (user 2026-12-09: "take" was refused for aluminium an offer of April held)
+  for (const o of S.offers.values()) if (o.open && o.holding === holding && o.seller === seller && ms(o.expires_at) >= S.clock.last) n += o.units_left;
   if (S.pending_swaps) for (const p of S.pending_swaps.values()) {
     if (p.status !== 'pending' || p.by !== seller || ms(p.expires_at) < S.clock.last) continue;
     for (const g of p.give) if (g.holding === holding) n += g.units;
@@ -1489,11 +1490,18 @@ function runPickup(ctx, e, ack) {
 //   receiver, or the courier who picked it up when the receiver is named). Delivered to a station → on its shelf.
 //   Not handed over by due_by → late: promise −ratings.late_delivery. Still not delivered delivery_fail_days later →
 //   failed: the one holding it (sender, or the courier) loses promise again; the receiver can open a dispute.
+// How it travels (user 2026-12-09: "postal service, courier service and the Station"): via courier (above, the default);
+// via post — the sender says posted {carrier, tracking} (on time if before due_by; the receiver confirms delivered;
+// a lost parcel is the sender's); via station {station} — the sender drops it at that station, the station confirms it
+// is on its shelf (delivered there), and the receiver takes it home with pickup.
 const DELIVERY_OPEN = new Set(['owed', 'late', 'picked_up']);
+const DELIVERY_VIA = ['courier', 'post', 'station'];
 function deliveryProblem(R, b) {
   if (b.deliver !== undefined && typeof b.deliver !== 'boolean') return 'deliver is true/false';
   const max = R.trade?.delivery_max_days ?? 7;
   if (b.delivery_days !== undefined && !(Number.isFinite(b.delivery_days) && b.delivery_days > 0 && b.delivery_days <= max)) return `delivery_days 0..${max}`;
+  if (b.via !== undefined && !DELIVERY_VIA.includes(b.via)) return `via is ${DELIVERY_VIA.join(' | ')}`;
+  if (b.via === 'station' && !(typeof b.station === 'string' && ID_RE.test(b.station))) return 'via station: name the station (its id)';
   return '';
 }
 const shelved = (S, h) => stationsOf(S, h.id).reduce((a, x) => a + x.units, 0);
@@ -1504,6 +1512,7 @@ function oweDeliveries(ctx, e, legs, at, b, ack = null) {
   legs.filter(l => l.h.gsp === 'good' && l.units > 0).forEach((l, i) => {
     const id = `${e._hash}:d${i}`;
     (S.deliveries || (S.deliveries = new Map())).set(id, { id, swap: e._hash, kind: e.type, holding: l.h.id, def: l.h.def.id, name: l.h.title, units: l.units, from: l.from, to: l.to,
+      via: b.via || 'courier', ...(b.via === 'station' ? { drop: b.station } : {}),
       pool: l.pool && (l.to === null || l.to === (ack && ack.author)) ? l.pool : null, at: iso(at), due_by: due, status: 'owed', courier: null,
       history: [{ status: 'owed', at: iso(at), by: l.from, event: e._hash, loc: e.loc || null }], loc: e.loc || null });
   });
@@ -1515,8 +1524,22 @@ function applyCourier(ctx, e) {
   if (!owner(ctx, me)) return 'author is not a member';
   if (!d) return 'no such delivery';
   if (!DELIVERY_OPEN.has(d.status)) return `the delivery is ${d.status}`;
-  if (me === d.from) return 'the sender does not confirm their own delivery: the courier or the receiver does';
   const at = e.at;
+  if (b.status === 'posted') {
+    // via post: the sender hands it to the postal service and names the parcel; that is handing it over
+    if (d.via !== 'post') return 'posted: only a delivery via post';
+    if (me !== d.from) return 'posted: by the sender';
+    if (d.status === 'picked_up') return 'already posted';
+    const tracking = String(b.tracking || '').trim();
+    if (tracking.length < 3 || tracking.length > 60) return 'posted: the tracking number (3..60 characters)';
+    d.courier = `post:${String(b.carrier || 'post').trim().slice(0, 40) || 'post'}`; d.tracking = tracking;
+    d.picked_at = at; d.on_time = at <= d.due_by || d.on_time === true; d.status = 'picked_up';
+    d.history.push({ status: 'posted', at, by: me, carrier: d.courier.slice(5), tracking, loc: e.loc || null, event: e._hash });
+    return '';
+  }
+  if (me === d.from) return 'the sender does not confirm their own delivery: the courier or the receiver does';
+  if (d.via === 'post' && b.status !== 'delivered') return 'via post: the sender says posted, the receiver confirms delivered';
+  if (d.via === 'station' && b.status === 'delivered' && me !== d.drop) return 'via station: the station confirms it is on its shelf';
   if (b.status === 'checkpoint') {
     // in transit: the courier who has it (or the sender carrying it) says where it is now
     if (me !== d.courier) return 'checkpoint: by the courier who picked it up';
@@ -1527,17 +1550,17 @@ function applyCourier(ctx, e) {
     d.courier = me; d.picked_at = at; d.on_time = at <= d.due_by || d.on_time === true;
     d.status = 'picked_up';
   } else if (b.status === 'delivered') {
-    const ok = d.to ? (me === d.to || me === d.courier) : true;
+    const ok = d.drop ? me === d.drop : d.to ? (me === d.to || me === d.courier) : true;
     if (!ok) return 'delivered is confirmed by the receiver or by the courier who picked it up';
     if (d.to === null && me === d.courier) return 'to any station: the station that receives it confirms';
     const h = S.holdings.get(d.holding);
-    const station = d.to === null ? me : d.pool && d.to ? d.to : null;   // to a station's shelf, or into a person's hands
+    const station = d.drop || (d.to === null ? me : d.pool && d.to ? d.to : null);   // to a station's shelf, or into a person's hands
     if (station && h) {
       const room = outstanding(h) - stationsOf(S, h.id).reduce((a, x) => a + x.units, 0);
       if (room > 0) addStock(S, h, station, Math.min(room, d.units));
     }
     d.status = 'delivered'; d.delivered_at = at; d.delivered_to = station || d.to; d.late = d.late || (!d.on_time && at > d.due_by);
-  } else return 'courier: status picked_up | checkpoint | delivered';
+  } else return 'courier: status picked_up | checkpoint | delivered (posted: via post)';
   d.history.push({ status: b.status, at, by: me, ...(b.note ? { note: String(b.note).slice(0, 200) } : {}), loc: e.loc || null, event: e._hash });
   return '';
 }
@@ -1553,7 +1576,7 @@ function deliveryTimer(ctx, d, at) {
   }
   const failAt = ms(d.due_by) + (R.trade?.delivery_fail_days ?? 7) * DAY;
   if (DELIVERY_OPEN.has(d.status) && failAt <= at) {
-    const who = d.status === 'picked_up' ? d.courier : d.from;
+    const who = d.status === 'picked_up' && ID_RE.test(String(d.courier)) ? d.courier : d.from;   // a lost parcel is the sender's
     d.status = 'failed';
     ratings.bump(who, 'promise', -pen, `delivery failed: ${d.name} ×${d.units}`);
     for (const to of [d.from, d.to, d.courier].filter(Boolean)) S.notices.push({ to, kind: 'delivery_failed', delivery: d.id, holding: d.holding, units: d.units, at: iso(failAt), text: 'open a dispute if the goods never came' });
@@ -1813,7 +1836,7 @@ export function personView(S, id) {
     package: { current: packageOf(S, S.persons.get(id)?.region), log: (S.package_log || []).filter(x => x.person === id).slice(-12) },
     redemptions: (S.redemptions || []).filter(r => r.by === id || r.provider === id).slice(-50),
     pickups: (S.pickups || []).filter(p => p.by === id || p.station === id).slice(-50),
-    deliveries: [...(S.deliveries?.values() || [])].filter(d => d.from === id || d.to === id || d.courier === id).slice(-50),
+    deliveries: [...(S.deliveries?.values() || [])].filter(d => d.from === id || d.to === id || d.courier === id || d.drop === id).slice(-50),
     pending: [...(S.pending_swaps?.values() || [])].filter(p => p.by === id && p.status === 'pending').map(({ e, ...p }) => p),
     offers: [...S.offers.values()].filter(o => o.seller === id && o.open && (!S.as_of || o.expires_at >= S.as_of)),
     measured_value: measured,
