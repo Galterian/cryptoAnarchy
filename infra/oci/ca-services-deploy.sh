@@ -159,8 +159,12 @@ $CA_HOST {
     }
     header >Access-Control-Allow-Origin "*"
   }
+  handle /apk/* {
+    root * /srv/cryptoanarchy
+    file_server
+  }
   handle {
-    respond "cryptoAnarchy peer: /llm-big (8B, signed), /nostr (kind 29518), /ca (read API)" 404
+    respond "cryptoAnarchy peer: /llm-big (8B, signed), /nostr (kind 29518), /ca (read API), /apk (Android app)" 404
   }
 }
 CADDY

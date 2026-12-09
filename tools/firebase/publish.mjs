@@ -12,14 +12,24 @@ import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+if (+process.versions.node.split('.')[0] < 20) { console.error(`node ${process.version} is too old (firebase-tools needs 20+): use the nvm node, e.g. ~/.nvm/versions/node/v22.23.4/bin/node`); process.exit(1); }
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DIST = path.join(ROOT, 'dist', 'firebase');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const PROJECT = arg('--project', 'dimensions-4e9ae'), SITE = arg('--site', PROJECT), DRY = process.argv.includes('--dry-run');
 
-const FT = process.env.FIREBASE_TOOLS || path.join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'firebase-tools');
+// firebase-tools: FIREBASE_TOOLS, else this node's global install, else any nvm node's (it may sit under another version)
+const nvm = path.join(process.env.HOME || '', '.nvm', 'versions', 'node');
+const FT = [process.env.FIREBASE_TOOLS, (() => { try { return path.join(execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(), 'firebase-tools'); } catch { return null; } })(),
+  ...(fs.existsSync(nvm) ? fs.readdirSync(nvm).sort().reverse().map(v => path.join(nvm, v, 'lib', 'node_modules', 'firebase-tools')) : [])]
+  .find(d => d && fs.existsSync(path.join(d, 'lib', 'requireAuth.js'))) || 'firebase-tools';
+if (!fs.existsSync(path.join(FT, 'lib', 'requireAuth.js'))) {
+  console.error(`firebase-tools is not installed here (${FT}). Run this where you ran 'firebase login' (Windows: npm i -g firebase-tools), or set FIREBASE_TOOLS.`);
+  process.exit(1);
+}
 const req = createRequire(path.join(FT, 'package.json'));
 const { requireAuth } = req('./lib/requireAuth');
+const { selectAccount, setActiveAccount } = req('./lib/auth');
 const { Client } = req('./lib/apiv2');
 const { hostingApiOrigin } = req('./lib/api');
 const hosting = req('./lib/hosting/api');
@@ -32,13 +42,20 @@ for (const f of fs.readdirSync(DIST, { recursive: true })) {
   if (!fs.statSync(p).isFile()) continue;
   const url = '/' + f.replace(/\\/g, '/');
   if (!url.startsWith('/crypto-anarchy')) throw new Error(`refusing to publish ${url}: only /crypto-anarchy* paths`);
+  if (/\.(apk|exe|msi|dmg|bat|sh|jar)$/i.test(url)) throw new Error(`refusing to publish ${url}: the Spark plan refuses executables (link to them instead)`);
   const gz = zlib.gzipSync(fs.readFileSync(p), { level: 9 });
   const hash = crypto.createHash('sha256').update(gz).digest('hex');
   files[url] = hash; body[hash] = gz;
 }
 console.log(`${Object.keys(files).length} files:`); for (const u of Object.keys(files)) console.log(`  ${u}`);
 
-await requireAuth({ project: PROJECT });
+// the account of `firebase login`, as the CLI picks it
+const opts = { project: PROJECT };
+const account = selectAccount(undefined, undefined);
+if (!account) throw new Error('not signed in: run firebase login');
+setActiveAccount(opts, account);
+await requireAuth(opts);
+console.log(`as ${account.user?.email}`);
 const live = await hosting.getChannel(PROJECT, SITE, 'live');
 const source = live?.release?.version?.name;
 if (!source) throw new Error(`no live release on ${SITE}`);

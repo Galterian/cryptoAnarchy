@@ -1,7 +1,7 @@
 // The cryptoAnarchy section of the Firebase site (https://dimensions-4e9ae.web.app/crypto-anarchy; user 2026-12-09):
 // a landing page, the rules and the architecture, with the same header (Rules · Architecture · Radicle Explorer) and
 // "Get the app" footer as the chaosD6 root, and the site's own /style.css. Generated from rules/economy.json and
-// tools/publish/rids.json into dist/firebase/ (+ the APK when built). tools/firebase/publish.mjs adds these files to
+// tools/publish/rids.json into dist/firebase/ (the APK is only a link). tools/firebase/publish.mjs adds these files to
 // the live release without touching anything else on the site.
 //   node tools/firebase/build.mjs
 import fs from 'node:fs';
@@ -16,7 +16,9 @@ const D = R.data;
 const RIDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools', 'publish', 'rids.json'), 'utf8'));
 const SEED = '92-5-138-121.sslip.io';
 const explorer = (rid) => `/nodes/${SEED}/${rid}`;
-const APK = path.join(ROOT, 'dist', 'android', 'cryptoanarchy-debug.apk');
+// the APK is not on Firebase (the Spark plan refuses executables, 2026-12-09): it is a link to cryptoAnarchy's own
+// server, uploaded there by tools/android/publish-apk.sh
+const APK_URL = process.env.CA_APK_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-debug.apk';
 const PLAY = 'https://play.google.com/store/apps/details?id=net.cryptoanarchy.app';
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const gl = (minor) => `${(minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} gL`;
@@ -54,7 +56,7 @@ ${body}
         <span class="get-sub">Your own cryptoAnarchy node on your phone: the wallet, the market, barter rings, the map, governance.</span>
       </div>
       <div class="app-buttons">
-        <a class="btn-app apk" href="/crypto-anarchy/cryptoanarchy-debug.apk" download>
+        <a class="btn-app apk" href="${APK_URL}" download>
           <span class="btn-ico">⬇</span>
           <span class="btn-txt">
             <span class="btn-lead">Download APK</span>
@@ -250,6 +252,4 @@ fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
 const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ca.css': css };
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
-if (fs.existsSync(APK)) fs.copyFileSync(APK, path.join(OUT, 'crypto-anarchy', 'cryptoanarchy-debug.apk'));
-else console.warn('no APK yet (bash tools/android/build-apk.sh): the Download APK button will 404');
 for (const f of fs.readdirSync(OUT, { recursive: true })) { const p = path.join(OUT, f); if (fs.statSync(p).isFile()) console.log(`${String(fs.statSync(p).size).padStart(10)}  /${f.replace(/\\/g, '/')}`); }
