@@ -1,0 +1,255 @@
+// The cryptoAnarchy section of the Firebase site (https://dimensions-4e9ae.web.app/crypto-anarchy; user 2026-12-09):
+// a landing page, the rules and the architecture, with the same header (Rules · Architecture · Radicle Explorer) and
+// "Get the app" footer as the chaosD6 root, and the site's own /style.css. Generated from rules/economy.json and
+// tools/publish/rids.json into dist/firebase/ (+ the APK when built). tools/firebase/publish.mjs adds these files to
+// the live release without touching anything else on the site.
+//   node tools/firebase/build.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const OUT = path.join(ROOT, 'dist', 'firebase');
+const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'rules', 'economy.json'), 'utf8'));
+const R = rules.versions.filter(v => v.status === 'canonical').at(-1);
+const D = R.data;
+const RIDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools', 'publish', 'rids.json'), 'utf8'));
+const SEED = '92-5-138-121.sslip.io';
+const explorer = (rid) => `/nodes/${SEED}/${rid}`;
+const APK = path.join(ROOT, 'dist', 'android', 'cryptoanarchy-debug.apk');
+const PLAY = 'https://play.google.com/store/apps/details?id=net.cryptoanarchy.app';
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const gl = (minor) => `${(minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} gL`;
+
+const page = (title, body) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${esc(title)}</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/crypto-anarchy/ca.css">
+</head>
+<body>
+  <header class="site">
+    <a class="brand" href="/crypto-anarchy">
+      <span class="logo">gL</span>
+      <span class="name">cryptoAnarchy</span>
+    </a>
+    <nav class="site-nav">
+      <a href="/crypto-anarchy/rules">Rules</a>
+      <a href="/crypto-anarchy/architecture">Architecture</a>
+      <a href="${explorer(RIDS.cryptoAnarchy)}">Radicle Explorer</a>
+    </nav>
+  </header>
+
+  <main class="container">
+${body}
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="get-the-app">
+        <strong>Get the app</strong>
+        <span class="get-sub">Your own cryptoAnarchy node on your phone: the wallet, the market, barter rings, the map, governance.</span>
+      </div>
+      <div class="app-buttons">
+        <a class="btn-app apk" href="/crypto-anarchy/cryptoanarchy-debug.apk" download>
+          <span class="btn-ico">⬇</span>
+          <span class="btn-txt">
+            <span class="btn-lead">Download APK</span>
+            <span class="btn-sub">Direct install (sideload) · test build</span>
+          </span>
+        </a>
+        <a class="btn-app play" href="${PLAY}" target="_blank" rel="noreferrer noopener">
+          <span class="btn-ico">▶</span>
+          <span class="btn-txt">
+            <span class="btn-lead">Google Play</span>
+            <span class="btn-sub">Coming soon</span>
+          </span>
+        </a>
+      </div>
+    </div>
+    <div class="footer-fine">
+      The APK (net.cryptoanarchy.app, Android 7+, arm64) is a debug-signed test build. Installing from untrusted sources must be enabled
+      once in Android settings. The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
+      cryptoAnarchy is a separate project from chaosD6 and shares only this site.
+    </div>
+  </footer>
+</body>
+</html>
+`;
+
+const REPOS = [
+  ['cryptoAnarchy', 'the core: the rules, the fold, the node, the matcher, the 8B assistant, the web and Godot clients, the Android app'],
+  ['cryptoAnarchy-HashGraph', 'the ledger: one branch per person (ledger/persons/&lt;id&gt;) and group, every act a signed, located event'],
+  ['cryptoAnarchy-Profiles', 'who is who: persons/&lt;id&gt; and groups/&lt;slug&gt;, signed profiles, devices, homes'],
+  ['cryptoAnarchy-Goods', 'definitions of Goods: food, raw materials, art, vehicles…'],
+  ['cryptoAnarchy-Services', 'definitions of Services: care, repair, craft and project work hours…'],
+  ['cryptoAnarchy-Projects', 'projects as promises: backers pay with vouchers, get a share of what is delivered'],
+  ['cryptoAnarchy-Infrastructure', 'long-term common works: roads, wells, clinics, with budget, zone and governance'],
+  ['cryptoAnarchy-Industry', 'industries, factories and products, with their recipes (inputs + labour hours)'],
+];
+const repoList = REPOS.map(([name, text]) => `      <li><a class="ri-name" href="${explorer(RIDS[name])}">${name}</a> <span class="ri-meta"><code>${RIDS[name]}</code></span><div class="ri-sub">${text}</div></li>`).join('\n');
+
+// ---- landing
+const landing = page('cryptoAnarchy — barter of vouchers on a HashGraph', `    <h1 class="page-title">cryptoAnarchy</h1>
+    <p class="page-sub">An economy without a currency. Everything you have to offer — a Good, a Service, effort on a project or in an industry,
+      participation in infrastructure — is a <b>voucher</b>, and vouchers are <b>bartered</b> for vouchers, directly, in rings of several people,
+      or with the common pool. The <b>golden Lion</b> (gL) is only a measure, shown in small brackets, so you can see whether a deal is fair.
+      Every act is a signed event on a HashGraph stored in Radicle repositories; every node folds the same events into the same state.</p>
+
+    <h2 class="page-title lvl2">How it works</h2>
+    <div class="arch-cards">
+      <a class="arch-card c-overview" href="/crypto-anarchy/rules#barter">
+        <span class="ac-kicker">Barter</span>
+        <span class="ac-title">Vouchers for vouchers</span>
+        <span class="ac-text">Offers, accepts, barter rings and packed deals; the 8B assistant proposes, the ledger checks. Lopsided deals mark the side they favour greedy.</span>
+      </a>
+      <a class="arch-card c-repos" href="/crypto-anarchy/rules#expiry">
+        <span class="ac-kicker">Expiry</span>
+        <span class="ac-title">Use it or pool it</span>
+        <span class="ac-text">Unbartered vouchers go to the common pool after ${D.vouchers?.expire_days_short ?? 30} / ${D.vouchers?.expire_days_long ?? 365} days; gold and art practically never. The previous holder still delivers.</span>
+      </a>
+      <a class="arch-card c-workflows" href="/crypto-anarchy/rules#pool">
+        <span class="ac-kicker">Common pool</span>
+        <span class="ac-title">A package each month</span>
+        <span class="ac-text">Each region votes what its members get from the pool. Above the average wealth you get exponentially less; the poorest are served first.</span>
+      </a>
+      <a class="arch-card c-round" href="/crypto-anarchy/architecture">
+        <span class="ac-kicker">Architecture</span>
+        <span class="ac-title">No server owns it</span>
+        <span class="ac-text">Radicle repos, libp2p gossip, Nostr and GunDB carry the events; any node, desktop or phone, computes the state.</span>
+      </a>
+    </div>
+
+    <h2 class="page-title lvl2">Repositories</h2>
+    <p class="page-sub">Seeded on <code>${SEED}</code>. Simulated demo people live only on <code>demo-&lt;name&gt;</code> branches of the data repos; real nodes read only <code>ledger/</code> and <code>persons/</code>.</p>
+    <ul class="repo-list">
+${repoList}
+    </ul>
+
+    <h2 class="page-title lvl2">Try it</h2>
+    <p class="page-sub">On a desktop: <code>node bin/ca.mjs simulate --out demo/demo-events.json</code>, then <code>node bin/ca.mjs serve --demo demo/demo-events.json</code>
+      and open <code>http://127.0.0.1:7457</code> — a demo world of 40 people where you can barter as yourself or as any of them. On a phone: the APK below
+      runs the same node and the same demo.</p>
+`);
+
+// ---- rules
+const param = (k, v, what) => `<tr><td><code>${esc(k)}</code></td><td class="num">${esc(v)}</td><td>${what}</td></tr>`;
+const T = D.trade, G = D.governance;
+const rulesPage = page('cryptoAnarchy — the rules', `    <h1 class="page-title">The rules</h1>
+    <p class="page-sub">The rulebook is <code>rules/economy.json</code> in the core repo, version <b>${esc(R.version)}</b>. Versions are appended, never edited;
+      a <code>rule_change</code> proposal that passes adds a new version on the network, within bounds, and a few founding leaves are protected.
+      Every rule has an oracle in <code>tools/check-all.mjs</code>, and the fold (<code>src/economy.mjs</code>) is pure: no clock, no randomness, no network.</p>
+
+    <h2 class="page-title lvl2" id="barter">Barter, not money</h2>
+    <ul class="ca-list">
+      <li>Holdings are vouchers: a <b>Good</b>, a <b>Service</b>, <b>project effort</b>, <b>industry effort</b>, <b>infrastructure participation</b>. Nothing is traded in any currency (<code>trade.settlement = "${esc(T.settlement)}"</code>).</li>
+      <li>An <b>offer</b> names what it wants (<code>want</code>, in bundles <code>per</code>); an <b>accept</b> gives exactly that. A <b>ring</b> closes a cycle of up to ${T.ring_max_legs} people who each sign; a <b>pack</b> lets each party give several vouchers (up to ${T.pack_max_legs} legs). A <b>swap</b> tries people first, then the pool. Gifts are offers with price 0.</li>
+      <li>The <b>golden Lion</b> measures: every definition has a reference value and a market value repriced monthly from real barters. It is shown in small brackets and used by the matcher and the 8B to balance deals.</li>
+      <li><b>Fairness:</b> the side a deal favours past its tolerance (±${T.barter_tolerance_pct} %) gets <i>greedy</i> +0.5. Above the average wealth the tolerance shrinks with your wealth share; a well-rated provider's grows (up to 2× at 5★).</li>
+      <li>Goods bartered online are delivered within ${T.delivery_days} day(s) by hand or by courier (QR codes); late or failed deliveries cost <i>promise</i> rating.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="membership">Membership</h2>
+    <ul class="ca-list">
+      <li>A person joins with <code>person_join</code> and becomes a member after ${D.start_pack.vouches_required} vouches from members. The founding member${D.start_pack.genesis.length === 1 ? '' : 's'} (<code>start_pack.genesis</code>): ${D.start_pack.genesis.map(g => `<code>${g.slice(0, 12)}…</code>`).join(', ') || 'none'}.</li>
+      <li>A new Good counts once ${D.goods.attest_required} other members attest it exists (anti-fraud).</li>
+      <li>Keys are ed25519; devices listed in a profile sign for the person. Leaving (<code>person_leave</code>) hands the leaver's vouchers to their regional pool.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="expiry">Expiry: use it or pool it</h2>
+    <ul class="ca-list">
+      <li>A person's units of a voucher expire ${D.vouchers?.expire_days_short ?? 30} days (short lifespan: food, an hour of work) or ${D.vouchers?.expire_days_long ?? 365} days (long: a bicycle, tools) after they got them. Any barter, gift or swap starts the receiver's clock again.</li>
+      <li>Lasting stores of value — gold, art — expire only after ${Math.round((D.vouchers?.expire_days_lasting ?? 36500) / 365)} years: "practically not in your lifetime".</li>
+      <li>Expired units go to the regional pool; their holder's open offers on them close; for a Good the previous holder still owes its delivery to whoever the pool hands it to.</li>
+      <li>The rich can't refresh vouchers between themselves: a receiver holding twice the average wealth or more keeps the giver's clock.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="pool">The common pool</h2>
+    <ul class="ca-list">
+      <li>Regional pools and a central one fill with gifts, expired vouchers and participation hours (${D.pools.central_share_pct} % of new Goods' value to the central pool in the money layer).</li>
+      <li><b>The monthly package:</b> a region votes what each member gets each month (pooled goods and services, and obligations such as an hour of care work). Up to the members' average wealth you get all of it; above it, half for every average more (share = 0.5<sup>(wealth − mean) / mean</sup>); the poorest are served first when the pool is short.</li>
+      <li><code>pool_spend</code> and <code>project_funding</code> proposals hand pooled vouchers to a project or its runner by vote.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="ratings">Ratings</h2>
+    <ul class="ca-list">
+      <li>Parameters: trade (Bayesian stars, prior ${D.ratings.trade_prior_weight} × ${D.ratings.trade_prior_stars}★), promise kept / broken, social, common good, infrastructure, governance, disputes; and the marks greedy, honesty, aggression. Every change is logged with its reason, its event and what it was about.</li>
+      <li>The score (0–100) weighs them; voting power is ${G.voting_power.min}–${G.voting_power.max} by score, so neither wealth nor rating alone buys a majority. Holding twice the average wealth or more raises greedy monthly.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="governance">Governance</h2>
+    <ul class="ca-list">
+      <li>Proposals (text, monthly package, pool spend, project funding, officers, militia mandates, rule changes) are voted ${G.vote_min}…+${G.vote_max}; a minus vote needs a comment. A proposal passes with at least ${G.min_votes} votes and more than ${G.pass_pct} % weighted positive, after ${G.default_days} days by default.</li>
+      <li>Officers (district, dispute) are elected and temporary; the founding officer${G.genesis_officers.length === 1 ? '' : 's'}: ${G.genesis_officers.map(g => `<code>${g.slice(0, 12)}…</code>`).join(', ') || 'none'}, until elections.</li>
+      <li>Projects have no bosses: backers hold shares and their effort hours, the lead is a role, delivery is per share; a missed deadline refunds the backers.</li>
+    </ul>
+
+    <h2 class="page-title lvl2">Key parameters (${esc(R.version)})</h2>
+    <table class="ca-table"><thead><tr><th>rule</th><th>value</th><th>meaning</th></tr></thead><tbody>
+      ${param('trade.barter_tolerance_pct', `±${T.barter_tolerance_pct} %`, 'how lopsided a deal may be before the favoured side is marked greedy')}
+      ${param('trade.ring_max_legs', T.ring_max_legs, 'the most people in one barter ring')}
+      ${param('trade.delivery_days', T.delivery_days, 'days to deliver a Good bartered online')}
+      ${param('vouchers.expire_days_short / long / lasting', `${D.vouchers?.expire_days_short ?? 30} / ${D.vouchers?.expire_days_long ?? 365} / ${D.vouchers?.expire_days_lasting ?? 36500}`, 'days until an unbartered voucher goes to the pool')}
+      ${param('wealth.halving', D.wealth?.halving ?? 1, 'the package and the tolerance halve per this many averages above the average wealth')}
+      ${param('start_pack.vouches_required', D.start_pack.vouches_required, 'vouches to become a member')}
+      ${param('goods.attest_required', D.goods.attest_required, 'attests before a new Good counts')}
+      ${param('governance.min_votes / pass_pct', `${G.min_votes} / ${G.pass_pct} %`, 'quorum and threshold of a proposal')}
+      ${param('governance.voting_power', `${G.voting_power.min}–${G.voting_power.max}`, 'bounds of a vote\'s weight')}
+      ${param('pools.central_share_pct', `${D.pools.central_share_pct} %`, 'the central pool\'s share')}
+    </tbody></table>
+    <p class="page-sub">The full mapping of the paper and the discussions to code, parameters and oracles: <a href="${explorer(RIDS.cryptoAnarchy)}/tree/main/docs/ECONOMY.md">docs/ECONOMY.md</a> ·
+      the critiques and their answers: <a href="${explorer(RIDS.cryptoAnarchy)}/tree/main/docs/SOLUTIONS.md">docs/SOLUTIONS.md</a>.</p>
+`);
+
+// ---- architecture
+const arch = page('cryptoAnarchy — architecture', `    <h1 class="page-title">Architecture</h1>
+    <p class="page-sub">No server owns the economy. Every node keeps the events, verifies their signatures and folds them into the same state;
+      the transports only carry events. The always-online node on OCI is one peer among others: it seeds the repos and hosts the 8B gateway.</p>
+
+    <h2 class="page-title lvl2" id="layers">Layers</h2>
+    <table class="ca-table"><thead><tr><th>layer</th><th>what</th><th>where</th></tr></thead><tbody>
+      <tr><td>Events</td><td>Every act is a signed, located event (<code>ca.event/1</code>: type, author, seq, self_parent, other_parent, at, loc, body, ed25519 sig), a HashGraph: each author's own chain plus links to the events it answers.</td><td><code>src/events.mjs</code></td></tr>
+      <tr><td>Fold</td><td>A pure, deterministic function from all events to the state: holdings, offers, trades, rings, pools, ratings, proposals, deliveries. Invariant: drift 0.</td><td><code>src/economy.mjs</code></td></tr>
+      <tr><td>Durable store</td><td>Radicle repos: the HashGraph (one branch per person), Profiles, and five data repos of definitions. Pushed by <code>ca sync</code>.</td><td><a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">HashGraph</a></td></tr>
+      <tr><td>Live tiers</td><td>libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache; events arrive live before Radicle brings them.</td><td><code>src/live.mjs</code></td></tr>
+      <tr><td>Matching</td><td>The matcher (offers ↔ wishes, rings, packs) and the 8B (Qwen3-8B, local or the OCI gateway), which only proposes; every proposal is validated against the ledger.</td><td><code>src/matcher.mjs</code>, <code>src/assistant.mjs</code></td></tr>
+      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, rings, map, supply chains, projects, governance), the Godot client, and the Android app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
+    </tbody></table>
+
+    <h2 class="page-title lvl2" id="nodes">Nodes</h2>
+    <ul class="ca-list">
+      <li><b>Desktop node</b>: <code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch, the web UI on 127.0.0.1:7457.</li>
+      <li><b>Phone node</b>: the Android app (<code>net.cryptoanarchy.app</code>) runs the same node under nodejs-mobile inside the app and shows its web UI full screen. Built with Godot 4.5 and two plugins of its own (CaNode, CaWebView).</li>
+      <li><b>Always-online node</b> (OCI): seeds the Radicle repos and gateways the 8B; it has no authority over the state.</li>
+    </ul>
+
+    <h2 class="page-title lvl2" id="trace">Supply chains</h2>
+    <p class="page-sub">A product is made of vouchers: <code>produce</code> uses up actual holdings, so every voucher has its provenance tree down to the raw materials —
+      who made each part, where, when, the trips between, the value each step added. Bread ← flour ← wheat; a solar charger ← cell, battery, board, cable, housing ← silicon, lithium, copper, plastic, aluminium.</p>
+
+    <h2 class="page-title lvl2" id="repos">Repositories</h2>
+    <ul class="repo-list">
+${repoList}
+    </ul>
+`);
+
+const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
+.brand .logo { font-weight: 800; }
+.ca-list { line-height: 1.6; padding-left: 1.2em; }
+.ca-list li { margin: .35em 0; }
+.ca-table { border-collapse: collapse; width: 100%; margin: .6em 0 1em; font-size: .95em; }
+.ca-table th, .ca-table td { text-align: left; vertical-align: top; padding: .45em .6em; border-bottom: 1px solid rgba(127,127,127,.25); }
+.ca-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.repo-list .ri-meta code { font-size: .85em; opacity: .75; }
+`;
+
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
+const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ca.css': css };
+for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
+if (fs.existsSync(APK)) fs.copyFileSync(APK, path.join(OUT, 'crypto-anarchy', 'cryptoanarchy-debug.apk'));
+else console.warn('no APK yet (bash tools/android/build-apk.sh): the Download APK button will 404');
+for (const f of fs.readdirSync(OUT, { recursive: true })) { const p = path.join(OUT, f); if (fs.statSync(p).isFile()) console.log(`${String(fs.statSync(p).size).padStart(10)}  /${f.replace(/\\/g, '/')}`); }

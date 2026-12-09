@@ -4,6 +4,8 @@
 //   clone     git clone --single-branch --depth 1 --branch <branch> http://localhost:8080/<rid>.git/<nid>
 // (radicle-httpd serves a namespace's refs at <rid>.git/<nid>; the bare <rid>.git only has the canonical main.)
 // Env: CA_EXPLORER (https://dimensions-4e9ae.web.app)  CA_RAD_NODE (localhost:8080)  CA_RAD_NID (the publishing node)
+import fs from 'node:fs';
+import path from 'node:path';
 import { branchFor } from './hashgraph-store.mjs';
 
 export const DEMO_PREFIX = 'demo-';
@@ -23,16 +25,39 @@ export const linkConfig = (env = process.env) => ({
   nid: env.CA_RAD_NID || 'z6Mkrh3gkVD8E4cJgibm1NDmStUCJuVASwmtq9C1Juvag6yy',
 });
 
+// The explorer resolves a branch name in a URL by prefix: `tree/demo-filip2/events/…` opens branch demo-filip with the
+// path "2/events/…" (File not found; user 2026-12-09). So the explorer links name the branch's commit, read from the
+// local clone (`dir`), which it resolves exactly; without a clone they fall back to the branch name.
+const heads = new Map();
+/** The commit a local branch points at (loose ref, then packed-refs), cached 30 s. → sha | null */
+export function branchHead(dir, branch) {
+  if (!dir || !branch) return null;
+  const key = `${dir}|${branch}`, hit = heads.get(key);
+  if (hit && Date.now() - hit.at < 30_000) return hit.sha;
+  let sha = null;
+  try { sha = fs.readFileSync(path.join(dir, '.git', 'refs', 'heads', ...branch.split('/')), 'utf8').trim(); } catch {
+    try {
+      const line = fs.readFileSync(path.join(dir, '.git', 'packed-refs'), 'utf8').split('\n').find(l => l.endsWith(` refs/heads/${branch}`));
+      sha = line ? line.split(' ')[0] : null;
+    } catch { /* no clone */ }
+  }
+  if (!/^[0-9a-f]{40}$/.test(sha || '')) sha = null;
+  heads.set(key, { sha, at: Date.now() });
+  return sha;
+}
+
 /**
  * Links for `file` on `branch` of repo `rid` (rad:…) in namespace `nid`. → { rid, nid, branch, path, explorer, branch_url, clone }
- * explorer opens the file itself, branch_url the branch's tree; clone fetches only that branch, depth 1.
+ * explorer opens the file itself, branch_url the branch's tree (both at `rev`, the branch's commit, when known: given,
+ * or read from the clone in `dir`); clone fetches only that branch, depth 1.
  */
-export function radicleLinks({ rid, branch, path = '', nid }, cfg = linkConfig()) {
+export function radicleLinks({ rid, branch, path: file = '', nid, rev, dir }, cfg = linkConfig()) {
   if (!rid || !branch) return null;
   nid = nid || cfg.nid;
-  const base = `${cfg.explorer}/nodes/${cfg.node}/${rid}/remotes/${nid}/tree/${branch}`;
+  rev = rev || branchHead(dir, branch);
+  const base = `${cfg.explorer}/nodes/${cfg.node}/${rid}/remotes/${nid}/tree/${rev || branch}`;
   const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
-  return { rid, nid, branch, path, explorer: path ? `${base}/${enc(path)}` : base, branch_url: base,
+  return { rid, nid, branch, ...(rev ? { rev } : {}), path: file, explorer: file ? `${base}/${enc(file)}` : base, branch_url: base,
     clone: `git clone --single-branch --depth 1 --branch ${branch} http://${cfg.node}/${rid.replace(/^rad:/, '')}.git/${nid}` };
 }
 

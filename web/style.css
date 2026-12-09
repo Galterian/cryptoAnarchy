@@ -144,3 +144,8 @@ button.ghost { opacity: 0.55; }
 .chainpart { cursor: pointer; }
 .chainpart:hover rect:first-of-type { stroke-width: 2.5; filter: brightness(1.25); }
 .proj .kv { margin: 6px 0; }
+
+/* the route on a small map picture; its points open the Map tab */
+.routemap { max-width: 640px; display: block; }
+.routemap .mapgo { cursor: pointer; }
+.routemap .mapgo:hover { stroke-width: 4; }

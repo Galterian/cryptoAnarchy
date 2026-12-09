@@ -647,24 +647,38 @@ function treeNode(n, depth = 0) {
     ${n.recipe ? `<div class="small">recipe: ${n.recipe.map(r => `<span class="${r.ok ? '' : 'err'}">${r.ok ? '✓' : '✗'} ${esc(r.def === 'labour_hours' ? 'labour hours' : defName(r.def))} ${r.got}/${r.need}</span>`).join(' · ')}</div>` : ''}
     <table class="tl"><tbody>${steps}</tbody></table>${n.inputs.map(x => treeNode(x, depth + 1)).join('')}</details>`;
 }
+// the route on a small map picture (user 2026-12-09: "not the whole plugin"): OpenStreetMap tiles in Web Mercator behind
+// the route, at the largest zoom that fits it; a click on a point opens the Map tab there. Offline it is the route alone.
+const merc = (p, z) => { const n = 256 * 2 ** z, r = p.lat * Math.PI / 180; return { x: (p.lon + 180) / 360 * n, y: (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n }; };
 function treeMap(t) {
   const lines = []; const walk = (n, k) => { if (n.route.length) lines.push({ n, k }); n.inputs.forEach((x, i) => walk(x, k * 3 + i + 1)); }; walk(t, 0);
   const pts = lines.flatMap(l => l.n.route);
   if (!pts.length) return '';
-  const W = 940, H = 220, pad = 18;
-  const la = pts.map(p => p.lat), lo = pts.map(p => p.lon);
-  const [y0, y1, x0, x1] = [Math.min(...la), Math.max(...la), Math.min(...lo), Math.max(...lo)];
-  const sx = (W - 2 * pad) / Math.max(1e-4, (x1 - x0) * Math.cos(((y0 + y1) / 2) * Math.PI / 180)), sy = (H - 2 * pad) / Math.max(1e-4, y1 - y0), sc = Math.min(sx, sy);
-  const X = (p) => pad + (p.lon - x0) * Math.cos(((y0 + y1) / 2) * Math.PI / 180) * sc, Y = (p) => H - pad - (p.lat - y0) * sc;
+  const W = 640, H = 320, pad = 34;
+  let z = 13;
+  for (; z > 3; z--) {
+    const m = pts.map(p => merc(p, z)), xs = m.map(q => q.x), ys = m.map(q => q.y);
+    if (Math.max(...xs) - Math.min(...xs) <= W - 2 * pad && Math.max(...ys) - Math.min(...ys) <= H - 2 * pad) break;
+  }
+  const m = pts.map(p => merc(p, z)), xs = m.map(q => q.x), ys = m.map(q => q.y);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2, ox = W / 2 - cx, oy = H / 2 - cy;
+  const X = (p) => merc(p, z).x + ox, Y = (p) => merc(p, z).y + oy;
   const col = ['#3987e5', '#d95926', '#3fae6a', '#c9a227', '#9b59b6', '#2bb3b3'];
-  let s = `<svg width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="where the parts travelled"><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/>`;
+  let s = `<svg class="routemap" width="100%" viewBox="0 0 ${W} ${H}" role="img" aria-label="where the parts travelled" ${SVG_TXT}><rect width="${W}" height="${H}" fill="#1a1a19" rx="8"/><g opacity="0.75">`;
+  const n = 2 ** z;
+  for (let tx = Math.floor(-ox / 256); tx <= Math.floor((W - ox) / 256); tx++) for (let ty = Math.floor(-oy / 256); ty <= Math.floor((H - oy) / 256); ty++) {
+    if (ty < 0 || ty >= n) continue;
+    s += `<image href="https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png" x="${(tx * 256 + ox).toFixed(1)}" y="${(ty * 256 + oy).toFixed(1)}" width="256" height="256"/>`;
+  }
+  s += `</g><rect width="${W}" height="${H}" fill="#000" opacity="0.18"/>`;
   lines.forEach(({ n }, i) => {
     const c = col[i % col.length];
-    s += `<polyline points="${n.route.map(p => `${X(p).toFixed(1)},${Y(p).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"><title>${esc(n.name)}: ${n.km} km</title></polyline>`;
-    n.route.forEach((p, j) => { s += `<circle cx="${X(p).toFixed(1)}" cy="${Y(p).toFixed(1)}" r="${j === 0 ? 5 : 3}" fill="${j === 0 ? '#fff' : c}" stroke="${c}"><title>${esc(n.name)} · ${esc(p.what)} · ${esc(String(p.at).slice(0, 16).replace('T', ' '))}</title></circle>`; });
-    const p0 = n.route[0]; s += `<text x="${(X(p0) + 7).toFixed(1)}" y="${(Y(p0) - 6).toFixed(1)}" font-size="11" fill="${c}">${esc(String(n.name).slice(0, 18))}</text>`;
+    s += `<polyline points="${n.route.map(p => `${X(p).toFixed(1)},${Y(p).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="3" stroke-linejoin="round"><title>${esc(n.name)}: ${n.km} km</title></polyline>`;
+    n.route.forEach((p, j) => { s += `<circle class="mapgo" data-mapgo="${p.lat},${p.lon}" data-mapname="${esc(n.name)} · ${esc(p.what)}" cx="${X(p).toFixed(1)}" cy="${Y(p).toFixed(1)}" r="${j === 0 ? 6 : 4.5}" fill="${j === 0 ? '#fff' : c}" stroke="${c}" stroke-width="2"><title>${esc(n.name)} · ${esc(p.what)} · ${esc(placeName(p))} · ${esc(String(p.at).slice(0, 16).replace('T', ' '))} — open on the map</title></circle>`; });
+    const p0 = n.route[0], left = X(p0) > W * 0.6;
+    s += `<text x="${(X(p0) + (left ? -9 : 9)).toFixed(1)}" y="${(Y(p0) - 8).toFixed(1)}" font-size="12" fill="#fff" stroke="#1a1a19" stroke-width="3" paint-order="stroke" text-anchor="${left ? 'end' : 'start'}">${esc(n.name)}</text>`;
   });
-  return s + '</svg>';
+  return s + `<text x="${W - 6}" y="${H - 6}" font-size="9" fill="#ddd" text-anchor="end">© OpenStreetMap contributors</text></svg>`;
 }
 // the supply chain: a diagram of boxes (raw materials on the left → parts → the product on the right, each box with who,
 // where, when and the value it added; the arrows carry the trip), where the value comes from, and a timeline whose
@@ -1150,10 +1164,12 @@ async function renderMap() {
   let pending = 0;
   slider.oninput = () => { label(); cancelAnimationFrame(pending); pending = requestAnimationFrame(draw); };
   $$('[data-layer]').forEach(c => c.onchange = draw);
-  mapView = { resize: () => { if (mode === 'leaflet') leaf.resize(); else draw(); } };
+  mapView = { resize: () => { if (mode === 'leaflet') leaf.resize(); else draw(); }, focus: (f) => { if (leaf && mode === 'leaflet') leaf.focus(f); } };
   window.addEventListener('resize', () => mode === 'svg' && draw());
   draw();
-  if (leaf) leaf.fit([...m.persons, ...m.points.slice(0, 2000)]);
+  // opened for a route point: zoom there instead of fitting everything
+  if (S.mapFocus) { const f = S.mapFocus; S.mapFocus = null; setTimeout(() => mapView.focus(f), 120); }
+  else if (leaf) leaf.fit([...m.persons, ...m.points.slice(0, 2000)]);
 }
 
 function heatGrid(pts, cell = 0.05) {
@@ -1181,6 +1197,7 @@ function createLeafletView() {
   const renderer = L.canvas({ padding: 0.3 });
   return {
     resize: () => setTimeout(() => map.invalidateSize(), 30),
+    focus({ lat, lon, name }) { map.invalidateSize(); map.setView([lat, lon], 13); L.popup().setLatLng([lat, lon]).setContent(esc(name || '')).openOn(map); },
     fit(pts) {
       if (!pts.length) return;
       const b = L.latLngBounds(pts.map(p => [p.lat, p.lon])).pad(0.1);
@@ -1514,6 +1531,12 @@ function focusProp() {
   el.classList.add('focus');
   setTimeout(() => el.classList.remove('focus'), 2500);
 }
+// a point of a route map → the Map tab, there
+onData('mapgo', b => {
+  const [lat, lon] = b.dataset.mapgo.split(',').map(Number), f = { lat, lon, name: b.dataset.mapname };
+  if ($('#treeDialog')?.open) $('#treeDialog').close();
+  if (loaded.map && mapView) { location.hash = '#map'; setTimeout(() => mapView.focus(f), 120); } else { S.mapFocus = f; location.hash = '#map'; }
+});
 onData('goprop', b => { S.focusProp = b.dataset.goprop; if (location.hash === '#governance' || loaded.governance) { location.hash = '#governance'; setTimeout(focusProp, 50); } else location.hash = '#governance'; });
 function renderRejected(st) {
   $('#rejected').innerHTML = table([

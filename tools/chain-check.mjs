@@ -450,6 +450,18 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(L.clone === 'git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/zABC.git/z6MkNID', 'the clone fetches only that branch, depth 1, from the namespace');
   ok(radicleLinks({ rid: 'rad:zABC', branch: 'b' }, { explorer: 'e', node: 'n', nid: 'z6MkDEF' }).nid === 'z6MkDEF' && radicleLinks({ rid: null, branch: 'b' }) === null, 'the publishing node by default; no repo, no link');
   ok(repoKind(S.holdings.get(cook)) === 'services' && repoKind(S.holdings.get(tom)) === 'goods', 'a voucher goes to the repo of its kind');
+  {   // the explorer reads tree/demo-filip2/… as branch demo-filip: links name the branch's commit (loose or packed ref)
+    const g = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-refs-')), sha1 = 'a'.repeat(40), sha2 = 'b'.repeat(40);
+    fs.mkdirSync(path.join(g, '.git', 'refs', 'heads'), { recursive: true });
+    fs.writeFileSync(path.join(g, '.git', 'refs', 'heads', 'demo-filip2'), sha2 + '\n');
+    fs.writeFileSync(path.join(g, '.git', 'packed-refs'), `# pack-refs\n${sha1} refs/heads/demo-filip\n`);
+    const cfg = { explorer: 'https://x.example', node: 'localhost:8080', nid: 'z6MkDEF' };
+    const L2 = radicleLinks({ rid: 'rad:zABC', branch: 'demo-filip2', path: 'events/2027-03/00000043-16e7.json', dir: g }, cfg);
+    const L1 = radicleLinks({ rid: 'rad:zABC', branch: 'demo-filip', dir: g }, cfg);
+    ok(L2.explorer === `https://x.example/nodes/localhost:8080/rad:zABC/remotes/z6MkDEF/tree/${sha2}/events/2027-03/00000043-16e7.json` && L2.rev === sha2 && L1.branch_url.endsWith(`/tree/${sha1}`) && /--branch demo-filip2 /.test(L2.clone),
+      `demo-filip2 links open its own commit, not demo-filip's (${L2.explorer.split('/tree/')[1].slice(0, 12)}…); the clone keeps the name`);
+    fs.rmSync(g, { recursive: true, force: true });
+  }
   const profiles = [...w.people].map(([name, id]) => newPerson(id, { handle: name, display_name: name, region: 'BG-22', at: w.events[0].at }));
   const recs = demoRecords({ events: w.events, profiles, rules }, catalog);
   const repos = [...recs.keys()], branches = [...recs.values()].flatMap(m => [...m.keys()]);

@@ -137,18 +137,18 @@ export function views(node) {
       const deco = (n) => { const h = S.holdings.get(n.holding), kind = h && repoKind(h);
         return { ...n, issuer_name: name(n.issuer),
           // the voucher file on its issuer's branch in its data repo (Goods, Services, …)
-          voucher_radicle: kind ? radicleLinks({ rid: RIDS[DATA_REPOS[kind]], branch: authorBranch(n.issuer, { demo: node.demo, handle: profiles.get(n.issuer)?.handle }), path: `vouchers/${n.holding}.json` }) : null,
+          voucher_radicle: kind ? radicleLinks({ rid: RIDS[DATA_REPOS[kind]], branch: authorBranch(n.issuer, { demo: node.demo, handle: profiles.get(n.issuer)?.handle }), path: `vouchers/${n.holding}.json`, dir: path.join(node.root, DATA_REPOS[kind]) }) : null,
           steps: n.steps.map(s => { const e = s.event && byHash.get(s.event);
-            return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid, profiles, node.demo) } : {}) }; }),
+            return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e ? { radicle: radicleRef(e, rid, profiles, node.demo, node.repos.hashgraph) } : {}) }; }),
           inputs: n.inputs.map(deco) }; };
       const top = deco(t);
-      return plain({ ...top, chain: supplyChain(top), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }) })?.branch_url : null) });
+      return plain({ ...top, chain: supplyChain(top), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }), dir: node.repos.hashgraph })?.branch_url : null) });
     },
     event(hash) {
       const e = st().events.find(x => x._hash === hash);
       if (!e) throw Object.assign(new Error(`no such event ${hash}`), { status: 404 });
       const { _hash, ...signed } = e;
-      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null, st().profiles, node.demo) };
+      return { hash, event: signed, radicle: radicleRef(e, RIDS['cryptoAnarchy-HashGraph'] || null, st().profiles, node.demo, node.repos.hashgraph) };
     },
     trace(holding) {
       const { S, profiles } = st();
@@ -260,7 +260,7 @@ export function views(node) {
 
 // Where an event lives in Radicle: the HashGraph repo, its author's ledger branch, the one file it was written to.
 // the event file on its author's own branch (demo-<name> in the demo), with explorer and single-branch clone links
-const radicleRef = (e, rid, profiles, demo) => radicleLinks({ rid, branch: authorBranch(e.author, { demo, handle: profiles?.get(e.author)?.handle }), path: eventPath(e, e._hash) })
+const radicleRef = (e, rid, profiles, demo, dir) => radicleLinks({ rid, branch: authorBranch(e.author, { demo, handle: profiles?.get(e.author)?.handle }), path: eventPath(e, e._hash), dir })
   || { rid, branch: authorBranch(e.author), path: eventPath(e, e._hash) };
 let RIDS = {};
 try { RIDS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
