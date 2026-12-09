@@ -38,6 +38,41 @@
         "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" },
         "package": { "monthly": [], "note": "The standard monthly package every member receives: goods and services out of the common pool, plus infrastructure participation obligations (obligation: true) burned by doing the work. Set per region by a monthly_package proposal." }
       }
+    },
+    {
+      "version": "1.1.0",
+      "status": "canonical",
+      "source": "1.0.0 + the founding member (user 2026-12-09: galt is the genesis member and genesis officer)",
+      "data": {
+        "currency": { "name": "golden Lion", "symbol": "gL", "minor_units": 100, "base_currency": "Lion", "convertible": false },
+        "trade": { "settlement": "barter", "barter_tolerance_pct": 15, "ring_days": 3, "ring_max_legs": 6, "pack_max_legs": 16, "delivery_days": 1, "delivery_max_days": 7, "delivery_fail_days": 7, "note": "delivery_days = the retention period to send goods bartered online (swap deliver) by courier or by hand; late = promise penalty (ratings.late_delivery), failed after delivery_fail_days more. ring_max_legs = the most parties in a ring; pack_max_legs = the most legs in a packed deal (each party gives a pack of several vouchers). Nothing is traded in any currency: every holding is a voucher (Good, Service, project effort, industry effort, infrastructure participation) and trades are barters (offer.want/accept.give, multi-party rings) or gifts. The golden Lion is only the measure of value, shown in small brackets, and the matcher uses it to balance wishes. settlement lions = the paper money layer (start packs, lots, expiry, pools)." },
+        "start_pack": {
+          "amount": 230000,
+          "basis": "§1 average monthly salary in Lions, in minor units (2300.00 Lions). Set to the country's published average.",
+          "vouches_required": 2,
+          "genesis": ["z6MkwQ1jvUAUqtomPqNKQPdw45HKegDn6c85mnFXSG2bVRhr"]
+        },
+        "goods": { "attest_required": 2, "note": "§2: a new Good adds its regulated value to the common pool once other members attest it exists (anti-fraud, SOLUTIONS S-10)" },
+        "speculation": { "tolerance_pct": 10, "fee_share": 0.5, "note": "§2: a trade more than tolerance_pct over the market value pays fee_share of (price - value) to the pool" },
+        "reprice": { "weight": 0.5, "note": "§2 monthly: value += weight * (avg traded price - value), so a speculator is still charged next month" },
+        "expiry": {
+          "yellow_days": 30, "expire_days": 60, "rich_multiple": 10,
+          "note": "§2: unmoved for yellow_days → yellow flag; expire_days → the lot goes to the common pool with a new serial (history kept). Moving a lot to someone richer than rich_multiple start packs does not restart its clock"
+        },
+        "pools": { "regional": true, "central_share_pct": 10, "note": "§5: regional pools + a central pool ('global') that guards them" },
+        "offers": { "default_days": 30 },
+        "promises": { "default_deliver_days": 90 },
+        "groups": { "auto_split": true, "note": "§6 syndicate: payments to a group are split by member weight × rating" },
+        "governance": {
+          "vote_min": -6, "vote_max": 6, "min_votes": 10, "pass_pct": 60, "rework_mean": -3, "default_days": 14,
+          "voting_power": { "min": 0.5, "max": 3 },
+          "genesis_officers": ["z6MkwQ1jvUAUqtomPqNKQPdw45HKegDn6c85mnFXSG2bVRhr"],
+          "note": "chaosD6 PROPOSAL_VOTES rules: n ≥ min_votes, > pass_pct weighted positive; a minus vote needs a comment; no voting on your own proposal"
+        },
+        "ratings": {"trade_prior_stars":3,"trade_prior_weight":5,"greedy_raw_material_value":10000000,"point_value":1369,"max_points_per_event":8,"late_delivery":1,"weights":{"infrastructure":1.5,"pool_gift":1,"gift":1,"service_gift":1.2},"governance":{"vote":0.2,"proposal_passed":1,"officer_elected":1},"score_weights":{"trade":0.25,"promise":0.2,"social":0.15,"common_good":0.15,"infrastructure":0.1,"governance":0.1,"disputes":0.05},"note":"Gifts and infrastructure effort earn value / point_value rating points (point_value = one labour hour = start_pack.amount / 168), at most max_points_per_event, times the weight of their kind. Governance acts earn fixed values."},
+        "allowance": { "monthly_per_person": 0, "note": "Optional social-service allowance paid by the pool (essay 3.2). 0 = off until a rule_change proposal turns it on" },
+        "package": { "monthly": [], "note": "The standard monthly package every member receives: goods and services out of the common pool, plus infrastructure participation obligations (obligation: true) burned by doing the work. Set per region by a monthly_package proposal." }
+      }
     }
   ]
 }
