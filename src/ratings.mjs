@@ -13,6 +13,8 @@
 // Rich = wealth over rich_multiple × start_pack.amount: Lions held under 'lions', the gL measure of the vouchers held
 // under 'barter' (where nobody holds money).
 // Gifts and infrastructure effort earn points bound to their gL value (economy.mjs valuePoints).
+// Every change is logged with its reason, when, and the event / proposal / trade behind it (the wallet shows them per
+// Param when its value is clicked).
 // score() is 0..100 (weights: rules.ratings.score_weights); votingPower() is bounded (governance.voting_power) so no rating buys a majority alone.
 
 export const SCORE_WEIGHTS = { trade: 0.25, promise: 0.2, social: 0.15, common_good: 0.15, infrastructure: 0.1, governance: 0.1, disputes: 0.05 };
@@ -28,18 +30,23 @@ export function createRatings(R, S) {
     return bal / Math.max(1, R.expiry.rich_multiple * R.start_pack.amount);
   };
 
-  function bump(id, param, delta, reason) {
+  // the event being folded (or the timer firing): stamped on each log entry
+  let now = null;
+  const at = (x) => { now = x; };
+  const stamp = () => (now ? { at: now.at, ...(now._hash ? { event: now._hash } : {}) } : {});
+
+  function bump(id, param, delta, reason, ref = {}) {
     if (!id || String(id).startsWith('pool:')) return;
     const r = get(id);
     let d = delta;
     if ((param === 'social' || param === 'common_good' || param === 'infrastructure') && d > 0) d = d / (1 + richness(id));
     if (param === 'promise') { if (d > 0) r.promise_kept += d; else r.promise_broken += -d; }
     else r[param] = (r[param] || 0) + d;
-    r.log.push({ param, delta: Math.round(d * 1000) / 1000, reason });
-    if (r.log.length > 100) r.log.shift();
+    r.log.push({ param, delta: Math.round(d * 1000) / 1000, reason, ...stamp(), ...ref });
+    if (r.log.length > 600) r.log.shift();
   }
 
-  function trade(id, stars) { const r = get(id); r.stars += stars; r.rated += 1; }
+  function trade(id, stars, ref = {}) { const r = get(id); r.stars += stars; r.rated += 1; r.log.push({ param: 'trade', stars, reason: `rated ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} by the other side`, ...stamp(), ...ref }); if (r.log.length > 600) r.log.shift(); }
 
   function parts(id) {
     const r = get(id);
@@ -69,6 +76,7 @@ export function createRatings(R, S) {
     return Math.round((min + (max - min) * (score(id) / 100)) * 1000) / 1000;
   }
 
-  const view = (id) => ({ ...parts(id), score: score(id), voting_power: votingPower(id), log: get(id).log.slice(-20) });
-  return { bump, trade, score, votingPower, view, raw };
+  const view = (id) => { const r = get(id); return { ...parts(id), score: score(id), voting_power: votingPower(id), log: r.log,
+    points: { social: r.social, common_good: r.common_good, infrastructure: r.infrastructure, governance: r.governance, disputes: r.disputes, promise_kept: r.promise_kept, promise_broken: r.promise_broken, stars: r.stars, rated: r.rated } }; };
+  return { bump, trade, score, votingPower, view, raw, at };
 }

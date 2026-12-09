@@ -29,6 +29,7 @@ export const EVENT_TYPES = {
                                          // price = reference value in gL (paid only under settlement 'lions'), optional
                                          // want: [{ def, units }] per unit = barter (paid in other GSP, Prezi "atomic swap")
   accept: ['offer', 'units'],            // buy from an offer (other_parent = the offer hash); give: [{ holding, units }] for barter
+  offer_withdraw: ['offer'],             // the seller closes an open offer: its units are free again
   wish: ['def', 'units'],                // wish list entry (Prezi): what I want, max_price; units 0 removes it
   transfer: ['to', 'amount'],            // gift / plain payment in Lions (settlement 'lions' only)
   give: ['holding', 'units', 'to'],      // give vouchers away: to a person, a group or a pool (infrastructure participation …)

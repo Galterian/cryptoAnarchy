@@ -49,8 +49,10 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const sellable = defs.filter(d => (d.gsp === 'good' || d.gsp === 'service') && d.ref_value && d.ref_value <= 80000 && d.repo !== 'infrastructure' && d.kind !== 'factories');
   if (!sellable.length) throw new Error(`no catalog definitions under ${root} (run from a checkout with the data repos)`);
   const roadWork = defs.find(d => d.id === 'infra_road_work_hour');
-  const bikeMade = (d) => (d.raw?.industry === 'ind_bicycles' && d.gsp === 'good') || d.id === 'good_bicycle';
-  const makeable = sellable.filter(d => !bikeMade(d)), wantable = sellable.filter(d => !bikeMade(d) || d.id === 'good_bicycle' || d.id === 'prod_city_bicycle');
+  const compound = (d) => Array.isArray(d?.raw?.inputs) && d.raw.inputs.length > 0;
+  const effort = (d) => (['project_effort', 'industry_effort'].includes(d.voucher || d.raw?.voucher) ? (d.voucher || d.raw?.voucher) : null);
+  // registered directly: only what is not made from parts (a made good comes out of its supply chain), no effort hours
+  const makeable = sellable.filter(d => !compound(d) && !effort(d)), wantable = sellable.filter(d => !effort(d));
   const ref = (d) => ({ repo: d.repo, id: d.id });
 
   const w = createWorld({ keySeed: `cryptoanarchy-demo:${seed}` });   // stable keys: the published demo-<name> branches stay the same people
@@ -95,142 +97,246 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const join = (p) => { emit(p, 'person_join', {}); p.joined = true; if (genesis.includes(p)) p.member = true; };
   genesis.forEach(join);
   const queue = people.slice(4);
-  let promise = null, pooled = null;
+  let pooled = null, today = 0;
 
-  // ---- bicycle supply chain helpers (see the day loop)
+  // ---- supply chains (user 2026-12-09: "the supply chain for all goods and projects … done by parts and labor"):
+  // every made good follows its catalog recipe all the way down. The raw materials come from the towns that have them
+  // and are bartered to the line's workshop for hours; the parts are made level by level (the deepest by the first
+  // hand, the sub-assemblies by the second), and the product is finished there or carried to a workshop in another
+  // town. Labour is the makers' own hours of the right kind. Every step is a signed event.
   const D = (id) => defs.find(d => d.id === id);
-  const HOUR = D('prod_bicycle_assembly_hour');
-  const BIKE_BATCHES = D('prod_bike_wheel') && HOUR ? { 18: [1, 3], 32: [1, 3], 60: [1, 0], 81: [1, 1] } : {};   // day → [hand built, city]
+  const LABOUR = (d) => D(d.raw?.industry === 'ind_bicycles' ? 'prod_bicycle_assembly_hour' : d.raw?.industry === 'ind_electronics' ? 'prod_electronics_assembly_hour' : 'svc_craft_work_hour') || null;
+  const LINES = {
+    bikes: { region: 'BG-16', site: 'bicycle parts factory', assemble: 'BG-22', shop: 'bicycle workshop' },
+    electronics: { region: 'BG-03', site: 'electronics workshop' },
+    food: { region: 'BG-22', site: 'mill, bakery and dairy' },
+    textile: { region: 'BG-04', site: 'wool workshop', assemble: 'BG-22', shop: 'knitting room' },
+  };
+  const RAW_FROM = { good_steel_kg: ['BG-24', 'BG-04'], good_aluminium_kg: ['BG-01', 'BG-02'], good_rubber_kg: ['BG-18', 'BG-03'], good_copper_kg: ['BG-01', 'BG-24'],
+    good_silicon_kg: ['BG-02', 'BG-18'], good_lithium_kg: ['BG-18', 'BG-24'], good_plastic_kg: ['BG-16', 'BG-22'], good_wheat_kg: ['BG-18', 'BG-04'], good_milk_l: ['BG-01', 'BG-24'],
+    good_wool_kg: ['BG-04', 'BG-01'], good_compost_kg: ['BG-22'], good_seed_pack: ['BG-16'], good_tomatoes_kg: ['BG-16', 'BG-02'] };
+  // day → batches [line, product, units, 'shop' = finished in the line's workshop in the other town]
+  const PLAN = {
+    9: [['food', 'good_bread_loaf', 8]], 16: [['food', 'good_cheese_kg', 3]], 18: [['bikes', 'good_bicycle', 1, 'shop'], ['bikes', 'prod_city_bicycle', 3]],
+    23: [['food', 'good_bread_loaf', 8]], 25: [['electronics', 'prod_solar_charger', 4]], 28: [['textile', 'good_wool_sweater', 2, 'shop']],
+    32: [['bikes', 'good_bicycle', 1, 'shop'], ['bikes', 'prod_city_bicycle', 3]], 37: [['food', 'good_bread_loaf', 8]], 40: [['food', 'prod_tomatoes_box', 2]],
+    46: [['food', 'good_cheese_kg', 3]], 51: [['food', 'good_bread_loaf', 8]], 53: [['electronics', 'prod_solar_charger', 3]], 60: [['bikes', 'good_bicycle', 1, 'shop']],
+    65: [['food', 'good_bread_loaf', 8]], 68: [['textile', 'good_wool_sweater', 2, 'shop']], 76: [['food', 'good_cheese_kg', 3]], 79: [['food', 'good_bread_loaf', 8]],
+    80: [['food', 'prod_tomatoes_box', 2]], 81: [['bikes', 'good_bicycle', 1, 'shop'], ['bikes', 'prod_city_bicycle', 1]], 88: [['electronics', 'prod_solar_charger', 3]], 93: [['food', 'good_bread_loaf', 8]],
+  };
   const later = new Map();
   const at = (d, fn) => (later.get(d) || later.set(d, []).get(d)).push(fn);
-  const chainHeld = new Set();      // holdings of the chain: the generic loops leave them alone
-  const cityBikes = [];             // { h, units } held by the factory, for the project
-  let cast = null;
-  const spot = (c, dlat, dlon, name) => ({ lat: +(c.lat + dlat).toFixed(5), lon: +(c.lon + dlon).toFixed(5), region: c.region, name });
-  function bikeCast(M) {
-    const inRegion = (r, not = []) => M.find(m => m.city.region === r && !m.station && !m.isMe && !not.includes(m));
-    const f1 = inRegion('BG-16'), f2 = inRegion('BG-16', [f1]), builder = inRegion('BG-22', [f1, f2]);
-    if (!f1 || !f2 || !builder) return null;
-    const crew = [f1, f2, builder];
-    const used = [];
-    const from = (...rs) => { const ok = (x) => !crew.includes(x) && !used.includes(x) && !x.isMe; const m = rs.map(r => M.find(x => x.city.region === r && ok(x))).find(Boolean) || M.find(x => ok(x) && x.city.region !== 'BG-16'); used.push(m); return m; };
-    const steel = from('BG-24', 'BG-04', 'BG-03'), alu = from('BG-01', 'BG-02', 'BG-03'), rubber = from('BG-18', 'BG-03', 'BG-02');
-    const factory = spot(f1.city, 0.0236, 0.0277), workshop = spot(builder.city, 0.004, -0.012);
-    return { f1, f2, builder, steel, alu, rubber, factory, workshop, road: spot({ lat: 42.4, lon: 24.05, region: 'BG-13' }, 0, 0) };
+  const chainHeld = new Set();      // holdings inside a chain: the generic loops leave them alone
+  const spot = (c, dlat, dlon) => ({ lat: +(c.lat + dlat).toFixed(5), lon: +(c.lon + dlon).toFixed(5), region: c.region });
+  const mid = (a, b, region) => ({ lat: +((a.lat + b.lat) / 2).toFixed(5), lon: +((a.lon + b.lon) / 2).toFixed(5), region });
+  const busy = new Set();           // crews and raw suppliers: one job each
+  const pickIn = (M, regions, ...not) => {
+    const ok = (m) => !m.station && !m.isMe && !not.includes(m) && !busy.has(m);
+    const m = regions.map(r => M.find(x => x.city.region === r && ok(x))).find(Boolean) || M.find(ok);
+    if (m) busy.add(m);
+    return m;
+  };
+  const crews = new Map(), suppliers = new Map();
+  function crewOf(line, M) {
+    if (crews.has(line)) return crews.get(line);
+    const L = LINES[line], f1 = pickIn(M, [L.region]), f2 = pickIn(M, [L.region], f1), asm = L.assemble ? pickIn(M, [L.assemble], f1, f2) : null;
+    if (!f1 || !f2) return null;
+    const c = { line, f1, f2, asm, site: spot(f1.city, 0.0236, 0.0277), shop: asm ? spot(asm.city, 0.004, -0.012) : null, stock: new Map(), hours: new Map() };
+    crews.set(line, c);
+    return c;
   }
+  const supplierOf = (id) => suppliers.get(id) || (suppliers.set(id, pickIn(members(), RAW_FROM[id] || [])), suppliers.get(id));
   const attest = (h, by) => { for (const a of by.filter(Boolean).slice(0, 2)) emit(a, 'attest', { holding: h }, { loc: loc(a) }); };
   const others = (...not) => members().filter(m => !not.includes(m) && !m.station).slice(0, 6);
-  // make `count` of def from the person's stock (Map defId → [{ h, left }]), with their hours as the labour
-  function make(p, stock, def, count, hours, where) {
-    const inputs = [];
-    for (const r of def.raw.inputs) {
-      let need = Math.ceil(r.units * count - 1e-9);
-      for (const s of stock.get(r.def.id) || []) { if (need <= 0) break; const k = Math.min(need, s.left); if (k > 0) { inputs.push({ holding: s.h, units: k }); s.left -= k; need -= k; } }
-      if (need > 0) return null;
+  const stockOf = (c, p) => c.stock.get(p.name) || (c.stock.set(p.name, new Map()), c.stock.get(p.name));
+  // a stock entry lasts until its voucher would expire (unused raw material goes to the pool then)
+  const put = (c, p, def, h, n) => { const s = stockOf(c, p); (s.get(def.id) || s.set(def.id, []).get(def.id)).push({ h, left: n, day: today, life: def.lifespan === 'long' ? 85 : 25 }); };
+  const fresh = (s) => today - s.day <= s.life;
+  // a maker's hours of one labour kind (registered as needed)
+  function hoursOf(c, p, labourDef, need, where) {
+    const k = `${p.name}|${labourDef.id}`;
+    let x = c.hours.get(k);
+    if (!x || x.left < need || today - x.day > 24) {   // hours not used within the month expire into the pool
+      const n = Math.max(need, 12);
+      const e = emit(p, 'gsp_register', { def: ref(labourDef), units: n, title: `${labourDef.name.replace(/ \(hour\)/, '')} hours (${p.name})` }, { loc: where });
+      chainHeld.add(e._h);
+      x = { h: e._h, left: n, day: today };
+      c.hours.set(k, x);
     }
-    const lh = Math.ceil((def.raw.labour_hours || 0) * count - 1e-9);
-    if (lh) { if (hours.left < lh) return null; inputs.push({ holding: hours.h, units: lh }); hours.left -= lh; }
-    const e = emit(p, 'produce', { def: ref(def), units: count, inputs }, { loc: where });
+    return x;
+  }
+  // k units of def for maker p: from p's stock, the rest handed over by a crew mate (a give at the site). consume:
+  // the legs for a produce; else they are only handed over (p's stock grows)
+  function take(c, p, def, k, where, consume = true) {
+    const legs = [];
+    for (const owner of [p, c.f1, c.f2, c.asm, ...(c.extra || [])].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i)) {
+      if (!consume && owner === p) continue;
+      for (const s of (stockOf(c, owner).get(def.id) || []).filter(fresh)) {
+        if (k <= 0) break;
+        const n = Math.min(k, s.left);
+        if (n <= 0) continue;
+        s.left -= n; k -= n;
+        if (owner !== p) emit(owner, 'give', { holding: s.h, units: n, to: p.id.id }, { loc: where });
+        if (consume) legs.push({ holding: s.h, units: n }); else { put(c, p, def, s.h, n); legs.push({ holding: s.h, units: n }); }
+      }
+    }
+    return k > 0 && consume ? null : legs;
+  }
+  function make(c, p, def, n, where, labour = null) {
+    const inputs = [], lab = (typeof labour === 'function' ? labour() : labour) || [];
+    for (const r of def.raw.inputs) { const legs = take(c, p, D(r.def.id), Math.ceil(r.units * n - 1e-9), where); if (!legs) return null; inputs.push(...legs); }
+    const lh = Math.ceil((def.raw.labour_hours || 0) * n - 1e-9);
+    if (lh) {
+      // the labour: hours handed in (a project's work hours), the rest the maker's own
+      let need = lh;
+      for (const l of lab) { const k = Math.min(need, l.left); if (k > 0) { inputs.push({ holding: l.h, units: k }); l.left -= k; need -= k; } }
+      const L = LABOUR(def);
+      if (need > 0 && L) { const x = hoursOf(c, p, L, need, where); inputs.push({ holding: x.h, units: need }); x.left -= need; }
+    }
+    const merged = [...inputs.reduce((m, l) => m.set(l.holding, (m.get(l.holding) || 0) + l.units), new Map())].map(([holding, units]) => ({ holding, units }));
+    const e = emit(p, 'produce', { def: ref(def), units: n, inputs: merged }, { loc: where });
     chainHeld.add(e._h);
+    if (def.gsp === 'good') attest(e._h, others(p));
+    put(c, p, def, e._h, n);
     return e._h;
   }
-  const put = (stock, def, h, n) => { (stock.get(def.id) || stock.set(def.id, []).get(def.id)).push({ h, left: n }); };
-  function bikeBatch(d0, nHand, nCity) {
-    const c = cast, n = nHand + nCity, F = c.factory;
-    const PARTS = ['prod_bike_frame', 'prod_bike_fork', 'prod_bike_brake_set', 'prod_bike_rim', 'prod_bike_spoke_set', 'prod_bike_tyre', 'prod_bike_inner_tube'].map(D);
-    const per = { prod_bike_frame: 1, prod_bike_fork: 1, prod_bike_brake_set: 1, prod_bike_rim: 2, prod_bike_spoke_set: 2, prod_bike_tyre: 2, prod_bike_inner_tube: 2 };
-    const raw = new Map();
-    for (const p of PARTS) for (const r of p.raw.inputs) raw.set(r.def.id, (raw.get(r.def.id) || 0) + Math.ceil(r.units * per[p.id] * n - 1e-9));
-    const partHours = PARTS.reduce((a, p) => a + Math.ceil(p.raw.labour_hours * per[p.id] * n - 1e-9), 0);
-    const f1Stock = new Map(), f2Stock = new Map(), bStock = new Map();
-    const f1h = { h: null, left: 0 }, f2h = { h: null, left: 0 }, bh = { h: null, left: 0 };
-    // day 0: the raw materials are dug, smelted, tapped where their people live; the factory crew logs its hours
+  // Parts are made in production runs (enough that no input is a sliver of a kilo: 20 cells from 1 kg of silicon) and
+  // kept in stock; a batch uses the crew's stock first and buys only the raw materials still missing. The plan runs
+  // on the day's expected stock (shared by the batches planned that day).
+  const runOf = (def) => Math.min(100, Math.max(1, ...def.raw.inputs.map(r => (r.units < 1 ? Math.ceil(1 / r.units - 1e-9) : 1)),
+    def.raw.labour_hours && def.raw.labour_hours < 1 ? Math.ceil(1 / def.raw.labour_hours - 1e-9) : 1));
+  function virtOf(c) {
+    if (c.virtDay !== today) {
+      c.virtDay = today; c.virt = new Map();
+      for (const [, st] of c.stock) for (const [id, xs] of st) c.virt.set(id, (c.virt.get(id) || 0) + xs.filter(fresh).reduce((a, x) => a + x.left, 0));
+    }
+    return c.virt;
+  }
+  function plan(c, def, n) {
+    const V = virtOf(c), raws = new Map(), makes = [];
+    const use = (id, k) => { const g = Math.min(V.get(id) || 0, k); V.set(id, (V.get(id) || 0) - g); return g; };
+    const need = (d, k, depth) => {
+      const rest = depth === 0 ? k : k - use(d.id, k);
+      if (rest <= 0) return;
+      if (!compound(d)) { raws.set(d.id, (raws.get(d.id) || 0) + rest); return; }
+      const run = depth === 0 ? rest : Math.max(rest, runOf(d));
+      for (const r of d.raw.inputs) need(D(r.def.id), Math.ceil(r.units * run - 1e-9), depth + 1);
+      makes.push({ def: d, n: run, depth });
+      if (run > rest) V.set(d.id, (V.get(d.id) || 0) + run - rest);
+    };
+    need(def, n, 0);
+    return { raws, makes };
+  }
+  // one batch: raws registered on d0, bartered + trucked d0+1, parts d0+2, finished d0+3 — or carried to the
+  // workshop / the site on d0+3 and finished there on d0+5. done(h, maker) gets the product.
+  function batch(d0, c, def, n, { where = 'site', final = null, labour = null, finalLoc = null, done = null } = {}) {
+    const { raws: acc, makes: steps } = plan(c, def, n), V = virtOf(c);
+    const pay = LABOUR(def) || D('svc_craft_work_hour');
     const buys = [];
-    for (const [id, who] of [['good_steel_kg', c.steel], ['good_aluminium_kg', c.alu], ['good_rubber_kg', c.rubber]]) {
-      const def = D(id);
-      let q = raw.get(id) || 0;
-      if (!q || !def) continue;
-      let hrs = Math.max(1, Math.round((q * def.ref_value) / HOUR.ref_value));
-      while (Math.abs(hrs * HOUR.ref_value - q * def.ref_value) > 0.1 * q * def.ref_value) { q++; hrs = Math.max(1, Math.round((q * def.ref_value) / HOUR.ref_value)); }
-      const e = emit(who, 'gsp_register', { def: ref(def), units: q, title: `${def.name.replace(/ \(kg\)/, '')} from ${who.city.name}` }, { loc: loc(who) });
+    for (const [id, q0] of acc) {
+      const rd = D(id), who = supplierOf(id);
+      if (!rd || !who) return;
+      let q = q0, hrs = Math.max(1, Math.round((q * rd.ref_value) / pay.ref_value));
+      while (Math.abs(hrs * pay.ref_value - q * rd.ref_value) > 0.1 * q * rd.ref_value) { q++; hrs = Math.max(1, Math.round((q * rd.ref_value) / pay.ref_value)); }
+      if (q > q0) V.set(id, (V.get(id) || 0) + q - q0);   // the rest stays in stock
+      const e = emit(who, 'gsp_register', { def: ref(rd), units: q, title: `${rd.name.replace(/ \((kg|litre|pack)\)/, '')} from ${who.city.name}` }, { loc: loc(who) });
       chainHeld.add(e._h);
       attest(e._h, others(who, c.f1));
-      buys.push({ def, who, h: e._h, q, hrs });
+      buys.push({ rd, who, h: e._h, q, hrs });
     }
-    const hoursNeeded = buys.reduce((a, b) => a + b.hrs, 0) + partHours + 4 * nCity;
-    const h1 = emit(c.f1, 'gsp_register', { def: ref(HOUR), units: hoursNeeded, title: `Parts factory hours (${c.f1.name})` }, { loc: F });
-    Object.assign(f1h, { h: h1._h, left: hoursNeeded }); chainHeld.add(h1._h);
-    const wh = Math.ceil(D('prod_bike_wheel').raw.labour_hours * 2 * n - 1e-9);
-    const h2 = emit(c.f2, 'gsp_register', { def: ref(HOUR), units: wh, title: `Wheel building hours (${c.f2.name})` }, { loc: F });
-    Object.assign(f2h, { h: h2._h, left: wh }); chainHeld.add(h2._h);
-    // day 1: barter the materials for factory hours, then the trucks bring them to the factory
     at(d0 + 1, () => {
       for (const b of buys) {
-        const o = emit(b.who, 'offer', { holding: b.h, units: b.q, per: b.q, want: [{ def: ref(HOUR), units: b.hrs }], days: 5 }, { loc: loc(b.who) });
-        emit(c.f1, 'accept', { offer: o._h, units: b.q, give: [{ holding: f1h.h, units: b.hrs }] }, { other_parent: o._h, loc: F });
-        f1h.left -= b.hrs;
-        const mid = { lat: +((b.who.home.lat + F.lat) / 2).toFixed(5), lon: +((b.who.home.lon + F.lon) / 2).toFixed(5), region: b.who.city.region };
-        emit(c.f1, 'move', { holding: b.h, note: `truck from ${b.who.city.name}` }, { loc: mid });
-        emit(c.f1, 'move', { holding: b.h, note: 'unloaded at the parts factory' }, { loc: F });
-        put(f1Stock, b.def, b.h, b.q);
+        const x = hoursOf(c, c.f1, pay, b.hrs, c.site);
+        const o = emit(b.who, 'offer', { holding: b.h, units: b.q, per: b.q, want: [{ def: ref(pay), units: b.hrs }], days: 5 }, { loc: loc(b.who) });
+        emit(c.f1, 'accept', { offer: o._h, units: b.q, give: [{ holding: x.h, units: b.hrs }] }, { other_parent: o._h, loc: c.site });
+        x.left -= b.hrs;
+        if (b.who.city !== c.f1.city) emit(c.f1, 'move', { holding: b.h, note: `truck from ${b.who.city.name}` }, { loc: mid(b.who.home, c.site, b.who.city.region) });
+        emit(c.f1, 'move', { holding: b.h, note: `unloaded at the ${LINES[c.line].site}` }, { loc: c.site });
+        put(c, c.f1, b.rd, b.h, b.q);
       }
     });
-    // day 2: the factory makes the parts; the wheel builder gets rims, spokes, tyres and tubes
-    at(d0 + 2, () => {
-      for (const p of PARTS) {
-        const h = make(c.f1, f1Stock, p, per[p.id] * n, f1h, F);
-        if (!h) continue;
-        attest(h, [c.f2, ...others(c.f1, c.f2)]);
-        if (['prod_bike_rim', 'prod_bike_spoke_set', 'prod_bike_tyre', 'prod_bike_inner_tube'].includes(p.id)) {
-          emit(c.f1, 'give', { holding: h, units: 2 * n, to: c.f2.id.id }, { loc: F });
-          put(f2Stock, p, h, 2 * n);
-        } else put(f1Stock, p, h, per[p.id] * n);
-      }
-    });
-    // day 3: wheels; the city bicycles are assembled at the factory; the hand-built set goes to Sofia
-    at(d0 + 3, () => {
-      const wheel = make(c.f2, f2Stock, D('prod_bike_wheel'), 2 * n, f2h, F);
-      if (!wheel) return;
-      attest(wheel, [c.f1, ...others(c.f1, c.f2)]);
-      emit(c.f2, 'give', { holding: wheel, units: 2 * n, to: c.f1.id.id }, { loc: F });
-      put(f1Stock, D('prod_bike_wheel'), wheel, 2 * n);
-      if (nCity) {
-        const city = make(c.f1, f1Stock, D('prod_city_bicycle'), nCity, f1h, F);
-        if (city) { attest(city, [c.f2, ...others(c.f1, c.f2)]); cityBikes.push({ h: city, units: nCity }); }
-      }
-      if (nHand) {
-        for (const id of ['prod_bike_frame', 'prod_bike_fork', 'prod_bike_wheel', 'prod_bike_brake_set']) {
-          const k = (id === 'prod_bike_wheel' ? 2 : 1) * nHand;
-          for (const s of f1Stock.get(id) || []) {
-            if (s.left < k) continue;
-            emit(c.f1, 'give', { holding: s.h, units: k, to: c.builder.id.id }, { loc: F });
-            s.left -= k; put(bStock, D(id), s.h, k);
-            break;
-          }
+    at(d0 + 2, () => { for (const s of steps.filter(s => s.depth > 0).sort((a, b) => b.depth - a.depth)) make(c, s.depth > 1 ? c.f1 : c.f2, s.def, s.n, c.site); });
+    const fin = final || (where === 'shop' ? c.asm : c.f2);
+    if (final && !(c.extra ||= []).includes(final)) c.extra.push(final);
+    const top = steps.find(s => s.depth === 0);
+    const finish = (place) => { const h = make(c, fin, top.def, top.n, place, labour); if (h) done?.(h, fin); };
+    if (where === 'shop' || finalLoc) {
+      const place = finalLoc || c.shop;
+      at(d0 + 3, () => {
+        // the parts are handed to the finisher at the site and carried to where it is finished
+        const got = [];
+        for (const r of top.def.raw.inputs) got.push(...take(c, fin, D(r.def.id), Math.ceil(r.units * top.n - 1e-9), c.site, false));
+        for (const hid of new Set(got.map(g => g.holding))) {
+          emit(fin, 'move', { holding: hid, note: 'on the road' }, { loc: mid(c.site, place, c.site.region) });
+          emit(fin, 'move', { holding: hid, note: `arrived at the ${finalLoc ? 'site' : LINES[c.line].shop}` }, { loc: place });
         }
-        for (const [hid] of new Map([...bStock.values()].flat().map(s => [s.h, 1]))) {
-          emit(c.builder, 'move', { holding: hid, note: 'on the Trakia motorway to Sofia' }, { loc: c.road });
-          emit(c.builder, 'move', { holding: hid, note: 'arrived at the workshop' }, { loc: c.workshop });
-        }
-      }
-    });
-    // day 5: the bicycle is hand built in the workshop from the parts and the builder's hours
-    if (nHand) at(d0 + 5, () => {
-      const need = Math.ceil(D('good_bicycle').raw.labour_hours * nHand);
-      const hb = emit(c.builder, 'gsp_register', { def: ref(HOUR), units: need, title: `Workshop hours (${c.builder.name})` }, { loc: c.workshop });
-      Object.assign(bh, { h: hb._h, left: need });
-      const bike = make(c.builder, bStock, D('good_bicycle'), nHand, bh, c.workshop);
-      if (!bike) return;
-      attest(bike, others(c.builder));
-      chainHeld.delete(bike);
-      // on the market like any Good: the generic loops offer and barter it from here
-      units.set(bike, new Map([[c.builder.name, nHand]]));
-      holdings.push({ h: bike, def: D('good_bicycle'), author: c.builder, attests: new Set(others(c.builder).slice(0, 2)), born: d0 + 5 });
-    });
+      });
+      at(d0 + 5, () => finish(place));
+    } else at(d0 + 3, () => finish(c.site));
   }
+  // tradeable from here on: the generic loops offer and barter it
+  const release = (h, p, def, n) => { chainHeld.delete(h); units.set(h, new Map([[p.name, n]])); holdings.push({ h, def, author: p, attests: new Set(['a', 'b']), born: 0 }); };
+
+  // ---- projects (Kickstarter-like, §5): backers pay with what the project needs — materials and project work
+  // hours (project effort vouchers) — the project makes what it promised from them and delivers it to the backers
+  const projects = [];
+  function startProject(day, defId, lead, title, wants, maxBackers, until) {
+    const def = catalog.resolve({ repo: 'projects', id: defId });
+    const W = wants.map(([id, u]) => [D(id), u]).filter(([d]) => d);
+    if (!def || !lead || W.length !== wants.length) return null;
+    const e = emit(lead, 'gsp_register', { def: ref(def), units: maxBackers + 2, title });
+    const o = emit(lead, 'offer', B ? { holding: e._h, units: maxBackers, want: W.map(([d, u]) => ({ def: ref(d), units: u })), days: until } : { holding: e._h, units: maxBackers, price: def.ref_value, days: until });
+    const pr = { def, lead, h: e._h, o, W, backers: [], maxBackers, start: day, until, goods: [], paid: [], hours: [] };
+    projects.push(pr);
+    return pr;
+  }
+  function backProjects(day) {
+    for (const pr of projects) {
+      if (pr.fulfilled || day > pr.start + pr.until - 2 || pr.backers.length >= pr.maxBackers || !chance(0.45)) continue;
+      const b = pick(members().filter(m => m !== pr.lead && !pr.backers.includes(m) && !m.station && !busy.has(m)));
+      if (!b) continue;
+      const give = [];
+      if (B) for (const [d, u] of pr.W) {
+        // a backer brings what the project needs: their own work hours, materials they have
+        const reg = emit(b, 'gsp_register', { def: ref(d), units: u, ...(effort(d) === 'project_effort' ? { title: `${b.name}'s work on ${pr.def.name}` } : {}) });
+        chainHeld.add(reg._h);
+        if (d.gsp === 'good') attest(reg._h, others(b));
+        give.push({ holding: reg._h, units: u });
+        (effort(d) === 'project_effort' ? pr.hours : pr.paid).push({ h: reg._h, def: d, left: u });
+      }
+      emit(b, 'accept', { offer: pr.o._h, units: 1, ...(give.length ? { give } : {}) }, { other_parent: pr.o._h });
+      pr.backers.push(b);
+    }
+  }
+  function fulfil(pr, where) {
+    const S = fold(), P = S.holdings.get(pr.h), me = pr.lead.id.id, per = pr.def.raw?.promise?.units_per_share || 1;
+    const owed = P ? [...P.owners].filter(([o]) => o !== me && !String(o).startsWith('pool:')).reduce((a, [, u]) => a + u * per, 0) : 0;
+    const deliver = []; let left = owed;
+    for (const g of pr.goods) { const k = Math.min(left, S.holdings.get(g.h)?.owners.get(me) || 0); if (k > 0) { deliver.push({ holding: g.h, units: k }); left -= k; } }
+    emit(pr.lead, 'promise_fulfil', { holding: pr.h, ...(B && owed && !left ? { deliver } : {}) }, where ? { loc: where } : {});
+    pr.fulfilled = true;
+    const S2 = fold();
+    for (const g of pr.goods) release(g.h, pr.lead, g.def, S2.holdings.get(g.h)?.owners.get(me) || 0);
+    // what the backers brought and the project did not use goes back to the market
+    for (const x of [...pr.paid, ...pr.hours]) { const n = S2.holdings.get(x.h)?.owners.get(me) || 0; if (n > 0) release(x.h, pr.lead, x.def, n); }
+  }
+  const onMade = (id, n) => (h, p) => {
+    const pr = projects.find(x => !x.fulfilled && x.def.raw?.promise?.delivers?.id === id && x.lead === p);
+    if (pr) pr.goods.push({ h, def: D(id) }); else release(h, p, D(id), n);
+  };
+  // the local mirror of who holds what, from the ledger (expired vouchers left, offers reserve units)
+  const freshen = (S) => {
+    const res = new Map();
+    for (const o of S.offers.values()) if (o.open) res.set(`${o.holding}|${o.seller}`, (res.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
+    for (const x of S.pending_swaps?.values() || []) if (x.status === 'pending') for (const g of x.give || []) res.set(`${g.holding}|${x.by}`, (res.get(`${g.holding}|${x.by}`) || 0) + g.units);
+    for (const H of holdings) { const h = S.holdings.get(H.h); if (h) units.set(H.h, new Map([...h.owners].filter(([o]) => byId.has(o)).map(([o, n]) => [byId.get(o).name, n - (res.get(`${H.h}|${o}`) || 0)]))); }
+    for (const o of offers) if (o.open && !S.offers.get(o.e._h)?.open) o.open = false;
+    return (h, pid) => (h.owners.get(pid) || 0) - (res.get(`${h.id}|${pid}`) || 0);
+  };
 
   for (let day = 0; day < days; day++) {
     w.days(1);
+    today = day;
     // newcomers: a few join each day and two members vouch for them (§1 anti-Sybil; in barter that is all it takes)
     for (let k = 0; k < 2 && queue.length; k++) {
       if (!chance(0.7)) continue;
@@ -246,14 +352,47 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     const M = members();
     if (M.length < 3) continue;
     if (day === 1) for (const p of genesis) for (const d of p.wants) emit(p, 'wish', { def: ref(d), units: d.ref_value > 20000 ? 1 : int(2, 6) });
+    if (B && day % 4 === 1) freshen(fold());
 
-    // ---- the bicycle supply chain: steel, aluminium and rubber from three towns are bartered to the parts factory in
-    // Plovdiv for assembly hours; the factory makes frames, T-forks, brakes, rims, spokes, tyres and tubes, its wheel
-    // builder laces the wheels; the parts go by road to a workshop in Sofia where a bicycle is hand built, and the
-    // factory assembles city bicycles, which the community-bicycles project delivers to its backers. Every step is a
-    // signed event: the tree of a bicycle (or of the project) goes down to the ore.
+    // ---- supply chains and projects (helpers above): the day's batches, then the projects' steps
     for (const fn of later.get(day) || []) fn();
-    if (B && BIKE_BATCHES[day] && (cast ||= bikeCast(M))) bikeBatch(day, ...BIKE_BATCHES[day]);
+    if (B) for (const [line, id, n, where] of PLAN[day] || []) {
+      const c = crewOf(line, M), d = D(id);
+      if (!c || !d || !compound(d)) continue;
+      // the city bicycles are the community-bicycles project's: its lead (the factory hand) assembles them with the
+      // backers' project work hours
+      const city = id === 'prod_city_bicycle';
+      batch(day, c, d, n, { where: where || 'site', ...(city ? { final: c.f1, labour: () => projects.find(x => x.def.id === 'prj_community_bikes' && !x.fulfilled)?.hours || [] } : {}), done: onMade(id, n) });
+    }
+    if (M.length > 8) {
+      // a school garden: parents bring seeds, compost and their hours; the tomatoes go 10 kg to each share
+      if (day === 8) startProject(day, 'prj_school_garden', pickIn(M, ['BG-22']), 'A school garden in Sofia', [['svc_project_work_hour', 12], ['good_seed_pack', 2], ['good_compost_kg', 30]], 6, 20);
+      // community bicycles: the backers' steel and work hours; the factory's city bicycles go to them
+      if (day === 20) startProject(day, 'prj_community_bikes', crewOf('bikes', M)?.f1 || pickIn(M, ['BG-16']), 'Community bicycles for Sofia', [['svc_project_work_hour', 20], ['good_steel_kg', 50]], 6, 25);
+      // a solar roof in Varna: the electronics workshop makes the panels and inverters, the backers install it
+      if (day === 30) startProject(day, 'prj_solar_roof', pickIn(M, ['BG-03']), 'A solar roof on the Varna school', [['svc_project_work_hour', 24], ['good_silicon_kg', 70], ['good_aluminium_kg', 210]], 4, 20);
+      backProjects(day);
+      const P = (id) => projects.find(x => x.def.id === id);
+      const garden = P('prj_school_garden'), bikes = P('prj_community_bikes'), roof = P('prj_solar_roof');
+      if (B && garden && day === 36 && garden.backers.length) {
+        const site = spot(garden.lead.city, -0.012, 0.018), tom = D('good_tomatoes_kg');
+        const n = garden.backers.length * (garden.def.raw?.promise?.units_per_share || 1) + 10;
+        const inputs = [...garden.paid, ...garden.hours].filter(x => x.left > 0).map(x => ({ holding: x.h, units: x.left }));
+        const e = emit(garden.lead, 'produce', { def: ref(tom), units: n, inputs }, { loc: site });
+        chainHeld.add(e._h);
+        attest(e._h, others(garden.lead));
+        for (const x of [...garden.paid, ...garden.hours]) x.left = 0;
+        garden.goods.push({ h: e._h, def: tom });
+        garden.site = site;
+      }
+      if (garden && !garden.fulfilled && day === 44) fulfil(garden, garden.site);
+      if (bikes && !bikes.fulfilled && day === 50) fulfil(bikes, crews.get('bikes')?.site);
+      if (B && roof && day === 49 && roof.backers.length && crewOf('electronics', M)) {
+        roof.site = spot(roof.lead.city, 0.009, 0.014);
+        batch(day, crews.get('electronics'), D('prod_solar_roof_kw'), roof.backers.length, { final: roof.lead, finalLoc: roof.site, labour: () => roof.hours, done: (h) => roof.goods.push({ h, def: D('prod_solar_roof_kw') }) });
+      }
+      if (roof && !roof.fulfilled && day === 62) fulfil(roof, roof.site);
+    }
 
     // producers register vouchers for what they make (a Good still needs attests before it can change hands)
     for (const p of M) {
@@ -275,15 +414,23 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         if (n < 1 || !chance(0.2)) continue;
         if (H.def.gsp === 'good' && H.attests.size < 2) continue;
         const p = people.find(x => x.name === owner);
-        const u = Math.min(n, int(1, Math.max(1, Math.ceil(n / 3))));
+        let u = Math.min(n, int(1, Math.max(1, Math.ceil(n / 3))));
         let body, want = null;
         if (B) {
           if (chance(0.08)) body = { holding: H.h, units: u, price: 0, days: 20 };                 // give-away
           else {
-            const wd = pick(p.wants.length ? p.wants : sellable);
-            const greedy = chance(0.1) ? 1.6 : 1;                                                 // a few ask too much
-            want = { def: wd, units: Math.max(1, Math.round(greedy * H.def.ref_value / wd.ref_value)) };
-            body = { holding: H.h, units: u, want: [{ def: ref(wd), units: want.units }], days: 20 };
+            // per bundle of `per` units ask m units of a wish, both worth about the same (within ±12 %)
+            const Hv = H.def.ref_value;
+            const opts = (p.wants.length ? p.wants : wantable).map(wd => {
+              const per = Hv >= wd.ref_value ? 1 : Math.ceil(wd.ref_value / Hv), m = Math.max(1, Math.round((per * Hv) / wd.ref_value));
+              return { wd, per, m, off: Math.abs(per * Hv - m * wd.ref_value) / Math.max(per * Hv, m * wd.ref_value) };
+            }).filter(x => x.per <= n && x.off <= 0.12 && x.wd.id !== H.def.id);
+            if (!opts.length) continue;
+            const o = pick(opts);
+            const mu = chance(0.1) ? Math.ceil(o.m * 1.6) : o.m;                                    // a few ask too much
+            u = Math.max(1, Math.min(Math.floor(n / o.per), int(1, 3))) * o.per;
+            want = { def: o.wd, units: mu, per: o.per };
+            body = { holding: H.h, units: u, ...(o.per > 1 ? { per: o.per } : {}), want: [{ def: ref(o.wd), units: mu }], days: 20 };
           }
         } else {
           const spec = chance(0.15);
@@ -308,9 +455,10 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         give = [{ holding: mine.h, units: o.want.units }];
         move(mine, p, o.seller, o.want.units);
       }
-      const e = emit(p, 'accept', { offer: o.e._h, units: 1, ...(give ? { give } : {}) }, { other_parent: o.e._h });
-      o.units -= 1; if (!o.units) o.open = false;
-      const fm = units.get(o.H.h); fm.set(p.name, (fm.get(p.name) || 0) + 1);
+      const k = o.want?.per || 1;
+      const e = emit(p, 'accept', { offer: o.e._h, units: k, ...(give ? { give } : {}) }, { other_parent: o.e._h });
+      o.units -= k; if (o.units < k) o.open = false;
+      const fm = units.get(o.H.h); fm.set(p.name, (fm.get(p.name) || 0) + k);
       trades.push({ e, buyer: p, seller: o.seller, day });
     }
     for (const t of trades.filter(t => t.day === day - 2)) {
@@ -322,7 +470,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     if (B && day % 7 === 3) {
       const S = fold();
       const taken = new Set();
-      for (const r of findRings(S, { limit: 12, maxLen: 4 }).filter(r => r.fair)) {
+      for (const r of findRings(S, { limit: 12, maxLen: 4 }).filter(r => r.fair && !r.legs.some(l => chainHeld.has(l.holding)))) {   // not what a chain or project holds
         if (r.parties.some(x => taken.has(x))) continue;
         r.parties.forEach(x => taken.add(x));
         const poster = byId.get(r.parties[0]);
@@ -333,28 +481,6 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
       }
     }
 
-    // production (supply chains): a member who holds a recipe's inputs makes the product — flour → bread, steel → bicycles
-    // and chargers; a service hour they hold counts as the labour. The inputs are burned into it (provenance tree).
-    if (B && day % 7 === 5) {
-      for (const p of M) {
-        if (!chance(0.35)) continue;
-        const recipes = defs.filter(d => Array.isArray(d.raw?.inputs) && d.raw.inputs.length && d.gsp === 'good');
-        for (const d of recipes.sort(() => rnd() - 0.5)) {
-          const n = d.ref_value > 20000 ? 1 : int(2, 6);
-          const need = d.raw.inputs.map(r => ({ id: r.def?.id || r.def, units: Math.ceil((Number(r.units) || 0) * n - 1e-9) })).filter(x => x.units > 0);
-          const got = need.map(x => ({ x, H: freeOf(p, x.id, x.units) }));
-          if (got.some(g => !g.H)) continue;
-          const labour = holdings.find(H => H.def.gsp === 'service' && (units.get(H.h).get(p.name) || 0) >= 1);
-          const inputs = got.map(g => ({ holding: g.H.h, units: g.x.units }));
-          if (labour) inputs.push({ holding: labour.h, units: Math.min(units.get(labour.h).get(p.name), Math.ceil((d.raw.labour_hours || 1) * n)) });
-          const e = emit(p, 'produce', { def: ref(d), units: n, inputs });
-          for (const i of inputs) { const m = units.get(i.holding); m.set(p.name, m.get(p.name) - i.units); }
-          units.set(e._h, new Map([[p.name, n]]));
-          holdings.push({ h: e._h, def: d, author: p, attests: new Set(), born: day });
-          break;
-        }
-      }
-    }
     // goods travel: now and then a holder carries a Good to the city centre (a move step on its trace)
     for (const p of M) {
       if (!chance(0.04)) continue;
@@ -367,13 +493,6 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     // carry the deliveries; people take goods home or eat them (redeem).
     if (B && day === 6) for (const region of ['BG-22', 'BG-16']) { const st = M.find(m => m.city.region === region && !m.station && !m.isMe); if (st) st.station = true; }
     const stations = M.filter(m => m.station);
-    const freshen = (S) => {
-      const res = new Map();
-      for (const o of S.offers.values()) if (o.open) res.set(`${o.holding}|${o.seller}`, (res.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
-      for (const x of S.pending_swaps?.values() || []) if (x.status === 'pending') for (const g of x.give || []) res.set(`${g.holding}|${x.by}`, (res.get(`${g.holding}|${x.by}`) || 0) + g.units);
-      for (const H of holdings) { const h = S.holdings.get(H.h); if (h) units.set(H.h, new Map([...h.owners].filter(([o]) => byId.has(o)).map(([o, n]) => [byId.get(o).name, n - (res.get(`${H.h}|${o}`) || 0)]))); }
-      return (h, pid) => (h.owners.get(pid) || 0) - (res.get(`${h.id}|${pid}`) || 0);
-    };
     // couriers: a delivery is picked up at the sender's, passes a checkpoint and reaches the receiver; some never leave
     const couriers = (S, statuses, share) => {
       for (const d of [...(S.deliveries?.values() || [])].filter(x => statuses.includes(x.status))) {
@@ -433,7 +552,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
       couriers(S, ['owed', 'late'], 0.6);        // the next day: late
       // packed deals among wishes, like the rings
       const taken = new Set();
-      for (const r of findPacks(S, { limit: 6 }).filter(r => r.fair)) {
+      for (const r of findPacks(S, { limit: 6 }).filter(r => r.fair && !r.legs.some(l => chainHeld.has(l.holding)))) {
         if (r.parties.some(x => taken.has(x) || !byId.get(x))) continue;
         r.parties.forEach(x => taken.add(x));
         const ring = emit(byId.get(r.parties[0]), 'ring', ringBody(r));
@@ -495,38 +614,6 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         emit(p, 'give', { holding: e._h, units: n, to: `pool:${p.city.region}` });
         if (!pooled && p.city.region === 'BG-22') pooled = { h: e._h, units: n };
       } else if (!B) emit(p, 'transfer', { to: `pool:${p.city.region}`, amount: int(5, 40) * 100, memo: 'for the district' });
-    }
-
-    // a project promise (Kickstarter-like, §5): backers pay with vouchers, the promiser delivers at day 50
-    const bikes = catalog.resolve({ repo: 'projects', id: 'prj_community_bikes' });
-    if (bikes && day === 20 && M.length > 8) {
-      const p = cast?.f1 || M[1];   // the parts factory's frame builder runs the project
-      const e = emit(p, 'gsp_register', { def: ref(bikes), units: 10, title: 'Community bicycles for Sofia' });
-      const wantDef = catalog.resolve({ repo: 'goods', id: 'good_steel_kg' }) || pick(sellable);
-      const o = emit(p, 'offer', B ? { holding: e._h, units: 10, want: [{ def: ref(wantDef), units: Math.round(bikes.ref_value / wantDef.ref_value) }], days: 25 } : { holding: e._h, units: 10, price: bikes.ref_value, days: 25 });
-      promise = { p, h: e._h, o, backers: [], wantDef, wantUnits: Math.round(bikes.ref_value / wantDef.ref_value) };
-    }
-    if (promise && day > 20 && day < 40 && promise.backers.length < 6) {
-      const b = pick(M.filter(m => m !== promise.p && !promise.backers.includes(m)));
-      if (b && chance(0.5)) {
-        let give;
-        if (B) {
-          const reg = emit(b, 'gsp_register', { def: ref(promise.wantDef), units: promise.wantUnits });   // a backer brings the steel
-          for (const a of M.filter(m => m !== b).slice(0, 2)) emit(a, 'attest', { holding: reg._h });
-          give = [{ holding: reg._h, units: promise.wantUnits }];
-        }
-        emit(b, 'accept', { offer: promise.o._h, units: 1, ...(give ? { give } : {}) }, { other_parent: promise.o._h });
-        promise.backers.push(b);
-      }
-    }
-    if (promise && day === 50) {
-      // the backers get real city bicycles from the factory (their tree goes down to the ore), else a delivery record
-      const S = fold(), P = S.holdings.get(promise.h), me = promise.p.id.id;
-      const owed = P ? [...P.owners].filter(([o]) => o !== me).reduce((a, [, u]) => a + u, 0) : 0;
-      const deliver = []; let left = owed;
-      for (const cb of cityBikes) { const k = Math.min(left, S.holdings.get(cb.h)?.owners.get(me) || 0); if (k > 0) { deliver.push({ holding: cb.h, units: k }); left -= k; } }
-      emit(promise.p, 'promise_fulfil', { holding: promise.h, ...(B && owed && !left ? { deliver } : {}) }, cast ? { loc: cast.factory } : {});
-      for (const cb of cityBikes) { chainHeld.delete(cb.h); units.set(cb.h, new Map()); holdings.push({ h: cb.h, def: D('prod_city_bicycle'), author: promise.p, attests: new Set(['a', 'b']), born: day }); }
     }
 
     // governance (§6): the pool hands the pooled road-work hours to the person who organises the repair

@@ -216,6 +216,34 @@ export function views(node) {
         ...(kind !== 'swap' ? { holding: e.body.holding, name: ph?.title || null, units: e.body.units, obligation: !!ph?.obligation, in_stock: st().S.stock?.get(e.body.holding)?.get(node.identity.id) || 0 } : {}) });
     },
     async llm() { const c = llmConfig(node.home); const h = await llmHealth(c); return { url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: h }; },
+    // projects (Projects repo promises): lead, backers and what they brought (project effort = work hours), deliveries
+    projects() {
+      const { S, catalog } = st();
+      const asOf = S.as_of;
+      const out = [];
+      for (const h of S.holdings.values()) {
+        if (h.gsp !== 'promise' || !(h.def.repo === 'projects' || h.def.raw?.promise)) continue;
+        const pr = h.def.raw?.promise || {}, dd = pr.delivers ? catalog.resolve(pr.delivers) : null;
+        const value = S.market.get(h.def.id)?.value || h.def.ref_value || 0;
+        const o = [...S.offers.values()].find(x => x.holding === h.id && x.seller === h.author && x.open && x.expires_at >= asOf) || null;
+        const backers = [...(h.paid_with || new Map())].map(([id, legs]) => ({ id, legs }));
+        for (const [id] of h.owners) if (id !== h.author && !String(id).startsWith('pool:') && !backers.some(b => b.id === id)) backers.push({ id, legs: [] });
+        for (const d of h.delivered || []) if (!backers.some(b => b.id === d.to)) backers.push({ id: d.to, legs: [] });
+        const rows = backers.map(b => {
+          const paid = b.legs.map(l => { const x = S.holdings.get(l.holding); return { holding: l.holding, def: x?.def.id, name: x?.title || l.holding.slice(0, 8), units: l.units, effort: (x?.def.voucher || x?.def.raw?.voucher) === 'project_effort' }; });
+          const got = (h.delivered || []).filter(d => d.to === b.id).map(d => ({ holding: d.holding, name: d.name, units: d.units, at: d.at }));
+          const units = (h.owners.get(b.id) || 0) + got.reduce((a, g) => a + g.units, 0) / Math.max(1, pr.units_per_share || 1);
+          return { id: b.id, units: Math.round(units * 100) / 100, paid, got };
+        });
+        const shares = rows.reduce((a, r) => a + r.units, 0);
+        out.push({ id: h.id, title: h.title, def: h.def.id, def_name: h.def.name, lead: h.author, region: h.region, at: h.at, deliver_by: h.deliver_by || null,
+          status: h.fulfilled ? 'delivered' : h.defaulted ? 'defaulted' : o ? 'funding' : 'in progress', fulfilled: h.fulfilled || null,
+          delivers: dd ? { def: dd.id, name: dd.name, per_share: pr.units_per_share || 1 } : null, share_value: value, funding: h.def.raw?.funding || null, raised: Math.round(shares * (h.def.raw?.funding?.unit_price || h.def.ref_value || value)),
+          offer: o ? { id: o.id, units_left: o.units_left, want: o.want, expires_at: o.expires_at } : null, backers: rows,
+          effort_hours: rows.reduce((a, r) => a + r.paid.filter(x => x.effort).reduce((y, x) => y + x.units, 0), 0) });
+      }
+      return plain(out.sort((a, b) => (a.at < b.at ? 1 : -1)));
+    },
     proposals() {
       const { S } = st();
       return plain([...S.proposals.values()].map(p => ({ ...p, live: tally(p, S.rules.governance), votes: [...p.votes].map(([who, v]) => ({ who, ...v })) })));
@@ -264,6 +292,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/histogram') return send(200, V.histogram(q));
         if (p === '/api/barter') return send(200, V.barter(q));
         if (p === '/api/proposals') return send(200, V.proposals());
+        if (p === '/api/projects') return send(200, V.projects());
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/network') return send(200, V.network());
         if (p === '/api/llm') return send(200, await V.llm());

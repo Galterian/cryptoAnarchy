@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
@@ -173,7 +173,7 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(oblig(S, st.id).length === 1, 'every member gets the package');
   const log = S.package_log.filter(x => x.month === '2027-02');
   ok(log.length === 4 && log.filter(x => x.got.some(g => g.def === 'good_bread_loaf' && g.units === 2)).length === 3 && units(S, bread, POOL) === 0, 'bread comes out of the common pool, 2 each while it lasts');
-  ok(log.filter(x => x.short.length).length === 1, 'the member the pool could not serve is recorded as short');
+  ok(log.filter(x => x.short.length).length === 0 && log.find(x => x.person === c.id)?.share < 1 && log.find(x => x.person === c.id).reduced[0]?.units === 2, 'cveta holds 14 loaves, far over the average: her package share is cut (wealth), so nobody is short');
   const give = w.emit('ana', 'give', { holding: oa.id, units: 1, to: b.id });
   const offer = w.emit('ana', 'offer', { holding: oa.id, units: 1, want: [{ def: G('good_eggs_dozen'), units: 1 }] });
   const burn = w.emit('ana', 'burn', { holding: oa.id, units: 1 });
@@ -547,7 +547,100 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   ok(fixed.length === 2 && node.state().events.length === 6 && !fs.existsSync(path.join(home, 'inbox')), 'the demo file is untouched: sandbox acts stay in memory');
   let threw = ''; try { node.actAs('z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'); } catch (e) { threw = e.message; }
   ok(/no key/.test(threw), 'no playing as someone the demo has no key for');
+  // the demo people answer: the nearest member holding what an offer wants takes it, signed with their demo key
+  node.actAs(null);
+  const eggs = node.act('gsp_register', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 4 });
+  const o1 = node.act('offer', { holding: eggs.event._hash, units: 1, want: [{ def: { repo: 'goods', id: 'good_bread_loaf' }, units: 2 }] });
+  let T = node.state().S;
+  ok(o1.applied && o1.answered?.by === ana.id && (T.holdings.get(r1.event._hash).owners.get(me) || 0) === 2 && (T.holdings.get(eggs.event._hash).owners.get(ana.id) || 0) === 1 && !T.offers.get(o1.event._hash).open,
+    `my offer: ana holds bread, takes my eggs and hands over 2 loaves (${JSON.stringify(o1.answered)})`);
+  const o2 = node.act('offer', { holding: eggs.event._hash, units: 3, want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 1 }] });
+  const o3 = node.act('offer', { holding: eggs.event._hash, units: 1, want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 1 }] });
+  ok(o2.applied && !o2.answered && /free units/.test(o3.why), 'nobody holds honey: the offer stays open and its eggs are reserved');
+  node.actAs(ana.id);
+  const wBad = node.act('offer_withdraw', { offer: o2.event._hash });
+  node.actAs(null);
+  const wOk = node.act('offer_withdraw', { offer: o2.event._hash }), wAgain = node.act('offer_withdraw', { offer: o2.event._hash });
+  const g = node.act('give', { holding: eggs.event._hash, units: 3, to: bo.id });
+  ok(/only the seller/.test(wBad.why) && wOk.applied && /closed/.test(wAgain.why) && g.applied, `withdrawn by its seller only, once; the eggs are free again (${wBad.why} / ${wAgain.why} / ${g.why})`);
+  const e2 = node.act('gsp_register', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 1 });
+  const o4 = node.act('offer', { holding: e2.event._hash, units: 1, want: [{ def: { repo: 'goods', id: 'good_bread_loaf' }, units: 3 }] });
+  ok(o4.applied && !o4.answered && o4.unanswered === 'unfair' && node.state().S.offers.get(o4.event._hash).open, `3 loaves (750) for eggs (600): over the tolerance, ana says no (${o4.unanswered})`);
   fs.rmSync(home, { recursive: true, force: true });
+}
+
+// 14. every rating change has its reason: which proposal was voted on (and when), whose proposal passed
+{
+  const { w, a, b, c, fold } = setup();
+  const pr = w.emit('ana', 'proposal', { kind: 'text', title: 'A Saturday market day', text: 'Every Saturday.', vote_days: 2 }, { loc: SOF });
+  w.emit('boris', 'vote', { proposal: pr._h, value: 4 }, { loc: SOF, other_parent: pr._h });
+  w.emit('cveta', 'vote', { proposal: pr._h, value: -2, comment: 'too often' }, { loc: SOF, other_parent: pr._h });
+  w.emit('station', 'vote', { proposal: pr._h, value: 5 }, { loc: SOF, other_parent: pr._h });
+  w.days(3);
+  w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 1 }, { loc: SOF });
+  const S = fold();
+  const lb = S.ratings.view(b.id).log.filter(x => x.param === 'governance'), la = S.ratings.view(a.id).log.filter(x => x.param === 'governance');
+  ok(lb.length === 1 && lb[0].proposal === pr._h && /voted \+4 on “A Saturday market day”/.test(lb[0].reason) && lb[0].at && lb[0].event, `a vote: its proposal, its value, when (${JSON.stringify(lb[0])})`);
+  ok(/voted -2/.test(S.ratings.view(c.id).log.find(x => x.param === 'governance')?.reason || ''), 'a minus vote is a reason too');
+  ok(S.proposals.get(pr._h).status === 'passed' && (la.length === 1 && la[0].proposal === pr._h && /my proposal passed: “A Saturday market day”/.test(la[0].reason) && la[0].at && !la[0].event), `a passed proposal: stamped with when it closed (${S.proposals.get(pr._h).status}, ${JSON.stringify(la)})`);
+  ok(Math.abs(S.ratings.view(b.id).points.governance - lb.reduce((x, y) => x + y.delta, 0)) < 1e-9, 'the points are the sum of the reasons');
+}
+
+// 15. vouchers expire unless bartered: into the common pool, the previous holder delivers what the pool hands out
+{
+  const { w, a, b, c, fold } = setup();
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 3 }, { loc: SOF })._h;
+  const eggs = w.emit('boris', 'gsp_register', { def: G('good_eggs_dozen'), units: 2 }, { loc: SOF })._h;
+  const off = w.emit('ana', 'offer', { holding: honey, units: 1, want: [{ def: G('good_eggs_dozen'), units: 2 }] });
+  w.days(20);
+  w.emit('boris', 'accept', { offer: off._h, units: 1, give: [{ holding: eggs, units: 2 }] }, { other_parent: off._h });
+  const off2 = w.emit('ana', 'offer', { holding: honey, units: 2, want: [{ def: G('good_eggs_dozen'), units: 2 }] });
+  let S = fold();
+  const ex = expiresAt(S, S.holdings.get(honey), a.id), exB = expiresAt(S, S.holdings.get(honey), b.id);
+  ok(ex && exB && exB - ex >= 19 * 86400000, `bartered units start a new clock: ana's honey expires ${new Date(ex).toISOString().slice(0, 10)}, boris's ${new Date(exB).toISOString().slice(0, 10)}`);
+  w.days(11);
+  w.emit('cveta', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  S = fold();
+  ok(units(S, honey, a.id) === 0 && units(S, honey, POOL) === 2 && units(S, honey, b.id) === 1, 'after 30 days ana\'s 2 unbartered jars are in the common pool; boris\'s bartered one is still his');
+  ok(!S.offers.get(off2._h).open && S.offers.get(off2._h).closed === 'voucher expired', 'her open offer on them closed');
+  ok(S.notices.some(n => n.to === a.id && n.kind === 'voucher_expired' && n.units === 2) && units(S, eggs, a.id) === 2, 'she is told; the eggs she got by barter on day 20 are still hers');
+  const cb = w.emit('cveta', 'gsp_register', { def: G('good_bread_loaf'), units: 5 }, { loc: SOF })._h;
+  const sw = w.emit('cveta', 'swap', { give: [{ holding: cb, units: 5 }], want: [{ def: G('good_honey_jar'), units: 1 }], pool: POOL }, { loc: SOF });
+  S = fold();
+  const d = [...(S.deliveries?.values() || [])].find(x => x.kind === 'pool_expired');
+  ok(!why(S, sw) && units(S, honey, c.id) === 1 && d?.from === a.id && d.to === c.id && d.units === 1 && d.status === 'owed', `the pool swaps a jar to cveta: ana, its previous holder, owes the delivery (${why(S, sw)})`);
+  const ok2 = w.emit('cveta', 'courier', { delivery: d.id, status: 'delivered' }, { loc: SOF });
+  S = fold();
+  ok(!why(S, ok2) && S.deliveries.get(d.id).status === 'delivered', 'cveta confirms it came');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 16. wealth: the richer get exponentially less of the package, a smaller barter tolerance, and greedy for hoarding
+{
+  const { w, a, b, c, st, fold } = setup();
+  w.emit('cveta', 'gsp_register', { def: G('good_bicycle'), units: 4 });                                  // 20000
+  const bread = w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 20 })._h;
+  w.emit('boris', 'give', { holding: bread, units: 12, to: POOL });                                       // boris keeps 2000
+  w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 2 });                                // 1200
+  const prop = w.emit('ana', 'proposal', { kind: 'monthly_package', region: 'BG-22', vote_days: 2, items: [{ def: G('good_bread_loaf'), units: 2 }] });
+  for (const n of ['boris', 'cveta', 'station']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  w.days(28);
+  let S = fold();
+  const L = (id) => S.package_log.find(x => x.person === id && x.month === '2027-02');
+  ok(S.wealth?.mean > 0 && L(a.id)?.got[0]?.units === 2 && !L(a.id).share, `ana, under the average (${S.wealth?.mean}), gets the whole package`);
+  ok(L(c.id)?.share < 0.25 && L(c.id).reduced[0]?.units === 2 && !L(c.id).got.length && Math.abs(wealthShare(S, c.id) - L(c.id).share) < 0.001, `cveta, 3.4× the average, gets ${L(c.id)?.share} of it: no bread`);
+  ok(S.ratings.view(c.id).log.some(x => x.param === 'greedy' && /the members' average/.test(x.reason)) && !S.ratings.view(a.id).log.some(x => x.param === 'greedy'), 'holding over twice the average raises greedy; ana not');
+  // the same deal, 9.6 % in the taker's favour: within ana's ±15 %, over cveta's (±15 % × her share)
+  const k = w.emit('boris', 'gsp_register', { def: G('good_ketchup'), units: 2 })._h;
+  const o1 = w.emit('boris', 'offer', { holding: k, units: 1, want: [{ def: G('svc_cooking_hour'), units: 1 }] });
+  const o2 = w.emit('boris', 'offer', { holding: k, units: 1, want: [{ def: G('svc_cooking_hour'), units: 1 }] });
+  const ca = w.emit('ana', 'gsp_register', { def: G('svc_cooking_hour'), units: 1 })._h, cc = w.emit('cveta', 'gsp_register', { def: G('svc_cooking_hour'), units: 1 })._h;
+  const t1 = w.emit('ana', 'accept', { offer: o1._h, units: 1, give: [{ holding: ca, units: 1 }] }, { other_parent: o1._h });
+  const t2 = w.emit('cveta', 'accept', { offer: o2._h, units: 1, give: [{ holding: cc, units: 1 }] }, { other_parent: o2._h });
+  S = fold();
+  ok(!why(S, t1) && !why(S, t2) && !S.trades.get(t1._h).greedy_buyer && S.trades.get(t2._h).greedy_buyer, 'ana takes it fairly; cveta, rich, is marked greedy for the same deal');
+  ok(S.ratings.view(c.id).log.some(x => x.param === 'greedy' && /took 15\.00 gL for 13\.69 gL/.test(x.reason) && x.trade === t2._h), 'with the reason and the trade');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

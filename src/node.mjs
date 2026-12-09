@@ -97,8 +97,8 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     if (id && !demoIdentity(id)) throw Object.assign(new Error('demo: no key for that person'), { status: 400 });
     actor = id || null;
   }
-  function sandboxAct(type, body, { other_parent, loc }) {
-    const who = actor || identity.id, signer = demoIdentity(who), cur = state();
+  function sandboxSign(who, type, body, { other_parent, loc } = {}) {
+    const signer = demoIdentity(who), cur = state();
     const strip = ({ _hash, ...e }) => e;
     const mine = cur.events.filter(e => e.author === who).sort((a, b) => a.seq - b.seq);
     const prof = cur.profiles.get(who);
@@ -108,7 +108,42 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     sandbox.push(event);
     invalidate();
     const h = eventHash(event), rej = state().S.rejected.find(r => r.hash === h);
-    return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '', sandbox: true };
+    return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '' };
+  }
+  // The demo people answer a sandbox offer: the nearest member who holds what it wants (for all its units; a gift:
+  // the nearest member, one bundle) takes it, signed with their demo key — if it is fair for them: what they hand over
+  // is worth at most the barter tolerance more than what they get (market values). A rejected try is dropped.
+  function demoAnswer(offerHash) {
+    const { S, profiles: P } = state(), o = S.offers.get(offerHash);
+    if (!o?.open || !keySeed) return null;
+    const me = P.get(o.seller), dist = (p) => (me?.home && p?.home ? Math.hypot(p.home.lat - me.home.lat, p.home.lon - me.home.lon) : 9);
+    const per = o.per || 1, bundles = o.want ? o.units_left : per;
+    const val = (def) => S.market.get(def)?.value || 0, tol = 1 + (Number(S.rules?.trade?.barter_tolerance_pct) || 15) / 100;
+    if (o.want && o.want.reduce((a, w) => a + val(w.def) * (w.units * bundles) / per, 0) > tol * val(o.def) * bundles) return { unfair: true };
+    // free units: what is not already promised in the person's own open offers
+    const offered = new Map();
+    for (const x of S.offers.values()) if (x.open) offered.set(`${x.seller}|${x.holding}`, (offered.get(`${x.seller}|${x.holding}`) || 0) + x.units_left);
+    const held = (id, def) => [...S.holdings.values()].filter(h => !h.revoked && h.def.id === def).map(h => ({ holding: h.id, units: (h.owners.get(id) || 0) - (offered.get(`${id}|${h.id}`) || 0) })).filter(x => x.units > 0);
+    const cands = [...S.persons.values()].filter(p => p.start_paid && !p.left).map(p => p.id).filter(id => id !== o.seller && id !== identity.id && (!o.to || o.to === id) && demoIdentity(id))
+      .map(id => {
+        if (!o.want) return { id, give: [] };
+        const give = [];
+        for (const w of o.want) { let need = (w.units * bundles) / per; for (const h of held(id, w.def)) { if (need <= 0) break; const n = Math.min(need, h.units); give.push({ holding: h.holding, units: n }); need -= n; } if (need > 0) return null; }
+        return { id, give };
+      }).filter(Boolean).sort((a, b) => dist(P.get(a.id)) - dist(P.get(b.id)));
+    for (const c of cands.slice(0, 4)) {
+      const r = sandboxSign(c.id, 'accept', { offer: offerHash, units: bundles, ...(c.give.length ? { give: c.give } : {}) }, { other_parent: offerHash });
+      if (r.applied) return { by: c.id, name: P.get(c.id)?.handle || c.id, units: bundles, event: r.event._hash };
+      if (process.env.CA_DEBUG) console.error('demoAnswer', c.id.slice(0, 10), r.why);
+      sandbox.pop();
+      invalidate();
+    }
+    return null;
+  }
+  function sandboxAct(type, body, { other_parent, loc }) {
+    const r = sandboxSign(actor || identity.id, type, body, { other_parent, loc });
+    const answered = type === 'offer' && r.applied ? demoAnswer(r.event._hash) : null;
+    return { ...r, sandbox: true, ...(answered?.by ? { answered } : answered?.unfair ? { unanswered: 'unfair' } : {}) };
   }
 
   function act(type, body = {}, { other_parent, loc, author } = {}) {

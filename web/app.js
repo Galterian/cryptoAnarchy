@@ -123,7 +123,7 @@ const groupOfDef = (id) => S.catalogById?.get(id)?.group || 'Other';
 
 // ---- tabs ----
 const loaded = {};
-const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, governance: renderGovernanceTab, network: renderNetwork };
+const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, projects: renderProjects, governance: renderGovernanceTab, network: renderNetwork };
 function showTab() {
   const t = (location.hash || '#wallet').slice(1);
   const name = RENDER[t] ? t : 'wallet';
@@ -153,6 +153,49 @@ async function boot() {
   $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
   $('#myid').title = me.id;
   showTab();
+}
+
+// =============================================================================================== projects
+// Every project (a promise in the Projects repo): who leads it, its backers and what each brought — materials and
+// project work hours (project effort vouchers) — what it delivers per share, its deliveries, and its supply chain.
+async function renderProjects() {
+  const list = await api('projects');
+  const B = isBarter();
+  const flag = { delivered: 'passed', funding: 'fresh', 'in progress': 'yellow', defaulted: 'red' };
+  $('#projCards').innerHTML = [
+    ['Projects', `<span class="v big">${list.length}</span>`],
+    ['Funding now', `<span class="v">${list.filter(p => p.status === 'funding').length}</span>`],
+    ['Delivered', `<span class="v">${list.filter(p => p.status === 'delivered').length}</span>`],
+    ['Backers', `<span class="v">${new Set(list.flatMap(p => p.backers.map(b => b.id))).size}</span>`],
+    ['Project work', `<span class="v">${list.reduce((a, p) => a + p.effort_hours, 0)} h</span> <span class="muted small">project effort vouchers brought by backers</span>`],
+  ].map(([k, v]) => `<div class="card"><div class="k">${k}</div>${v}</div>`).join('');
+  $('#projects').innerHTML = list.length ? list.map(p => {
+    const pct = p.funding?.target ? Math.min(100, Math.round((100 * p.raised) / p.funding.target)) : null;
+    return `<div class="prop proj">
+      <div class="row"><span class="flag ${flag[p.status] || 'fresh'}">${esc(p.status)}</span><span class="title">${esc(p.title)}</span>
+        <span class="muted small">${esc(p.def_name)} · led by ${who(p.lead)} · ${esc(p.region || '')} · since ${day(p.at)}${p.deliver_by ? ` · deliver by ${day(p.deliver_by)}` : ''}</span>
+        <span style="margin-left:auto"></span><button class="small chain" data-tree="${esc(p.id)}" title="what it delivered and everything that went into it: parts, raw materials, work hours, hops">supply chain</button>
+        ${p.offer && B ? `<button class="small" data-backproj="${esc(p.id)}" title="take a share: the form is filled with what the project asks for">back it</button>` : ''}</div>
+      <div class="kv">
+        <span class="k">delivers</span><span>${p.delivers ? `${esc(p.delivers.name)} ×${p.delivers.per_share} per share` : '—'} <span class="muted small">a share ≈ ${glb(p.share_value)}</span></span>
+        <span class="k">backers</span><div class="vote-row"><div class="bar pass"><i style="width:${pct ?? Math.min(100, p.backers.length * 10)}%"></i></div><span class="mono">${p.backers.length}${p.funding?.min_backers ? ` / min ${p.funding.min_backers}` : ''}${pct !== null ? ` · ${pct} % of ${glb(p.funding.target)}` : ''}</span></div>
+        ${p.offer ? `<span class="k">asks per share</span><span>${(p.offer.want || []).map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ') || 'a gift'} <span class="muted small">${p.offer.units_left} share${p.offer.units_left === 1 ? '' : 's'} left · until ${day(p.offer.expires_at)}</span></span>` : ''}
+      </div>
+      ${p.backers.length ? `<details ${p.backers.length <= 6 ? 'open' : ''}><summary class="small muted">what the backers brought (${p.effort_hours} h of project work)</summary>${table([
+        { h: 'backer', f: b => who(b.id) },
+        { h: 'shares', n: 1, f: b => b.units },
+        { h: 'brought', f: b => b.paid.map(x => `${x.effort ? '<span class="flag fresh" title="a project effort voucher: their own work hours">work</span> ' : ''}<a class="trace" data-tree="${esc(x.holding)}">${esc(x.name)}</a> ×${x.units}`).join(' · ') || '—' },
+        { h: 'got', f: b => b.got.map(g => `<a class="trace" data-tree="${esc(g.holding)}">${esc(g.name)}</a> ×${g.units} <span class="muted small">${day(g.at)}</span>`).join(' · ') || '<span class="muted small">not yet</span>' },
+      ], p.backers, 'no backers')}</details>` : '<div class="empty">no backers yet</div>'}
+    </div>`;
+  }).join('') : '<div class="empty">no projects yet — register one from the Projects repo (gsp_register) and offer its shares</div>';
+  onData('backproj', b => {
+    const p = list.find(x => x.id === b.dataset.backproj);
+    const mine = (actWallet().holdings || []).filter(h => h.units > 0);
+    const give = [];
+    for (const x of p.offer.want || []) { let n = x.units; for (const h of mine.filter(h => h.def === x.def)) { if (n <= 0) break; const u = Math.min(n, h.units); give.push({ holding: h.id, units: u }); n -= u; } if (n > 0) give.push({ holding: '', units: n }); }
+    prefill('accept', { offer: p.offer.id, units: 1, give });
+  });
 }
 
 // =============================================================================================== wallet
@@ -189,6 +232,8 @@ async function drawWallet(id) {
   $('#walletCards').innerHTML = (B ? [
     ['Vouchers', `<span class="v big">${vouchers.length}</span> <span class="muted small">${vouchers.reduce((a, h) => a + h.units, 0)} units</span>`],
     ['Measured value', `<span class="v">${glb(measured) || '—'}</span>`],
+    ['Wealth share', w.wealth?.mean ? `<span class="v ${w.wealth.share < 1 ? 'err' : ''}" title="at or under the members' average you get the whole monthly package and the full barter tolerance; above it both halve for every average more">${Math.round(w.wealth.share * 100)} %</span> <span class="muted small">vs average ${glb(w.wealth.mean)} (${esc(w.wealth.month)}) · tolerance ±${w.wealth.tolerance_pct} %</span>` : '<span class="v">100 %</span> <span class="muted small">measured at the first month close</span>'],
+    ['Expiring next', (w.expiring || []).length ? `<div class="small">${w.expiring.slice(0, 3).map(x => `<div><span class="mono ${Date.parse(x.at) - Date.parse(S.state.as_of) < 7 * DAY ? 'err' : 'muted'}">${day(x.at)}</span> ${esc(x.name)} ×${x.units}</div>`).join('')}</div><div class="muted small">unbartered vouchers go to the common pool${(w.expired || []).length ? ` · ${w.expired.length} expired so far` : ''}</div>` : '<span class="v">—</span>'],
     ['Barter rings', `<span class="v">${(w.rings || []).filter(r => r.status === 'done').length} done · ${(w.rings || []).filter(r => r.status === 'open').length} open</span>`],
     ...common,
   ] : [
@@ -248,7 +293,7 @@ async function drawWallet(id) {
   const pk = w.package || {}, cur = pk.current;
   $('#package').innerHTML = (cur ? `<div class="small">${cur.items.map(x => `<div>${x.obligation ? '<span class="flag yellow">owe</span>' : '<span class="flag fresh">get</span>'} ${esc(defName(x.def.id || x.def))} ×${x.units} ${glb(valueOf(x.def.id || x.def) * x.units)}</div>`).join('')}</div>
     <div class="muted small">${cur.proposal ? `voted by proposal ${shortHash(cur.proposal)} from ${day(cur.from)}` : 'the default in the rules'}</div>` : '<div class="empty">no package voted yet — propose one (proposal, kind monthly_package)</div>')
-    + ((pk.log || []).length ? `<details class="small"><summary class="muted">received (${pk.log.length} months)</summary>${[...pk.log].reverse().map(x => `<div>${esc(x.month)}: ${x.got.map(g => `${esc(defName(g.def))} ×${g.units}${g.obligation ? ' (owed)' : ''}`).join(', ') || '—'}${x.short.length ? ` <span class="flag red">short</span> ${x.short.map(s => `${esc(defName(s.def))} ×${s.units}`).join(', ')}` : ''}</div>`).join('')}</details>` : '');
+    + ((pk.log || []).length ? `<details class="small"><summary class="muted">received (${pk.log.length} months)</summary>${[...pk.log].reverse().map(x => `<div>${esc(x.month)}${x.share ? ` <span class="muted" title="cut by wealth: over the members’ average">(share ${Math.round(x.share * 100)} %)</span>` : ""}: ${x.got.map(g => `${esc(defName(g.def))} ×${g.units}${g.obligation ? ' (owed)' : ''}`).join(', ') || '—'}${x.short.length ? ` <span class="flag red">short</span> ${x.short.map(s => `${esc(defName(s.def))} ×${s.units}`).join(', ')}` : ''}</div>`).join('')}</details>` : '');
   $('#redemptions').innerHTML = `<div class="scroll short">${table([
     { h: 'when', f: r => day(r.at) },
     { h: 'voucher', f: r => `${esc(defName(r.def))} ×${r.units} ${glb(r.value)}` },
@@ -256,16 +301,30 @@ async function drawWallet(id) {
     { h: 'where / with', f: r => (r.station ? `at ${who(r.station)}` : r.provider ? `from ${who(r.provider)}` : '—') },
   ], [...(w.redemptions || [])].reverse(), 'nothing used yet', { group: r => groupOfDef(r.def) })}</div>`;
 
-  const r = w.ratings || {};
-  const RATING_HELP = { social: 'gifts to people: points bound to their gL value', common_good: 'gifts to the common pool, pool projects', infrastructure: 'infrastructure effort (road-work hours …) given to the pool: 1.5 points per labour hour of value', governance: 'votes, passed proposals, elected officers' };
+  const r = w.ratings || {}, pts = r.points || {};
+  const RATING_HELP = { trade: 'stars the other side gave after a trade (1..5, starting from a prior)', promise: 'promises kept vs broken: deliveries, projects fulfilled, services done', social: 'gifts to people: points bound to their gL value', common_good: 'gifts to the common pool, pool projects', infrastructure: 'infrastructure effort (road-work hours …) given to the pool: 1.5 points per labour hour of value', governance: 'votes, passed proposals, elected officers', disputes: 'taking part in and resolving disputes', greedy: 'lopsided barters, hoards, large raw-material holdings (counts against you)', honesty: 'forks, upheld disputes, fake attests or vouches (counts against you)', aggression: 'upheld violence disputes (counts against you)' };
+  const HOW = { trade: () => `${pts.rated || 0} ratings, ${pts.rated ? Math.round((pts.stars / pts.rated) * 10) / 10 : '—'} ★ on average`, promise: () => `${Math.round((pts.promise_kept || 0) * 10) / 10} kept, ${Math.round((pts.promise_broken || 0) * 10) / 10} broken → (kept + 1) / (all + 2)`,
+    social: () => `${Math.round((pts.social || 0) * 100) / 100} points → 100 · (1 − e^(−points/10))`, common_good: () => `${Math.round((pts.common_good || 0) * 100) / 100} points → 100 · (1 − e^(−points/10))`, infrastructure: () => `${Math.round((pts.infrastructure || 0) * 100) / 100} points → 100 · (1 − e^(−points/10))`,
+    governance: () => `${Math.round((pts.governance || 0) * 100) / 100} points → 100 · (1 − e^(−points/5))`, disputes: () => `${Math.round((pts.disputes || 0) * 100) / 100} points → 100 · (1 − e^(−points/5))` };
   const params = ['trade', 'promise', 'social', 'common_good', 'infrastructure', 'governance', 'disputes', 'greedy', 'honesty', 'aggression'];
   const NEG = new Set(['greedy', 'aggression']);
+  const log = r.log || [];
+  const why = (p) => log.filter(x => x.param === p).reverse();
   $('#ratings').innerHTML = `<div class="kv">${params.map(p => {
-    const v = Number(r[p] || 0);
+    const v = Number(r[p] || 0), n = why(p).length;
     const pct = Math.max(0, Math.min(100, Math.abs(v)));
-    return `<span class="k" title="${esc(RATING_HELP[p] || '')}">${p.replace('_', ' ')}</span><div class="vote-row"><div class="bar ${NEG.has(p) || v < 0 ? 'neg' : ''}"><i style="width:${pct}%"></i></div><span class="mono">${Math.round(v * 10) / 10}</span></div>`;
-  }).join('')}<span class="k">score</span><b>${r.score ?? '—'}</b><span class="k">voting power</span><b>${r.voting_power ?? '—'}</b></div>
-  ${(r.log || []).length ? `<details class="small"><summary class="muted">last changes (${r.log.length})</summary>${r.log.slice(-15).reverse().map(x => `<div>${esc(x.param)} ${x.delta > 0 ? '+' : ''}${x.delta} — ${esc(x.reason)}</div>`).join('')}</details>` : ''}`;
+    return `<span class="k" title="${esc(RATING_HELP[p] || '')}">${p.replace('_', ' ')}</span><div class="vote-row rparam${S.ratingOpen === p ? ' open' : ''}" data-rwhy="${p}" title="${n ? `click: the ${n} reason${n === 1 ? '' : 's'}` : 'no changes yet'}"><div class="bar ${NEG.has(p) || v < 0 ? 'neg' : ''}"><i style="width:${pct}%"></i></div><span class="mono">${Math.round(v * 10) / 10}</span><span class="muted small">${n ? `${n} ▸` : ''}</span></div>`;
+  }).join('')}<span class="k">score</span><b>${r.score ?? '—'}</b><span class="k">voting power</span><b>${r.voting_power ?? '—'}</b></div><div id="ratingWhy"></div>`;
+  const drawWhy = () => {
+    const p = S.ratingOpen, box = $('#ratingWhy');
+    $$('#ratings .rparam').forEach(x => x.classList.toggle('open', x.dataset.rwhy === p));
+    if (!p) { box.innerHTML = ''; return; }
+    const rows = why(p);
+    box.innerHTML = `<div class="ratingwhy"><div class="row"><b>${esc(p.replace('_', ' '))}</b> <span class="muted small">${esc(RATING_HELP[p] || '')}${HOW[p] ? ` · ${esc(HOW[p]())}` : ''}</span> <button class="small" data-rwhy="">×</button></div>
+      ${rows.length ? `<div class="scroll short">${rows.map(x => `<div class="small"><span class="mono muted">${day(x.at)}</span> <span class="mono ${x.delta < 0 || (NEG.has(p) && x.delta > 0) ? 'err' : 'ok'}">${x.stars ? `★${x.stars}` : `${x.delta > 0 ? '+' : ''}${x.delta}`}</span> ${esc(x.reason)}${x.proposal ? ` <a class="trace" data-goprop="${esc(x.proposal)}" title="open it in Governance">proposal ↗</a>` : ''}${x.by ? ` <span class="muted">by ${who(x.by)}</span>` : ''}</div>`).join('')}</div>` : '<div class="empty">nothing has changed this Param yet</div>'}</div>`;
+  };
+  onData('rwhy', b => { S.ratingOpen = b.dataset.rwhy && S.ratingOpen !== b.dataset.rwhy ? b.dataset.rwhy : null; drawWhy(); });
+  drawWhy();
 
   const notices = [...(w.notices || [])].reverse();
   $('#notices').innerHTML = `<div class="scroll short">${notices.length ? notices.slice(0, 60).map(n => `<div class="small">${day(n.at)} <span class="flag ${n.kind === 'yellow_flag' ? 'yellow' : 'fresh'}">${esc(n.kind.replace(/_/g, ' '))}</span> ${n.amount !== undefined ? gl(n.amount) : ''} ${n.expires_at ? `<span class="muted">expires ${day(n.expires_at)}</span>` : ''} ${n.text ? esc(n.text) : ''}</div>`).join('') : '<div class="empty">no notices</div>'}${(w.debts || []).length ? `<h3>Debts</h3>${w.debts.map(d => `<div class="err small">${d.amount !== undefined ? gl(d.amount) : `${d.units} units`} to ${who(d.pool || d.to)} (${shortHash(d.holding)})</div>`).join('')}` : ''}</div>`;
@@ -276,7 +335,9 @@ async function drawWallet(id) {
     B ? { h: 'in exchange', f: o => (o.want ? o.want.map(x => `${x.units}× ${esc(defName(x.def))} ${glb(valueOf(x.def) * x.units)}`).join(' + ') : '<span class="flag passed">gift</span>') }
       : { h: 'price', n: 1, f: o => gl(o.price) },
     { h: 'expires', f: o => day(o.expires_at) },
+    { h: '', f: o => `<button class="small" data-withdraw="${esc(o.id)}" title="close the offer: its units are free again">withdraw</button>` },
   ], (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of), 'no open offers', { group: o => groupOfDef(o.def) })}</div>`;
+  onData('withdraw', b => submitAct('offer_withdraw', { offer: b.dataset.withdraw }, undefined, $('#actResult')));
 
   const sug = id ? [] : (S.me.suggestions || []);
   $('#suggestions').innerHTML = sug.length ? table([
@@ -318,6 +379,7 @@ const ACTS = {
   accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
     fields: () => [['offer', 'offer (hash)'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives'], ...(isBarter() ? [['deliver', 'online: the goods of both sides are delivered (courier or by hand)', 'check'], ['delivery_days', 'within days (retention)', 'int?']] : [])],
     body: f => ({ offer: f.offer, units: f.units, ...(f.give.length ? { give: f.give } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }), other: f => f.offer },
+  offer_withdraw: { help: 'Close one of my open offers: its units are free again (to offer, give or swap). The button in “My open offers” fills this in.', fields: () => [['offer', 'offer (hash)']], body: f => ({ offer: f.offer }) },
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (person id, group:… or pool:…)', 'text', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
@@ -408,7 +470,8 @@ async function submitAct(type, body, other_parent, out, loc) {
     const r = await post('act', { type, body, other_parent, ...(loc ? { loc } : {}) });
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
-    out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}`;
+    out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}${r.sandbox ? ' (sandbox)' : ''}`
+      + (r.answered ? ` — ${r.answered.name} took it (${r.answered.units} unit${r.answered.units === 1 ? '' : 's'}) and handed over what you asked for` : r.unanswered === 'unfair' ? ' — the demo members find it unfair (you ask more than ~15 % over what you give, at market values); it stays open' : type === 'offer' && r.sandbox && r.applied !== false ? ' — no demo member has that free to give; it stays open (try something common, e.g. bread or hours)' : '');
     if (['swap', 'redeem', 'pickup'].includes(type) && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
   } catch (e) {
@@ -670,16 +733,16 @@ function chainDiagram(t, c) {
       : n.project ? `project · delivered ${n.inputs.reduce((a, i) => a + (i.used_units || 0), 0)}${n.fulfilled ? ` on ${day(n.fulfilled)}` : ''}`
       : `${kind === 'raw' ? 'raw material' : esc(VOUCHER_LABEL[n.voucher] || n.voucher)} · ≈ ${gl(n.used_value ?? (n.value || 0) * n.units)}`;
     const lab = nd.labour.length ? `⚒ ${nd.labour.reduce((a, l) => a + (l.used_units || 0), 0)} h · ${nd.labour.map(l => l.issuer_name || '').filter(Boolean).join(', ')}` : '';
-    const link = n.voucher_radicle?.explorer;
-    s += `${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">` : ''}<g><title>${esc(n.name)} ×${n.used_units ?? n.units}${n.used_units != null && n.used_units !== n.units ? ` (of ${n.units})` : ''}
-by ${esc(who)} · ${esc(placeName(n.loc))} ${n.loc ? `${n.loc.lat}, ${n.loc.lon}` : ''} · ${esc(String(n.at).slice(0, 16).replace('T', ' '))}${nd.labour.map(l => `\nlabour: ${esc(l.name)} ×${l.used_units} (${esc(l.issuer_name || '')})`).join('')}${link ? '\nclick: the voucher on Radicle' : ''}</title>
+    const link = n.voucher_radicle?.explorer, open = nd.depth > 0 && n.holding;
+    s += `<g${open ? ` data-tree="${esc(n.holding)}" class="chainpart"` : ''}><title>${esc(n.name)} ×${n.used_units ?? n.units}${n.used_units != null && n.used_units !== n.units ? ` (of ${n.units})` : ''}
+by ${esc(who)} · ${esc(placeName(n.loc))} ${n.loc ? `${n.loc.lat}, ${n.loc.lon}` : ''} · ${esc(String(n.at).slice(0, 16).replace('T', ' '))}${nd.labour.map(l => `\nlabour: ${esc(l.name)} ×${l.used_units} (${esc(l.issuer_name || '')})`).join('')}${open ? '\nclick: its own supply chain' : ''}</title>
       <rect x="${x}" y="${y}" width="${BW}" height="${BH}" rx="7" fill="#242423" stroke="${col}" stroke-width="${nd.depth === 0 ? 2.5 : 1.2}"/>
       <rect x="${x}" y="${y}" width="6" height="${BH}" rx="3" fill="${col}"/>
       <text x="${x + 13}" y="${y + 17}" font-size="12.5" font-weight="600" fill="#f2f2ee">${esc(clip(n.name, 26))} <tspan fill="#aaa" font-weight="400">×${n.used_units ?? n.units}</tspan></text>
       <text x="${x + 13}" y="${y + 34}" font-size="11" fill="#bdbdb7">${esc(clip(`${who} · ${placeName(n.loc)} · ${when}`, 36))}</text>
       <text x="${x + 13}" y="${y + 51}" font-size="11" fill="${st ? (st.added < 0 ? '#e8795a' : '#6fcf8e') : '#c8c8c2'}">${esc(clip(valLine, 36))}</text>
       ${lab ? `<text x="${x + 13}" y="${y + 68}" font-size="10.5" fill="#9fb4c8">${esc(clip(lab, 38))}</text>` : ''}
-    </g>${link ? '</a>' : ''}`;
+    </g>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener"><title>the voucher on Radicle</title><text x="${x + BW - 8}" y="${y + 16}" text-anchor="end" font-size="11" fill="#7fb2e5">↗</text></a>` : ''}`;
   }
   return s + '</svg>';
 }
@@ -749,10 +812,16 @@ function radLinks(r, label) {
   if (!r?.explorer) return '';
   return `<a href="${esc(r.explorer)}" target="_blank" rel="noopener" title="${esc(`${r.rid} · ${r.branch} · ${r.path}`)}">${esc(label)}</a> <button class="small copy" data-copy="${esc(r.clone)}" title="${esc(r.clone)}">clone branch</button>`;
 }
-async function openTree(holding) {
+async function openTree(holding, { back = false } = {}) {
   const d = $('#treeDialog');
   try {
     const t = await api(`voucher/${encodeURIComponent(holding)}/tree`);
+    // a part clicked inside an open tree: remember where we came from
+    if (!d.open) S.treeStack = [];
+    else if (!back && S.treeAt && S.treeAt !== holding) S.treeStack.push(S.treeAt);
+    S.treeAt = holding;
+    $('#treeBack').classList.toggle('hidden', !S.treeStack.length);
+    $('#treeBack').onclick = () => { const prev = S.treeStack.pop(); if (prev) openTree(prev, { back: true }); };
     $('#treeTitle').textContent = t.name;
     const branch = t.voucher_radicle?.branch || t.steps.find(s => s.radicle)?.radicle.branch;
     $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.chain?.total_km ?? t.total_km} km of goods travel · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
@@ -862,6 +931,9 @@ async function renderMarket() {
   const wantV = (o) => (o.want || []).reduce((a, x) => a + (valueOf(x.def) || 0) * x.units, 0);
   const isGift = (o) => o.gift || (!o.want && o.price === 0);
   const greedy = (o) => !!o.want && wantV(o) > 1.15 * takeV(o);
+  // what the acting wallet is missing to take one bundle of an offer ('' = it can)
+  const have = new Map(); for (const h of actWallet().holdings || []) have.set(h.def, (have.get(h.def) || 0) + h.units);
+  const lacks = (o) => (o.want || []).filter(x => (have.get(x.def) || 0) < x.units).map(x => `${x.units - (have.get(x.def) || 0)}× ${defName(x.def)}`).join(', ');
   $('#onlySpecLabel').lastChild.textContent = B ? ' only lopsided barters (wants > 115 % of what it gives)' : ' only above value +10 %';
   const draw = () => {
     const q = $('#offerFilter').value.trim().toLowerCase();
@@ -877,7 +949,7 @@ async function renderMarket() {
           : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
         { h: 'expires', f: o => day(o.expires_at) },
-        { h: '', f: o => `<button class="small" data-take="${esc(o.id)}">take</button>` },
+        { h: '', f: o => { const miss = lacks(o); return o.seller === (S.actAs || S.me.id) ? '<span class="muted small">mine</span>' : `<button class="small${miss ? ' ghost' : ''}" data-take="${esc(o.id)}" title="${miss ? `you lack ${esc(miss)} — the form opens anyway` : 'take it: the form is filled with what you give'}">take</button>${miss ? `<div class="muted small">I lack ${esc(miss)}</div>` : ''}`; } },
       ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-barter' });
       onData('take', b => {
         const o = m.offers.find(x => x.id === b.dataset.take);
@@ -1385,7 +1457,7 @@ function renderGovernance(st, props) {
     const need = Math.max(quorum, p.min_votes || 0);
     const left = p.status === 'open' ? Math.max(0, (Date.parse(p.closes_at) - Date.parse(st.as_of)) / 864e5) : 0;
     const mine = votes.find(v => v.who === S.me.id);
-    return `<div class="prop">
+    return `<div class="prop" id="prop-${esc(p.id)}">
       <div class="row"><span class="flag ${esc(status)}">${esc(String(status).replace(/_/g, ' '))}</span><span class="title">${esc(p.body?.title || p.kind)}</span><span class="muted small">${esc(p.kind.replace(/_/g, ' '))} · ${esc(p.region || '')} · by ${who(p.author)} · ${day(p.at)} → ${day(p.closes_at)}${p.status === 'open' ? ` · <b>closes in ${left < 1 ? `${Math.round(left * 24)} h` : `${Math.round(left * 10) / 10} days`}</b>` : ''}</span></div>
       <div class="gov">
         <div class="kv">
@@ -1412,7 +1484,8 @@ function renderGovernance(st, props) {
         ${p.author === S.me.id ? '<span class="muted small">(your own proposal: you cannot vote on it)</span>' : ''}</div>` : ''}
     </div>`;
   }).join('') : '<div class="empty">no proposals yet — make one with “New proposal”</div>';
-  for (const f of $$('#proposals .voteform')) {
+  setTimeout(focusProp, 0);
+  for (const f of $('#proposals .voteform')) {
     const r = f.querySelector('input[type=range]'), out = f.querySelector('.vout');
     r.oninput = () => { f.querySelector('.vval').textContent = (r.value > 0 ? '+' : '') + r.value; };
     f.querySelector('.vbtn').onclick = async () => {
@@ -1432,6 +1505,16 @@ function renderGovernance(st, props) {
     : '<div class="empty">no elected officers</div>')
     + `<h3>Militia mandates</h3>${mand.length ? mand.map(m => `<div class="small"><span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span> ${esc(m.region || '')} ${day(m.from)} → ${day(m.until)} ${esc(m.purpose || '')}</div>`).join('') : '<div class="empty">no militia mandate — they are voted, temporary (1..30 days) and expire by themselves</div>'}`;
 }
+// a rating reason → its proposal in Governance
+function focusProp() {
+  const el = S.focusProp && document.getElementById(`prop-${S.focusProp}`);
+  if (!el) return;
+  S.focusProp = null;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('focus');
+  setTimeout(() => el.classList.remove('focus'), 2500);
+}
+onData('goprop', b => { S.focusProp = b.dataset.goprop; if (location.hash === '#governance' || loaded.governance) { location.hash = '#governance'; setTimeout(focusProp, 50); } else location.hash = '#governance'; });
 function renderRejected(st) {
   $('#rejected').innerHTML = table([
     { h: 'at', f: r => day(r.at) }, { h: 'type', f: r => esc(r.type) }, { h: 'author', f: r => who(r.author) }, { h: 'why', f: r => esc(r.why) },
