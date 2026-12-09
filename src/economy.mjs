@@ -33,6 +33,8 @@ const monthKey = (t) => iso(t).slice(0, 7);
 // the time being folded (an event's at, or a timer's): moveUnits stamps when a person got units. Set and cleared by
 // foldLedger only, so the fold stays pure.
 let NOW = null;
+// the state being folded, for moveUnits' rich-receiver rule (S.wealth of the last month close). Same lifetime as NOW.
+let FOLD = null;
 const barter = (R) => (R.trade?.settlement || 'lions') === 'barter';
 
 export function rulesData(rules) {
@@ -80,6 +82,7 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
 
   // ---- 2. fold ------------------------------------------------------------------------------------------------
   const ctx = { R, S, catalog, profiles, ratings, byHash };
+  FOLD = S;
   for (const e of accepted) {
     sweepTo(ctx, ms(e.at));
     ratings.at(e);
@@ -89,7 +92,7 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
     else S.applied.push(e._hash);
   }
   sweepTo(ctx, ms(asOf));
-  NOW = null;
+  NOW = null; FOLD = null;
   S.as_of = asOf;
   return S;
 }
@@ -200,11 +203,19 @@ function marketOf(ctx, def) {
 }
 const unitsOf = (h, owner) => h.owners.get(owner) || 0;
 function moveUnits(h, from, to, units) {
+  const fromSince = from && !isPool(from) && unitsOf(h, from) > 0 ? sinceOf(h, from) : null;
+  const toSince = to && unitsOf(h, to) > 0 ? sinceOf(h, to) : null;
   h.owners.set(from, unitsOf(h, from) - units);
   if (!h.owners.get(from)) { h.owners.delete(from); h.since?.delete(from); }
   if (to) h.owners.set(to, unitsOf(h, to) + units);
-  // bartered or given: the receiver's expiry clock starts now (user 2026-12-09: "nullified once bartered")
-  if (to && !isPool(to) && NOW !== null) (h.since || (h.since = new Map())).set(to, NOW);
+  // bartered or given: the receiver's expiry clock starts now (user 2026-12-09: "nullified once bartered") — except
+  // for a rich receiver (discussions 4.2: "transfering … towards the user above some social status criteria does not
+  // restart the expiration counting, so the still rich people cannot transfer … between themselves"): they keep the
+  // older of the giver's clock and their own.
+  if (to && !isPool(to) && NOW !== null) {
+    const m = h.since || (h.since = new Map());
+    m.set(to, fromSince !== null && keepsClock(FOLD, to) ? Math.min(fromSince, toSince ?? Infinity) : NOW);
+  }
 }
 // units promised elsewhere: open offers + swaps waiting for a station (until they expire)
 const reserved = (S, holding, seller) => [...S.offers.values()].filter(o => o.open && o.holding === holding && o.seller === seller).reduce((a, o) => a + o.units_left, 0)
@@ -274,12 +285,25 @@ function expireLots(ctx, at) {
 // their open offers on it close, and for a Good the previous holder owes its delivery to whoever the pool hands it to
 // (takeFromPool). Not: obligations, infrastructure participation (they have their own month), project shares (they
 // wait for their delivery), units in a pool.
-const voucherRules = (R) => ({ short: R.vouchers?.expire_days_short ?? 30, long: R.vouchers?.expire_days_long ?? 90 });
+// Lasting stores of value (discussions 2.5: "спокойно можеш да притежаваш купон за злато или картина на Пикасо които
+// практически не могат да изтекат в твоя живот" — gold or a Picasso practically never expire in your lifetime):
+// the defs in lasting_defs and the categories in lasting_categories expire only after expire_days_lasting (100 years).
+// A long-lifespan voucher (a bicycle, tools) lasts a year; a short one (food, an hour of work) 30 days.
+const voucherRules = (R) => ({ short: R.vouchers?.expire_days_short ?? 30, long: R.vouchers?.expire_days_long ?? 365,
+  lasting: R.vouchers?.expire_days_lasting ?? 36500, lasting_defs: R.vouchers?.lasting_defs ?? ['good_gold_g'],
+  lasting_categories: R.vouchers?.lasting_categories ?? ['art'], keep_clock_rich: R.vouchers?.keep_clock_rich ?? R.wealth?.greedy_from ?? 2 });
 const sinceOf = (h, o) => h.since?.get(o) ?? ms(h.at);
+export const lastingDef = (R, def) => { const V = voucherRules(R); return V.lasting_defs.includes(def.id) || V.lasting_categories.includes(def.category); };
+/** A receiver at or over keep_clock_rich × the members' average wealth (last month close) keeps the giver's clock. */
+function keepsClock(S, id) {
+  const W = S?.wealth;
+  if (!W?.mean || !barter(S.rules)) return false;
+  return (W.by.get(id) ?? 0) >= voucherRules(S.rules).keep_clock_rich * W.mean;
+}
 export function expiresAt(S, h, o) {
   if (!barter(S.rules) || h.obligation || h.revoked || h.gsp === 'promise' || h.def.voucher === 'infrastructure_participation' || isPool(o)) return null;
   const V = voucherRules(S.rules);
-  return sinceOf(h, o) + (h.lifespan === 'long' ? V.long : V.short) * DAY;
+  return sinceOf(h, o) + (lastingDef(S.rules, h.def) ? V.lasting : h.lifespan === 'long' ? V.long : V.short) * DAY;
 }
 function expireVouchers(ctx, at) {
   const { S } = ctx;
@@ -445,7 +469,11 @@ function distributePackages(ctx, at, month) {
     h.closed = iso(at);
   }
   const log = S.package_log || (S.package_log = []);
-  for (const p of [...S.persons.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+  // the poorest first (discussions 2.5 / 3.6: "бедния играе с по добри параметри"): when the pool runs short, the
+  // members with the least wealth at this month close got theirs before it ran out
+  const W = S.wealth?.by;
+  const poorFirst = (a, b) => ((W?.get(a.id) ?? 0) - (W?.get(b.id) ?? 0)) || (a.id < b.id ? -1 : 1);
+  for (const p of [...S.persons.values()].sort(poorFirst)) {
     if (!p.start_paid || p.left) continue;
     const pk = packageOf(S, p.region);
     if (!pk) continue;
@@ -1551,7 +1579,7 @@ const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militi
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
 const RULE_BOUNDS = { 'trade.delivery_days': [0.1, 30], 'trade.delivery_max_days': [1, 60], 'trade.delivery_fail_days': [1, 365], 'ratings.late_delivery': [0, 10], 'ratings.point_value': [100, 1e8], 'ratings.max_points_per_event': [0, 100], 'governance.pass_pct': [50, 95], 'governance.min_votes': [3, 1e6], 'governance.default_days': [1, 60], 'speculation.fee_share': [0, 1],
-  'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650], 'vouchers.expire_days_short': [1, 3650], 'vouchers.expire_days_long': [1, 3650], 'wealth.halving': [0.1, 100], 'wealth.greedy_from': [1, 100],
+  'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650], 'vouchers.expire_days_short': [1, 3650], 'vouchers.expire_days_long': [1, 3650], 'vouchers.expire_days_lasting': [1, 36500], 'vouchers.keep_clock_rich': [1, 100], 'wealth.halving': [0.1, 100], 'wealth.greedy_from': [1, 100],
   'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
 function ruleLeaf(R, p) {
   if (typeof p !== 'string' || !/^[a-z_]+(\.[a-z_]+)+$/.test(p) || RULE_PROTECTED.some(x => p === x || p.startsWith(x + '.'))) return null;

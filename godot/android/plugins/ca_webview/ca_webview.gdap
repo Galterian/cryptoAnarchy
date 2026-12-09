@@ -1,0 +1,11 @@
+[config]
+
+name="CaWebView"
+binary_type="local"
+binary="ca_webview.aar"
+
+[dependencies]
+
+local=[]
+remote=[]
+custom_maven_repos=[]

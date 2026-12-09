@@ -5,3 +5,8 @@ demo/
 identity.pem
 inbox/
 gun-data/
+# Android (tools/android/build-apk.sh): the Godot build template, editor cache, the APKs
+godot/.godot/
+godot/android/build/
+godot/android/.build_version
+dist/

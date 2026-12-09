@@ -1,0 +1,28 @@
+// Builds the CaWebView plugin AAR (cryptoAnarchy's copy of chaosD6's WebViewHud): a full-screen
+// Android WebView over the Godot view showing the web UI of the node on 127.0.0.1.
+// Built by tools/android/build-apk.sh.
+plugins {
+    id 'com.android.library' version '8.6.1'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+
+android {
+    namespace 'net.cryptoanarchy.webview'
+    compileSdk 35
+    defaultConfig {
+        minSdk 24
+        targetSdk 35
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { aidl false; renderScript false; shaders false; buildConfig false }
+}
+
+dependencies {
+    compileOnly fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.webkit:webkit:1.11.0'
+}

@@ -1,0 +1,64 @@
+// Builds the CaNode plugin AAR (cryptoAnarchy's copy of chaosD6's NodejsMobile).
+// Produces an AAR containing:
+//   * Kotlin plugin + ForegroundService
+//   * JNI bridge (native-lib.cpp) compiled against the nodejs-mobile headers
+//   * libnode.so (arm64-v8a), dropped into jniLibs by tools/android/fetch-libnode.sh
+//   * assets/nodejs-project/ staged by tools/android/stage-node.sh
+//
+// Built by tools/android/build-apk.sh (./gradlew assembleRelease, then the AAR
+// is copied beside ca_node.gdap).
+plugins {
+    id 'com.android.library' version '8.6.1'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+
+android {
+    namespace 'net.cryptoanarchy.node'
+    compileSdk 35
+    defaultConfig {
+        minSdk 24
+        targetSdk 35
+        ndk {
+            // arm64-v8a only: real phones are arm64.
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17 -fexceptions -frtti'
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { aidl false; renderScript false; shaders false; buildConfig false }
+
+    // libnode.so is dropped into src/main/jniLibs/<abi>/ by fetch-libnode.sh.
+    // Marking as "pickFirst" so the gradle merge is forgiving if, for some
+    // ABI, the file is missing (we still want the build to produce an AAR for
+    // the ABIs we do have).
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging false
+            pickFirsts += ['**/libnode.so']
+        }
+    }
+}
+
+// Repositories are declared globally in settings.gradle under
+// dependencyResolutionManagement (FAIL_ON_PROJECT_REPOS mode); re-declaring
+// them here would break the configuration.
+
+dependencies {
+    // libs/godot-lib.template_release.aar comes from the Godot export template (build-apk.sh).
+    compileOnly fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
+    implementation 'androidx.core:core-ktx:1.13.1'
+}

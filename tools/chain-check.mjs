@@ -31,6 +31,8 @@ catalog.add('goods', { id: 'good_honey_jar', name: 'Honey', gsp: 'good', ref_val
 catalog.add('goods', { id: 'good_icecream', name: 'Ice cream', gsp: 'good', ref_value: 300, lifespan: 'short', category: 'food' });
 catalog.add('goods', { id: 'good_bicycle', name: 'Bicycle', gsp: 'good', ref_value: 5000, lifespan: 'long' });
 catalog.add('goods', { id: 'good_ketchup', name: 'Ketchup', gsp: 'good', ref_value: 1500, lifespan: 'short', category: 'food' });
+catalog.add('goods', { id: 'good_gold_g', name: 'Gold (gram)', gsp: 'good', ref_value: 15000, lifespan: 'long', category: 'raw_material', raw_material: true });
+catalog.add('goods', { id: 'good_painting', name: 'Painting (original)', gsp: 'good', ref_value: 50000, lifespan: 'long', category: 'art' });
 catalog.add('goods', { id: 'good_gift_basket', name: 'Gift basket', gsp: 'good', ref_value: 4500, lifespan: 'short' });
 catalog.add('services', { id: 'svc_cooking_hour', name: 'Cooking (hour)', gsp: 'service', ref_value: 1369 });
 catalog.add('services', { id: 'svc_haircut', name: 'Haircut', gsp: 'service', ref_value: 2400 });
@@ -640,6 +642,40 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   S = fold();
   ok(!why(S, t1) && !why(S, t2) && !S.trades.get(t1._h).greedy_buyer && S.trades.get(t2._h).greedy_buyer, 'ana takes it fairly; cveta, rich, is marked greedy for the same deal');
   ok(S.ratings.view(c.id).log.some(x => x.param === 'greedy' && /took 15\.00 gL for 13\.69 gL/.test(x.reason) && x.trade === t2._h), 'with the reason and the trade');
+  ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 17. the discussions (discussions-tree.md): gold and art practically never expire (2.5), the rich keep the giver's
+// clock (4.2), a short pool serves the poorest first (2.5 / 3.6)
+{
+  const { w, a, fold } = setup();
+  const gold = w.emit('ana', 'gsp_register', { def: G('good_gold_g'), units: 2 }, { loc: SOF })._h;
+  const art = w.emit('ana', 'gsp_register', { def: G('good_painting'), units: 1 }, { loc: SOF })._h;
+  const S = fold();
+  const years = (h, o) => (expiresAt(S, S.holdings.get(h), o) - Date.parse(S.holdings.get(h).at)) / (365 * 86400000);
+  ok(years(gold, a.id) > 99 && years(art, a.id) > 99, `gold and a painting last ~100 years (${years(gold, a.id).toFixed(1)}, ${years(art, a.id).toFixed(1)})`);
+}
+{
+  const { w, a, b, c, fold } = setup();
+  const bikes = w.emit('cveta', 'gsp_register', { def: G('good_bicycle'), units: 4 }, { loc: SOF })._h;
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 2 }, { loc: SOF })._h;
+  const bread = w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 20 }, { loc: SOF })._h;
+  w.emit('boris', 'give', { holding: bread, units: 2, to: POOL });                                        // the pool: 2 loaves
+  const prop = w.emit('ana', 'proposal', { kind: 'monthly_package', region: 'BG-22', vote_days: 2, items: [{ def: G('good_bread_loaf'), units: 2 }] });
+  for (const n of ['boris', 'cveta', 'station']) w.emit(n, 'vote', { proposal: prop._h, value: 5 }, { other_parent: prop._h });
+  let S = fold();
+  const years = (h, o) => (expiresAt(S, S.holdings.get(h), o) - Date.parse(S.holdings.get(h).at)) / (365 * 86400000);
+  ok(Math.abs(years(bikes, c.id) - 1) < 0.01 && years(eggs, a.id) < 0.1, `a bicycle a year, eggs 30 days (${years(bikes, c.id).toFixed(2)}, ${(years(eggs, a.id) * 365).toFixed(0)} d)`);
+  w.days(28);
+  w.emit('ana', 'give', { holding: eggs, units: 1, to: c.id });                                           // to the rich
+  w.emit('ana', 'give', { holding: eggs, units: 1, to: b.id });
+  S = fold();
+  const W = S.wealth, day = 86400000, reg = Date.parse(S.holdings.get(eggs).at);
+  ok(W.by.get(c.id) >= 2 * W.mean && W.by.get(b.id) < 2 * W.mean, `cveta is over twice the average (${W.by.get(c.id)} vs ${W.mean}), boris not`);
+  ok(expiresAt(S, S.holdings.get(eggs), c.id) === reg + 30 * day && expiresAt(S, S.holdings.get(eggs), b.id) > reg + 57 * day, 'eggs given to cveta keep ana\'s clock (2 days left); boris\'s start again');
+  const log = S.package_log.filter(x => x.month === '2027-02'), order = log.map(x => W.by.get(x.person) ?? 0);
+  ok(order.every((v, i) => !i || order[i - 1] <= v), `the package went out poorest first (${order.join(' ≤ ')})`);
+  ok(log[0].got.reduce((x, g) => x + g.units, 0) === 2 && log.slice(1).every(x => !x.got.length), 'only 2 loaves in the pool: the poorest member got them');
   ok(invariant(S).drift === 0, 'invariant drift 0');
 }
 

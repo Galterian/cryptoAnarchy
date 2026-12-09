@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- INTERNET and the 127.0.0.1 cleartext scope come from the ca_node plugin's manifest. -->
+</manifest>

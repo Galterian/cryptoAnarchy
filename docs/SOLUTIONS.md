@@ -23,6 +23,12 @@ The default is therefore `trade.settlement = "barter"`:
 - the 8B (Qwen3-8B: the desktop's own model, else the OCI gate) proposes barters, and `src/assistant.mjs` validates them.
 
 The paper's money layer (start packs, lots, expiry, pools in Lions, speculation fee) is kept as `settlement = "lions"`.
+
+**The 2026-12-09 round.** The user added voucher expiry, wealth-scaled packages and tolerance, greedy marks for
+hoarding, supply chains for every made good, and projects with their backers' effort. The last phase went back through
+the discussion tree with those in place; it closed three more gaps in the fold (gold and art practically never expire,
+2.5; the rich keep the giver's clock, 4.2; a short pool serves the poorest first, 2.5 / 3.6). See
+**"What the 2026-12-09 round solved"** before the prioritised list.
 Entries below say **In barter** where the answer differs. See `ECONOMY.md` → "Barter economy (default)".
 
 ---
@@ -66,6 +72,8 @@ Entries below say **In barter** where the answer differs. See `ECONOMY.md` → "
 - **Baskets in barter:** `src/barter.mjs` `findRings()` chooses units per leg so every party's gives and gets are about equal in gL, and the 8B (`src/assistant.mjs`) proposes concrete accepts, offers with `per` bundles, and rings from my vouchers and wishes.
 - Definitions declare `inputs` (e.g. `good_bicycle` = 12 × `good_steel_kg` + 38 labour hours); the data repos check them with the fair line.
 - Every holding and trade has an author, attesters, `at`, `loc`, and an `other_parent` link from accept to offer.
+- **Concrete lineage (was a proposal):** `produce {def, units, inputs: [{holding, units}]}` uses up actual holdings, and `ca tree` / the chain diagram show the whole tree down to the raw materials, with places, dates and km. The demo follows every recipe: bread ← flour ← wheat, a sweater ← yarn ← wool, a solar charger ← cell, battery, board, cable, housing ← silicon, lithium, copper, plastic, aluminium, bicycles from their parts; labour is the makers' hours of the right kind. In the UI a part's box opens that part's own chain (← back); ↗ opens it on Radicle. "Where the handles were made and where the wood was cut" is now a click.
+- **Pool swaps, packed deals and the assistant** pick the basket: `ca swap` takes people first, then the pool; packs give several vouchers per party; the 8B proposes, `validate()` checks.
 
 **Proposed.**
 - **Proposal:** a basket solver for *mixed* gives: cover one offer's `want` (or its gL measure, if the seller accepts substitutes) with several different vouchers of mine. Today `accept.give` must match the wanted defs exactly. The 8B can suggest substitutes, but the ledger has no "any of" want yet.
@@ -90,7 +98,7 @@ Entries below say **In barter** where the answer differs. See `ECONOMY.md` → "
 - The allowance is **off (0)** until a `rule_change` proposal on `allowance.monthly_per_person` passes. A passed `rule_change` is applied by the fold from the moment the proposal closes (S-23; oracle: the `rule_change` block in `tools/economy-check.mjs` turns the allowance on by a vote).
 - **Proposal:** fund the allowance only from the pool's *surplus*: pool balance above a reserve of N months of approved `pool_spend`. The rule then can't drain infrastructure money.
 
-**In barter.** Pools hold no money. They hold the vouchers people give them: road-work and clinic-volunteer hours (`infrastructure_participation`), goods for projects. A `pool_spend {holding, units, to}` hands them on by vote. `closeMonth` ignores the allowance in barter. **Gap / Proposal:** a barter allowance that hands out pooled short-lifespan vouchers (food, care hours) each month to members who are not rich by `measured_value`.
+**In barter.** Pools hold no money. They hold the vouchers people give them: road-work and clinic-volunteer hours (`infrastructure_participation`), goods for projects. A `pool_spend {holding, units, to}` hands them on by vote. `closeMonth` ignores the allowance in barter. **Implemented (was a gap):** the monthly package. A region votes a `monthly_package` proposal (what each member gets: pooled goods and services, and obligations such as an hour of care work); each month close hands it out of the regional pool, then the global one. Since 2026-12-09 it is scaled by wealth: at or under the members' average the whole package, above it exponentially less (share = 0.5^((wealth − mean) / mean)), and when the pool runs short the poorest are served first. Oracles: chain-check 4, 16, 17.
 
 **Limits.**
 - Whether a pool earns enough to pay a living allowance is an empirical question. The 40-person simulation (`tools/simulate.mjs`) shows pools collecting most of the expired start packs. That is a warning sign about expiry harshness, not a proof of sustainability.
@@ -217,6 +225,11 @@ Entries below say **In barter** where the answer differs. See `ECONOMY.md` → "
 
 Also: the matcher (`suggestions`) should rank by the seller's trade score, not only by price and distance. **Proposal**, a small change.
 
+**2026-12-09.** Two parts of the Picasso critique are now answered in the fold, the price part still is not:
+- a painting (category `art`) and gold are *lasting*: they expire only after `vouchers.expire_days_lasting` (100 years), so "a coupon for gold or a Picasso practically cannot expire in your lifetime" (Gallin's reply in 2.5) holds;
+- the greedy mark now looks at both sides of a deal and at the person's wealth: the poor have the whole tolerance (±15 %), the rich a share of it.
+- **Still a proposal (A, issuer quality):** the market value is per def, so a Picasso and my painting measure alike. Proposal A (`unique: true`, appraisal by attesters) stays the answer; until then a famous painter should register a def of their own (`good_painting_<artist>`) whose market value follows its own trades.
+
 **Limits.**
 - Star ratings can be gamed by friends trading with each other. Mitigations: only real trades can be rated, and a Bayesian prior of 5 virtual 3-star ratings damps small samples.
 
@@ -299,11 +312,16 @@ Gallin's examples of local coupon systems (Düsseldorf, Angola, Bulgaria in the 
 **Proposed.**
 - **Proposal:** an explicit "savings into the pool" receipt. A person moves Lions into their regional pool and receives a long-lifespan, non-transferable `pool_claim` holding, redeemable at most X per month. This keeps the anti-hoarding effect (the Lions circulate through pool projects) while giving individual security. It needs a new GSP kind and new rules, and must be voted.
 
-**In barter** there is no money to expire, so you save by keeping long-lifespan vouchers (tools, a house share, gold as a raw material), plus pooled vouchers handed out by vote in bad times. Short-lifespan vouchers (food, services) should expire by their definition's `expiry_days`, but **the fold doesn't do this yet (gap)**. Raw materials above the threshold still earn the greedy mark.
+**In barter (implemented 2026-12-09).** Vouchers expire unless bartered: a person's units expire 30 days (short lifespan: food, an hour of work) or 365 days (long: a bicycle, tools) after they got them; any barter, gift or swap starts the receiver's clock again. An expired voucher goes to the regional pool, and for a Good its previous holder owes the delivery to whoever the pool hands it to. Saving for black days works the way Gallin answered:
+- **lasting stores of value** (gold, art: `vouchers.lasting_defs`, `vouchers.lasting_categories`) expire only after 100 years, "practically not in your lifetime";
+- **the pool is the rainy-day fund**: the monthly package, scaled by wealth, the poorest first when it is short;
+- **the rich can't park value between themselves**: to a receiver holding `keep_clock_rich` (2) × the average or more, a voucher keeps the giver's clock (paper 4.2).
+Holding twice the average or more raises greedy by 1 per doubling, every month. Oracles: chain-check 15, 16, 17.
 
 **Limits.**
 - Saving in Goods exposes savers to price falls (monthly reprice), and long-lifespan Goods carry the charge-back if destroyed.
 - People with nothing to buy Goods with can't save at all; the pool is their only rainy-day fund.
+- Lasting vouchers are an escape hatch from the melting: a rich person can hold gold for a century. The monthly greedy mark for wealth and the smaller package are what still bite; a `rule_change` can shorten `expire_days_lasting`.
 
 ### S-14 · 2.6 Infrastructure can be voluntary, as in the Bulgarian Revival; coupons are not needed
 
@@ -355,10 +373,18 @@ The rich can still spend, and they "melt" slowly by consuming. Gallin: "Важн
 - bounded voting power;
 - the pool's vouchers going to members by vote.
 
-**Implemented:** in barter, the damping of `social`/`common_good` for the rich (`ratings.mjs richness()`) and `personView().rich` read the gL measure of the vouchers held (`measured_value`). The rich-receiver lot clock exists only under "lions".
+**Implemented:** in barter, the damping of `social`/`common_good` for the rich (`ratings.mjs richness()`) and `personView().rich` read the gL measure of the vouchers held (`measured_value`).
+
+**Implemented 2026-12-09 (barter):** the levers now act on vouchers, measured at each month close (`measureWealth`, `wealthShare`):
+- the package melts exponentially above the average;
+- the barter tolerance is the person's share of it, so the rich are marked greedy for deals the poor may take (both sides: asking too much, or taking too much);
+- holding twice the average or more raises greedy monthly;
+- vouchers expire unless bartered, and a rich receiver keeps the giver's clock (the barter form of the paper's rich-receiver rule);
+- a short pool serves the poorest first.
+This is "бедния играе с по добри параметри, а богатия … трябва да прехвърля в общия pool" (the poor play with better parameters, the rich must pass to the common pool) from Gallin's reply in 2.5.
 
 **Limits.**
-- Wealth held in long-lifespan Goods doesn't melt (S-13), so the scissors close mainly for *money*, not for *property*.
+- Wealth held in lasting vouchers (gold, art) doesn't expire (S-13); it is only marked greedy and gets a smaller package. Long-lifespan Goods do melt now (365 days unbartered).
 - Rich participants may simply not join; the paper relies on them being attracted by a tax-free market.
 
 ---
@@ -424,7 +450,8 @@ The rich can still spend, and they "melt" slowly by consuming. Gallin: "Важн
 - **Proposal:** short-lived allowance lots. Allowance Lions get a shorter expiry (e.g. 30 days), so they behave like the essay's consumable SS coupons. This needs a lot `kind` and a per-kind expiry in `expireLots`.
 - **Proposal:** "exchanging promises for upcoming SS coupons" is an advance on next month's allowance. Proposed as `allowance_advance { months ≤ 1 }`, repaid automatically from the next allowance; no interest, limited to one month. Needs a vote; it is the closest thing to a loan the essay allows.
 
-**In barter** the allowance is not paid (gap, see S-03). A voucher promise (`prj_*`) is backed with vouchers and returns them on default.
+**In barter** the monthly package is the SS pack (S-03): voted per region, the goods short-lived (30 days), the obligations due within the month. A voucher promise (`prj_*`) is backed with vouchers and returns them on default.
+- **Proposal (3.2, "he exchanges the Promises for the upcoming SS coupons"):** `package_advance {month}`: a member takes next month's package now, as a promise to the pool; at the next month close the package is not handed out to them, and a missed one is `promise` −0.5 like an unfulfilled obligation. Never more than one month ahead, no interest, and the wealth share applies as usual. It needs a vote (a new rule), so it is not built in.
 
 **Limits.**
 - An advance is a loan in disguise. Keeping it to one month and interest-free is the protection, and it must stay at that cap.
@@ -468,7 +495,7 @@ The region decides how to spend it by vote. Long-term infrastructure lives in `c
 
 **Implemented.**
 - (1) `common_good` bumps for pool gifts, votes and receiving a passed pool_spend.
-- (2) Promise projects (`cryptoAnarchy-Projects`).
+- (2) Promise projects (`cryptoAnarchy-Projects`): "any one who participates have a % Promise of it". Backers pay with vouchers, project effort hours included, and hold shares; delivery is per share. The Projects tab lists each project's lead, status, backers, what each brought (effort marked) and got, and its supply chain (the demo: a school garden, community bicycles, a solar roof).
 - `pool_spend` / `project_funding`.
 - Infrastructure defs.
 
@@ -659,6 +686,21 @@ Personal (an anniversary poem). Not a problem to solve; intentionally not covere
 | **The 8B as a single point.** Proposals depend on one model on one node. | `src/llm.mjs`, `src/assistant.mjs` | Optional everywhere: every proposal is validated, the matcher answers when the 8B is away, and any peer can run its own 8B or gate. | Several always-online peers with gates; let a client choose among them. |
 | **Clock trust.** `at` is chosen by the author, and only the future is bounded (5 min skew). Back-dating within an author's own chain order is possible. | `foldLedger` | `self_parent` order must have a non-decreasing `at`. | Use `other_parent` timestamps: an `accept` can't be earlier than its `offer` (not checked today). |
 
+## What the 2026-12-09 round solved
+
+| Discussion | What was raised | Now |
+|---|---|---|
+| 1.1 / 2.3 | "where the handles were made and where the wood was cut" | every made good's supply chain, click a part for its own (S-02) |
+| 1.3 / 2.2 / 3.4 | owners, not wage bosses; a % Promise for participants | projects with backers' shares and their effort hours, the Projects tab (S-04, S-20) |
+| 2.3 | "why should I care who the person in front of me is?" | each rating has its reasons (click a Param); the market shows what I lack for each offer, and demo members answer fair offers |
+| 2.3 | Picasso vs my painting | lasting (art, gold): ~100 years; issuer quality still a proposal (S-09) |
+| 2.5 | expiring coupons, saving for black days | voucher expiry 30 / 365 / 36500 days; the pool package (S-13) |
+| 2.5 / 2.7 / 3.6 | the rich stay rich | the wealth share: package, tolerance, greedy; poorest first; rich keep the clock (S-15) |
+| 3.2 | consume more than you provide | the voted monthly package; an advance is a proposal (S-18) |
+| 4.2 | rich-to-rich transfers must not restart the clock | `keepsClock`, chain-check 17 |
+
+Still open from the tree, by weight: issuer quality and unique items (2.3, S-09); the package advance (3.2, S-18); access to critical resources by rating and need (3.3, S-19); recall and appeals for the elected officers and militia mandates (1.4 / 3.5, S-05, S-21); several networks with their own rulebooks (1.1, S-01).
+
 ## Prioritised open work
 
 Done since the first version of this list:
@@ -672,9 +714,9 @@ Done since the first version of this list:
 Barter-mode gaps come first, because barter is now the default:
 
 0. **Barter-mode gaps in the fold**:
-   - (a) voucher expiry for short-lifespan defs (`expiry_days`; S-13);
+   - (a) ~~voucher expiry~~: done 2026-12-09, 30 / 365 / 36500 days (S-13);
    - (b) splitting vouchers that come into a group (S-04);
-   - (c) a barter allowance from pooled vouchers (S-03, S-18);
+   - (c) ~~a barter allowance from pooled vouchers~~: done, the monthly package, wealth-scaled (S-03, S-18);
    - (d) ~~rich damping using `measured_value`~~: done (S-15);
    - (e) "any of" wants and top-up legs for rings (S-26).
 
@@ -686,7 +728,7 @@ Barter-mode gaps come first, because barter is now the default:
 6. **Officers**: recall, appeals, residency check for district votes, expiry of genesis officers (S-21).
 7. **Critical-resource access** through infrastructure `logic.can_use` / `priority` with `src/jsonlogic.mjs` (S-19).
 8. **Group-scoped proposals and reserves** for syndicates (S-07), project `share_pct` splits (S-04), handing a promise share to the pool (S-14).
-9. **Allowance design**: surplus-funded, short-lived allowance lots, an optional one-month advance (S-03, S-18).
+9. **Package advance** (`package_advance`, one month, S-18); a pool reserve before the package (S-03).
 10. **Savings receipts** (`pool_claim`) as a rainy-day instrument (S-13).
 11. Def `extends` (S-25), monthly checkpoints for scale (S-16).
 12. **Physical notes and paper golden Lions** with QR serials (ECONOMY §5; "lions" mode only).

@@ -64,3 +64,22 @@ override the binary. It defaults to `~/godot-android/4.5.2/Godot_v4.5.2-stable_l
 - Creating offers and wishes, registering vouchers, `give` and profile edits aren't in the client yet. Use the web UI
   or `ca act`. Barter accepts are one unit at a time, with an automatic give list.
 - The client reloads everything after each action. There is no live push from the gossip tier yet.
+
+## Android APK
+
+`bash tools/android/build-apk.sh` (in WSL, from `cryptoAnarchy/`) builds `dist/android/cryptoanarchy-debug.apk`
+(package `net.cryptoanarchy.app`, arm64). It works the way chaosD6's phone build does, with cryptoAnarchy's own copies of the
+plugins, so nothing of chaosD6 is touched:
+
+| Piece | What it does |
+|---|---|
+| `godot/android/plugins/ca_node` (`CaNode`) | nodejs-mobile (Node 18) in a foreground service; runs `tools/android/mobile-entry.mjs` → `bin/ca.mjs serve --demo` on 127.0.0.1:7457. `node_ready(port)` fires on its "cryptoAnarchy … on http://127.0.0.1:N" line. |
+| `godot/android/plugins/ca_webview` (`CaWebView`) | a full-screen WebView over Godot showing that node's web UI (the same `web/` as the desktop). Links to other sites (↗ Radicle) open in the phone's browser. |
+| `scripts/EmbeddedNode.gd`, `scripts/MobileWebView.gd` | autoloads: start the node, then open the WebView. They do nothing on the desktop. |
+| `tools/android/stage-node.sh` | copies `bin`, `src`, `web`, `rules`, the demo and the data repos' defs into the plugin's `assets/nodejs-project/` (3.8 MB, no npm packages) |
+| `tools/android/fetch-libnode.sh`, `port-template.py` | the nodejs-mobile v18.20.4 `libnode.so`; the Godot 4.5.2 Android build template plus the plugin registration |
+
+The phone's node has its own key (`user://ca-home/identity.pem`) and plays the demo sandbox: barter as itself or as
+any demo person. Signing: the debug keystore comes from `/home/galt/godot-android/env.sh`. `--release` needs
+cryptoAnarchy's own release keystore in `GODOT_ANDROID_KEYSTORE_RELEASE_{PATH,USER,PASSWORD}`; it never falls back to
+the debug key. Install with `adb install -r dist/android/cryptoanarchy-debug.apk`.
