@@ -16,7 +16,6 @@ umask 077
 keytool -genkeypair -v -keystore "$KS" -alias "$ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
   -storepass "$PW" -keypass "$PW" -dname "CN=cryptoAnarchy, O=cryptoAnarchy" >/dev/null
 chmod 600 "$KS"
-umask 077
 printf 'export GODOT_ANDROID_KEYSTORE_RELEASE_PATH=%q\nexport GODOT_ANDROID_KEYSTORE_RELEASE_USER=%q\nexport GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=%q\n' "$KS" "$ALIAS" "$PW" > "$ENV"
 chmod 600 "$ENV"
 echo "made $KS (alias $ALIAS) and $ENV — back both up together; build with: bash tools/android/build-apk.sh --release"
