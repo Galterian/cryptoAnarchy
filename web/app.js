@@ -1158,21 +1158,43 @@ function drawFairness() {
       : `<span class="flag passed">fair</span> <span class="muted">within ±${pctOf(x.tolS)}</span>`);
 }
 
+// A 1.7B helper at work (user 2026-12-10: "I do expect the feedback while it is progressing and the buttons to be
+// disabled … in progress … like the 8B on creating a project … everywhere it is used"): every button and field in
+// `lock` is disabled, the clicked one says ⏳ … in progress, and `out` shows the steps and the 1.7B's answer as written.
+async function ask17(path, body, { out, lock = [], btn = null, busyText = '⏳ the 1.7B is thinking… in progress' }) {
+  const els = lock.filter(Boolean), was = els.map(e => e.disabled), label = btn?.textContent;
+  els.forEach(e => { e.disabled = true; });
+  if (btn) { btn.classList.add('busy'); btn.textContent = busyText; }
+  const t0 = Date.now();
+  const draw = (pj) => {
+    const steps = (pj?.steps || []).map((s, i, a) => `<li class="${i === a.length - 1 && !pj.done ? '' : 'muted'}">${i === a.length - 1 && !pj.done ? '⏳' : '✓'} ${esc(s)}</li>`).join('');
+    out.className = 'small';
+    out.innerHTML = `<ol class="steps17">${steps}</ol>${pj?.writing ? `<div class="live small"><span class="muted">✍ the 1.7B is writing:</span> ${esc(pj.writing)}</div>` : ''}<div class="muted small">${Math.round((Date.now() - t0) / 1000)} s</div>`;
+  };
+  out.className = 'small muted'; out.textContent = '⏳ starting…';
+  try { return await postStream(path, body, draw); }
+  catch (e) { throw new Error(/failed to fetch|networkerror|load failed/i.test(e.message) ? `lost the connection to this node after ${Math.round((Date.now() - t0) / 1000)} s — is it still running?` : e.message); }
+  finally { els.forEach((e, i) => { e.disabled = was[i]; }); if (btn) { btn.classList.remove('busy'); btn.textContent = label; } }
+}
+
 // the 1.7B drafts my offer (user 2026-12-09: "Use 1.7B for helping me generate my offer"): it picks what to ask; the
-// node computes the bundle and the units so both sides are fair; I still read it and sign it myself
+// node computes the bundle and the units within ±10 % (or says what I wrote is OK as it is); I still sign it myself
 async function helpOffer() {
   const out = $('#offerAIOut'), holding = $('#actFields [name="holding"]')?.value, units = Number($('#actFields [name="units"]')?.value) || undefined;
   if (!holding) { out.className = 'small err'; out.textContent = 'choose my voucher first'; return; }
-  out.className = 'small muted'; out.textContent = 'asking the 1.7B…';
-  const btn = $('#offerAIBtn'); btn.disabled = true;
+  let current = null;
+  try { const f = readFields(ACTS.offer); if (!f.giveaway && f.want?.length) current = { per: f.per || 1, want: f.want }; } catch { /* nothing wanted yet */ }
+  const btn = $('#offerAIBtn');
   try {
-    const r = await post('offer-draft', { holding, units, text: $('#offerAIText').value.trim() });
+    const r = await ask17('offer-draft', { holding, units, current, text: $('#offerAIText').value.trim() }, { out, btn, lock: [btn, $('#offerAIText'), $('#actForm [type=submit]')] });
     if (r.error) throw new Error(r.error);
-    prefill('offer', { ...r.draft, giveaway: false });
+    if (!r.ok_as_is) prefill('offer', { ...r.draft, giveaway: false });
     out.className = r.fair ? 'small ok' : 'small err';
-    out.innerHTML = `${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}: ${esc(r.why || '')} · ${r.pct > 0 ? '+' : ''}${r.pct} %${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
+    out.innerHTML = r.ok_as_is
+      ? `✓ ${esc(r.why)}`
+      : `${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}: ${esc(r.why || '')} · <b>${r.pct > 0 ? '+' : ''}${r.pct} %</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">the nearest these items get — try other wishes</span>`}${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
+    drawFairness();
   } catch (e) { out.className = 'small err'; out.textContent = e.message; }
-  finally { btn.disabled = false; }
 }
 
 // the station proposes my swap (user 2026-12-09: "the station will always propose you near by 2-3% tolerance (you cant
@@ -1184,17 +1206,16 @@ async function helpSwap() {
   const f = { station: $('#actFields [name="station"]')?.value.trim(), pool: $('#actFields [name="pool"]')?.value.trim() || undefined };
   const want = $$('#actFields [data-rows="want"] .rowpair').map(r => { const [repo, id] = (r.querySelector('[data-r=def]')?.value || '').split('/'); return { def: { repo, id }, units: Math.trunc(Number(r.querySelector('[data-r=units]')?.value)) || 1 }; }).filter(w => w.def.id);
   if (!give.length && !want.length) { out.className = 'small err'; out.textContent = 'fill in what I give, or what I want (＋ from my wishes)'; return; }
-  out.className = 'small muted'; out.textContent = give.length && want.length ? 'the station fits the units…' : 'the station asks the 1.7B…';
-  const btn = $('#swapAIBtn'); btn.disabled = true;
+  const btn = $('#swapAIBtn');
   try {
-    const r = await post('swap-draft', { give, want, expendable: [...expendableSet()], text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool });
+    const r = await ask17('swap-draft', { give, want, expendable: [...expendableSet()], text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool },
+      { out, btn, lock: [btn, $('#swapAIText'), $('#actForm [type=submit]')], busyText: give.length && want.length ? '⏳ the station fits the units… in progress' : '⏳ the station asks the 1.7B… in progress' });
     if (r.error) throw new Error(r.error);
     await prefill('swap', { give: r.draft.give, want: r.draft.want, ...(f.station ? { station: r.draft.station } : {}), pool: r.draft.pool });
     shopCheck({ ...r.draft, ...(f.station ? {} : { station: undefined }) }, $('#actResult'));
     out.className = r.fair ? 'small ok' : 'small err';
     out.innerHTML = `${r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'fit' ? 'fitted' : 'the station'}: ${esc(r.why || '')} · ${r.pct > 0 ? '+' : ''}${r.pct} % (the station keeps ±${r.tolerance_pct} %)${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
   } catch (e) { out.className = 'small err'; out.textContent = e.message; }
-  finally { btn.disabled = false; }
 }
 
 function setupActForm() {
@@ -1248,9 +1269,11 @@ async function shopCheck(body, out, loc) {
     sign.disabled = !signable(r);
   };
   const run = async (what, payload, busy) => {
-    sign.disabled = true; fitB.disabled = true; msg.className = 'small muted'; msg.textContent = busy;
+    sign.disabled = true; fitB.disabled = true; msg.className = 'small muted'; msg.textContent = `⏳ ${busy} in progress`;
     try {
-      const r = await post('swap-draft', payload);
+      const r = await postStream('swap-draft', payload, (pj) => {
+        msg.innerHTML = `⏳ ${esc(busy)} ${esc((pj.steps || []).at(-1) || '')}${pj.writing ? ` <span class="muted">✍ ${esc(pj.writing.slice(-160))}</span>` : ''}`;
+      });
       if (r.error) throw new Error(r.error);
       msg.textContent = '';
       return r;
@@ -1277,6 +1300,7 @@ async function shopCheck(body, out, loc) {
   async function balance(maxTries = 8) {
     if (busy) return;
     busy = true; sign.disabled = true; fitB.disabled = true;
+    const fitLabel = fitB.textContent; fitB.classList.add('busy'); fitB.textContent = '⏳ balancing… in progress';
     try {
       for (let k = 0; k < maxTries; k++) {
         const [label, kind, way] = ways[tries % ways.length], p = way();
@@ -1284,7 +1308,12 @@ async function shopCheck(body, out, loc) {
         if (!(p.give.length || p.want.length) || (kind === 'step' && !(p.give.length && p.want.length))) continue;
         const li = log(`⏳ try ${tries}: ${esc(label)}…`);
         let r;
-        try { r = await post('swap-draft', { ...p, expendable: [...expendableSet()], station: cur.station || 'any', pool: cur.pool }); if (r.error) throw new Error(r.error); }
+        try {
+          r = await postStream('swap-draft', { ...p, expendable: [...expendableSet()], station: cur.station || 'any', pool: cur.pool }, (pj) => {
+            li.innerHTML = `⏳ try ${tries}: ${esc(label)}… ${esc((pj.steps || []).at(-1) || '')}${pj.writing ? ` <span class="muted">✍ ${esc(pj.writing.slice(-120))}</span>` : ''}`;
+          });
+          if (r.error) throw new Error(r.error);
+        }
         catch (e) { li.className = 'err'; li.innerHTML = `✗ try ${tries}: ${esc(label)} — ${esc(e.message)}`; continue; }
         const who = r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'station' ? 'by rule (no 1.7B)' : '';
         const better = !last || signable(r) || (!signable(last) && (r.ledger?.ok !== false && last.ledger?.ok === false || Math.abs(r.pct ?? 1e9) < Math.abs(last.pct ?? 1e9)));
@@ -1294,7 +1323,7 @@ async function shopCheck(body, out, loc) {
         if (signable(last)) break;
       }
       if (!signable(last)) log(last?.fair ? `within ±${last.tolerance_pct} %, but the ledger would refuse it — ✨ Retry goes on, or change the items` : `still outside ±${last?.tolerance_pct ?? 10} % — ✨ Retry goes on, or change the items`, 'err');
-    } finally { busy = false; fitB.disabled = false; sign.disabled = !signable(last); fitB.textContent = '✨ Retry (1.7B)'; }
+    } finally { busy = false; fitB.disabled = false; fitB.classList.remove('busy'); sign.disabled = !signable(last); fitB.textContent = last ? '✨ Retry (1.7B)' : fitLabel; }
   }
   $('#shopBody').innerHTML = '';
   $('#shopLog').innerHTML = '';

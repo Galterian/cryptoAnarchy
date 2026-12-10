@@ -285,6 +285,8 @@ table.mini td, table.mini th { padding: 2px 8px; text-align: left; border-bottom
 .live { border-left: 3px solid rgba(224,180,76,.6); padding: 4px 10px; margin: 6px 0; }
 .live ul { margin: 2px 0 6px; padding-left: 1.2em; }
 button.busy { opacity: .85; cursor: progress; animation: busy 1.2s ease-in-out infinite; }
+ol.steps17 { margin: .2em 0; padding-left: 1.4em; list-style: none; }
+ol.steps17 li { margin: .1em 0; }
 @keyframes busy { 50% { opacity: .55; } }
 dialog.actdlg { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
 dialog.actdlg #actPanel { margin: 6px 0 0; }

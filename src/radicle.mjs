@@ -36,7 +36,11 @@ export function fetch(dir) {
 /** Push branches (own namespace) and announce to the seed. */
 export function publish(dir, branches) {
   const results = [];
-  for (const b of branches) results.push({ branch: b, ...tryRun('git', ['push', 'rad', `refs/heads/${b}:refs/heads/${b}`], dir) });
+  // to the rad:// URL itself: a `rad` remote may carry more push URLs (a GitHub mirror), which would ask for GitHub logins
+  const got = tryRun('git', ['remote', 'get-url', '--push', '--all', 'rad'], dir);
+  const url = got.ok ? got.out.split('\n').map(s => s.trim()).find(u => u.startsWith('rad://')) : null;
+  if (!url) return { results: branches.map(b => ({ branch: b, ok: false, out: 'no rad:// URL on the rad remote' })), announce: { ok: false, out: 'not pushed' } };
+  for (const b of branches) results.push({ branch: b, ...tryRun('git', ['push', url, `refs/heads/${b}:refs/heads/${b}`], dir) });
   const ann = tryRun('rad', ['sync', '--announce', ...seedArgs()], dir);
   return { results, announce: ann };
 }

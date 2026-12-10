@@ -103,6 +103,22 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
   const m = await draftOffer({ S, person: a.id, catalog, holding: bread, cfg: { url: 'http://127.0.0.1:1', tier: 'small', timeoutMs: 1000 }, fetchImpl: down });
   ok(m.source === 'matcher' && /1.7B: ECONNREFUSED/.test(m.llm_error) && m.draft.want[0].def.id === 'svc_bicycle_repair' && m.fair, `no 1.7B: my wish by rule, still fair (${m.llm_error})`);
   ok((await draftOffer({ S, person: b.id, catalog, holding: bread })).error === 'no free units of it (open offers hold them)', 'only my own free units are drafted');
+  // user 2026-12-10: "we must be under 10% tolerance … I do expect the feedback while it is progressing … If it is
+  // under 10% if it has no better offer to suggest just to say it is ok"
+  const seen = [];
+  const s2 = await draftOffer({ S, person: a.id, catalog, holding: bread, cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: small, onText: (t) => seen.push(JSON.parse(t)) });
+  ok(s2.tolerance_pct <= 10 && Math.abs(s2.pct) <= s2.tolerance_pct && s2.fair, `the helper stays within ±${s2.tolerance_pct} % (${s2.pct} %)`);
+  ok(seen.length >= 4 && seen.at(-1).steps.length >= 4 && seen.some(p => /1\.7B/.test(p.steps.at(-1) || '')), `the steps are streamed as they happen (${seen.at(-1)?.steps.join(' | ')})`);
+  const okAs = await draftOffer({ S, person: a.id, catalog, holding: bread, current: { per: 8, want: [{ def: { id: 'svc_bicycle_repair' }, units: 1 }] } });
+  ok(okAs.ok_as_is && okAs.fair && /OK as it is/.test(okAs.why), `within ±10 % and nothing better: OK as it is (${okAs.why})`);
+  const off = await draftOffer({ S, person: a.id, catalog, holding: bread, current: { per: 2, want: [{ def: { id: 'svc_bicycle_repair' }, units: 1 }] } });
+  ok(!off.ok_as_is && off.fair, `outside ±10 % (2 loaves for a repair): a fair draft instead (${off.pct} %)`);
+}
+{
+  // one dear item for one cheap unit (the lithium case: +66 %): searched, never the halves split
+  const { fairUnits } = await import('../src/offer-draft.mjs');
+  const f = fairUnits({ unit: 2600, units: 23, picks: [{ id: 'seeds', value: 300 }, { id: 'fork', value: 3080 }] });
+  ok(f.off <= 0.10, `seeds + a fork for lithium: within ±10 % (${Math.round(f.off * 1000) / 10} %, per ${f.per}, ${f.want.map(w => w.units).join('+')})`);
 }
 // the station proposes my swap via the 1.7B (user 2026-12-09: "the station will always propose you near by 2-3%" …
 // "via 1.7B" … "ok, let it be +- 5% on the station"): it picks what the pool holds; the numbers keep it within ±5 %

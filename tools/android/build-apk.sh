@@ -7,8 +7,9 @@
 #   bash tools/android/build-apk.sh --release   release APK (needs GODOT_ANDROID_KEYSTORE_RELEASE_{PATH,USER,PASSWORD},
 #                                               cryptoAnarchy's own keystore; there is no debug-key fallback —
 #                                               tools/android/make-release-keystore.sh makes it once, its env file is sourced)
-#   … [--name patch|minor|major]                every build: version code + 1 (godot/android/version.json), version name =
-#                                               package.json (bumped first with --name); dist/android/version.json for
+#   … [--name patch|minor|major|none]           every build: version code + 1 (godot/android/version.json), version name =
+#                                               package.json (bumped first with --name; --release bumps minor unless
+#                                               --name says otherwise); dist/android/version.json for
 #                                               the app's update check (tools/android/version.py)
 #
 # Needs: /home/galt/godot-android/env.sh (JDK 17, Android SDK + NDK, the debug keystore env vars), Godot $GODOT_VER
@@ -30,6 +31,9 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac; shift
 done
+# every release build is a new minor version (user 2026-12-11); --name patch|major|none overrides it
+[[ $MODE == release && -z "$NAME_BUMP" ]] && NAME_BUMP=minor
+[[ "$NAME_BUMP" == none ]] && NAME_BUMP=""
 if [[ $MODE == release ]]; then
   KSENV="$HOME/.config/cryptoanarchy/release-keystore.env"
   [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH-}" && -f "$KSENV" ]] && source "$KSENV"

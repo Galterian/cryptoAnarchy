@@ -388,7 +388,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     } catch (e) { console.warn(`demo publish: ${e.message}`); retryAt = Date.now() + 60_000; }
     finally { running = false; }
   }
-  if (fixedEvents && (sandboxFile || publishDemo)) { const t = setInterval(() => { tick(); }, 4000); t.unref?.(); }
+  if (fixedEvents && (sandboxFile || publishDemo)) { const t = setInterval(() => { (globalThis.__caTrace?.job ?? ((_, f) => f()))('demo save/publish', tick); }, 4000); t.unref?.(); }
   const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
   return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }

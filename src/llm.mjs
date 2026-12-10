@@ -161,6 +161,14 @@ async function askOnce(cfg, { system, user, schema, name, maxTokens, temperature
 }
 
 /** Is the 8B idle (llama-server /slots, every slot !is_processing)? A server without /slots counts as free. */
+/** A helper's progress for the page (user 2026-12-10: "I do expect the feedback while it is progressing"): the steps so
+ *  far and the model's answer as it is written, as one JSON text { steps: [...], writing } for streamed()'s { partial }. */
+export function progress(onText) {
+  const st = { steps: [], writing: '' };
+  const send = () => { try { onText?.(JSON.stringify(st)); } catch { /* the page went away */ } };
+  return { step(s) { st.steps.push(String(s)); st.writing = ''; send(); }, writing(t) { st.writing = String(t).slice(-400); send(); } };
+}
+
 export async function slotsFree(cfg, { timeoutMs = 10_000 } = {}) {
   if (!cfg?.url) return false;
   const url = `${cfg.url}/slots`;

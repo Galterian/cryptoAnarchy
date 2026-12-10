@@ -281,18 +281,19 @@ export function views(node) {
       const one = async (c) => ({ url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: await llmHealth(c) });
       return { ...(await one(llmConfig(node.home))), small: await one(llmConfig(node.home, undefined, { tier: 'small' })) };
     },
-    async offerDraft(b) {
+    async offerDraft(b, onText = null) {
       const { S, catalog } = st();
-      return plain(await draftOffer({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, holding: String(b.holding || ''), units: Number.isInteger(b.units) ? b.units : undefined, text: String(b.text || '').slice(0, 300), cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
+      const current = b.current && Array.isArray(b.current.want) ? { per: b.current.per, want: b.current.want.slice(0, 6) } : null;
+      return plain(await draftOffer({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, holding: String(b.holding || ''), units: Number.isInteger(b.units) ? b.units : undefined, text: String(b.text || '').slice(0, 300), current, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText }));
     },
     async proposalDraft(b, onText = null) {
       const { S, catalog } = st();
       const r = await draftProposal({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, text: String(b.text || '').slice(0, 1500), cfg: b.no_llm ? null : llmConfig(node.home), onText });
       return plain({ ...r, rules: changeableRules(S.rules) });
     },
-    async swapDraft(b) {
+    async swapDraft(b, onText = null) {
       const { S, catalog } = st();
-      const r = await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], expendable: (Array.isArray(b.expendable) ? b.expendable : Array.isArray(b.tradeable) ? b.tradeable : []).map(String).slice(0, 200), measure: !!b.measure, step: !!b.step, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) });
+      const r = await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], expendable: (Array.isArray(b.expendable) ? b.expendable : Array.isArray(b.tradeable) ? b.tradeable : []).map(String).slice(0, 200), measure: !!b.measure, step: !!b.step, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText });
       // the ledger, dry: would it run now? (what the pool and offers hold, my free units) — the check signs only then
       if (!r.error && r.draft?.give?.length && r.draft?.want?.length) { const p = node.preview('swap', { give: r.draft.give, want: r.draft.want, pool: r.draft.pool }); r.ledger = { ok: !!p.applied, why: p.why || '' }; }
       return plain(r);
@@ -414,6 +415,7 @@ async function appVersion() {
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {
   const V = views(node);
   const server = http.createServer(async (req, res) => {
+    const traced = node.trace?.request(req, res);   // desktop: src/trace.mjs
     const url = new URL(req.url, 'http://x');
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
     // { stream: true }: the 8B's answer as it is written — NDJSON lines { partial } (at most ~1.4/s), then { done } or { error }
@@ -483,14 +485,15 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       }
       if (req.method === 'POST') {
         const b = await body(req);
+        if (b?.type) traced?.name(String(b.type).slice(0, 40));
         if (p === '/api/peer/events' && node.demo) return send(200, node.peerReceive(b.events));
         if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
         if (p === '/api/demo/advance' && node.demo) return send(200, node.advance(b));
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') { const { as: _as, ...patch } = b; return send(200, node.saveMyProfile(patch)); }
         if (p === '/api/assistant') return send(200, await V.assistant(b));
-        if (p === '/api/offer-draft') return send(200, await V.offerDraft(b));
-        if (p === '/api/swap-draft') return send(200, await V.swapDraft(b));
+        if (p === '/api/offer-draft') return streamed(b, (onText) => V.offerDraft(b, onText));
+        if (p === '/api/swap-draft') return streamed(b, (onText) => V.swapDraft(b, onText));
         if (p === '/api/proposal-draft') return streamed(b, (onText) => V.proposalDraft(b, onText));
         if (p === '/api/project-plan') return streamed(b, (onText) => V.projectPlan(b, onText));
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));

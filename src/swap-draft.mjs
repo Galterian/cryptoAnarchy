@@ -15,7 +15,7 @@
 //   draftSwap({ S, person, catalog, give: [{ holding, units }], want?: [{ def, units }], expendable?: [holding], measure?, text?, station?, pool?, cfg?, fetchImpl? })
 //     → { source: '1.7b'|'station'|'fit'|'measure', draft: { give, want, station, pool }, give_value, get_value, pct, tolerance_pct, fair, lines, why, problems, ms, llm_error? }
 import { reserved, isInfraWork, stockAt } from './economy.mjs';
-import { askJson } from './llm.mjs';
+import { askJson, progress } from './llm.mjs';
 import { DRAFT_SCHEMA } from './offer-draft.mjs';
 
 const SYSTEM = `You are a public barter station in cryptoAnarchy. Nothing is paid in money; vouchers are swapped with the station's common pool. A person brings vouchers; choose ONE or TWO items from the candidate list (what the pool holds) to give them back: prefer what they wish for or what their text asks for, then what lies on this station's shelf. Answer with candidate ids (c1, c2 …) and a short reason. Do not compute quantities.`;
@@ -71,7 +71,8 @@ export function stationFit({ give, picks, tol }) {
   return best;
 }
 
-export async function draftSwap({ S, person, catalog, give = [], want = [], expendable = [], measure = false, step = false, text = '', station = 'any', pool, cfg = null, fetchImpl } = {}) {
+export async function draftSwap({ S, person, catalog, give = [], want = [], expendable = [], measure = false, step = false, text = '', station = 'any', pool, cfg = null, fetchImpl, onText = null } = {}) {
+  const say = progress(onText);
   const t0 = Date.now(), problems = [];
   const R = S.rules, region = S.persons.get(person)?.region || 'global';
   const P = isPool(pool) ? pool : `pool:${region}`;
@@ -160,7 +161,8 @@ export async function draftSwap({ S, person, catalog, give = [], want = [], expe
     if (cfg?.url) {
       const list = cands.map((c, i) => `c${i + 1}: ${c.d.id} — ${c.h.title || c.d.name} (≈ ${(c.value / 100).toFixed(2)} gL per ${c.d.unit || 'unit'}; they hold ${c.units} free${c.expendable ? '; marked expendable' : ''})`).join('\n');
       const user = `They want: ${wants.map(x => `${x.d.name || x.d.id} ×${x.units}, ≈ ${(x.unit / 100).toFixed(2)} gL each`).join('; ')}.\n${text ? `What they say: ${String(text).slice(0, 300)}\n` : ''}Their vouchers:\n${list}`;
-      const r = await askJson(cfg, { system: SYSTEM_GIVE, user, schema: DRAFT_SCHEMA, name: 'swap_give', maxTokens: 200, temperature: 0.2, ...(fetchImpl ? { fetchImpl } : {}) });
+      say.step(`asking the 1.7B which of my ${cands.length} vouchers to give…`);
+      const r = await askJson(cfg, { system: SYSTEM_GIVE, user, schema: DRAFT_SCHEMA, name: 'swap_give', maxTokens: 200, temperature: 0.2, ...(fetchImpl ? { fetchImpl } : {}), ...(onText ? { onText: (t) => say.writing(t) } : {}) });
       if (r.error) llmError = `1.7B: ${r.error}`;
       else {
         picks = [];
@@ -173,6 +175,7 @@ export async function draftSwap({ S, person, catalog, give = [], want = [], expe
       }
     }
     if (!picks) { picks = [cands[0]]; why = cands[0].expendable ? `${cands[0].h.title} is marked expendable` : `I hold most of ${cands[0].h.title}`; }
+    say.step(`${source === '1.7b' ? 'the 1.7B picked' : llmError ? `${llmError} — by rule` : 'by rule'}: ${picks.map(c => c.h.title || c.d.name).join(' and ')}; fitting the units within ±${tolPct} %…`);
     // what I want is the fixed side; my vouchers' units are fitted to it (fewer of the first wanted item when they cannot cover it)
     const fit = stationFit({ give: wants.map(x => ({ ...x, holding: x.d.id })), picks: picks.map(c => ({ d: c.d, h: c.h, units: c.units, value: c.value })), tol });
     const r = result(source, fit.want.map(x => ({ holding: x.p.h.id, units: x.units, unit: x.p.value, h: x.p.h })), fit.give.map(x => ({ d: x.d, units: x.units, unit: x.unit })), llmError ? { llm_error: llmError } : {});
@@ -186,7 +189,8 @@ export async function draftSwap({ S, person, catalog, give = [], want = [], expe
   if (cfg?.url) {
     const list = cands.map((c, i) => `c${i + 1}: ${c.d.id} — ${c.d.name || c.d.id} (≈ ${(valueOf(S, c.d.id) / 100).toFixed(2)} gL per ${c.d.unit || 'unit'}; the pool has ${c.units}${c.shelf ? `, ${c.shelf} on this shelf` : ''}${c.wish ? '; they wish for it' : ''})`).join('\n');
     const user = `They bring: ${mine.map(m => `${m.h.title} (${m.h.def.id}) ×${m.units}, ≈ ${(m.unit / 100).toFixed(2)} gL each`).join('; ')}.\n${text ? `What they would like: ${String(text).slice(0, 300)}\n` : ''}Candidates:\n${list}`;
-    const r = await askJson(cfg, { system: SYSTEM, user, schema: DRAFT_SCHEMA, name: 'swap_draft', maxTokens: 200, temperature: 0.2, ...(fetchImpl ? { fetchImpl } : {}) });
+    say.step(`asking the 1.7B what to get from the ${cands.length} the pool holds…`);
+    const r = await askJson(cfg, { system: SYSTEM, user, schema: DRAFT_SCHEMA, name: 'swap_draft', maxTokens: 200, temperature: 0.2, ...(fetchImpl ? { fetchImpl } : {}), ...(onText ? { onText: (t) => say.writing(t) } : {}) });
     if (r.error) llmError = `1.7B: ${r.error}`;
     else {
       picks = [];
@@ -200,6 +204,7 @@ export async function draftSwap({ S, person, catalog, give = [], want = [], expe
     }
   }
   if (!picks) { picks = [cands[0]]; why = cands[0].wish ? `you wish for ${cands[0].d.name}` : cands[0].shelf ? `${cands[0].d.name} is on this station's shelf` : `the pool holds most of ${cands[0].d.name}`; }
+  say.step(`${source === '1.7b' ? 'the 1.7B picked' : llmError ? `${llmError} — by rule` : 'by rule'}: ${picks.map(c => c.d.name || c.d.id).join(' and ')}; fitting the units within ±${tolPct} %…`);
   const fit = stationFit({ give: mine, picks: picks.map(c => ({ d: c.d, units: c.units, value: valueOf(S, c.d.id) })), tol });
   if (!fit.fits) problems.push(`the nearest the pool can do is ${fit.off > 0 ? '+' : ''}${Math.round(fit.off * 1000) / 10} % (the station keeps within ±${tolPct} %)`);
   for (const m of mine) { const g = fit.give.find(x => x.holding === m.holding); if (!g || g.units < m.units) problems.push(`${m.h.title}: ${m.units} → ${g?.units || 0} (so the station stays within ±${tolPct} %)`); }

@@ -94,8 +94,12 @@ function main() {
       pushed.push(branch);
     }
     if (flag('--push') && pushed.length) {
-      console.log(`== ${repo}: git push rad ${pushed.length} demo branches`);
-      execFileSync('git', ['push', 'rad', ...pushed.map(b => `refs/heads/${b}:refs/heads/${b}`)], { cwd: dir, stdio: 'inherit' });
+      // to the remote's rad:// URL only: a `rad` remote may carry more push URLs (a GitHub mirror), and the demo people
+      // go to Radicle only (user 2026-12-10: "why after each sign & append I am asked to github push?")
+      const url = execFileSync('git', ['remote', 'get-url', '--push', '--all', 'rad'], { cwd: dir, encoding: 'utf8' }).split('\n').map(s => s.trim()).find(u => u.startsWith('rad://'));
+      if (!url) throw new Error(`${repo}: the rad remote has no rad:// URL`);
+      console.log(`== ${repo}: git push ${url.slice(0, 40)}… ${pushed.length} demo branches`);
+      execFileSync('git', ['push', url, ...pushed.map(b => `refs/heads/${b}:refs/heads/${b}`)], { cwd: dir, stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     }
   }
   console.log(`${total} demo branches in ${recs.size} repos${flag('--dry-run') ? ' (dry run)' : `, ${changed} changed`}`);

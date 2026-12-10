@@ -310,7 +310,7 @@ export function makeRadicleNode({ node, bridge: getBridge = () => openBridge(), 
   return {
     get bridge() { return bridge; },
     tick,
-    start() { setTimeout(tick, 1500).unref?.(); timer = setInterval(tick, everyMs); timer.unref?.(); },
+    start() { const t = () => (globalThis.__caTrace?.job ?? ((_, f) => f()))('radicle loop', tick); setTimeout(t, 1500).unref?.(); timer = setInterval(t, everyMs); timer.unref?.(); },
     stop() { clearInterval(timer); },
     /** my Door, for the live tiers to carry (null until the node runs). CA_RADICLE_ADDRS: where it can really be dialled
      *  (a desktop whose node sits behind WSL's NAT: the Windows address with a port forward) */

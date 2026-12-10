@@ -83,8 +83,8 @@ export function makePieceStore({ home, node, everyMs = 10 * 60_000, radicle = nu
     start() {
       load();
       try { const s = update(); log(`hashgraph piece: ${s.stored} events (${s.pct} % of ${s.region}) in ${file}, updated every ${Math.round(everyMs / 60_000)} min${radicle ? ', fetched from Radicle single-branch at depth 1' : ''}`); } catch (e) { log(`hashgraph piece: ${e.message}`); }
-      if (radicle) setTimeout(() => { syncRadicle(); }, 2000).unref?.();
-      timer = setInterval(() => { try { update(); } catch { /* next time */ } syncRadicle(); }, everyMs);
+      if (radicle) setTimeout(() => { (globalThis.__caTrace?.job ?? ((_, f) => f()))('piece sync', syncRadicle); }, 2000).unref?.();
+      timer = setInterval(() => { (globalThis.__caTrace?.job ?? ((_, f) => f()))('piece update', () => { try { update(); } catch { /* next time */ } }); (globalThis.__caTrace?.job ?? ((_, f) => f()))('piece sync', syncRadicle); }, everyMs);
       timer.unref?.();
     },
     stop() { if (timer) clearInterval(timer); timer = null; },

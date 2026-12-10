@@ -167,6 +167,15 @@ ${v.uri}`);
     case 'sync': return out(node.sync({ push: !has('no-push') }));
     case 'serve': {
       const port = Number(flag('port', process.env.CA_PORT || 7457));
+      // a long-running node: an error escaping one of its optional parts (live tiers, the Radicle loop, the piece sync)
+      // is logged with its stack, and the node keeps serving (user 2026-12-10: the node died under a Sign & append)
+      for (const ev of ['uncaughtException', 'unhandledRejection']) process.on(ev, (e) => { console.error(`!! ${ev} — the node keeps running:\n${e?.stack || e}`); node.trace?.note(`!! ${ev}: ${e?.stack || e}`); });
+      // the desktop's trace (src/trace.mjs): requests, slow ones, a blocked event loop → <home>/serve-trace.log; --no-trace: off
+      if (process.env.CA_DEVICE !== 'phone' && !has('no-trace')) {
+        const { makeTrace } = await import('../src/trace.mjs');
+        node.trace = globalThis.__caTrace = makeTrace({ file: path.join(node.home, 'serve-trace.log') });
+        console.log(`trace: ${node.trace.file}`);
+      }
       startServer(node, { port });
       // my piece of the regional HashGraph on this drive, kept up to date (src/hashgraph-piece.mjs)
       // and fetched from Radicle: only the branches of its authors, single-branch at depth 1 (src/piece-sync.mjs);
