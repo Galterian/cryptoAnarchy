@@ -2,7 +2,7 @@
 // Publish the demo people to Radicle as real records: one `demo-<name>` branch per person in each of the 7 data repos
 // (never the core repo, never `ledger/…` or `persons/…` — real nodes read only those, so the demo stays out of the
 // real economy). Each branch is an orphan holding only that person's records, so
-//   git clone --single-branch --depth 1 --branch demo-<name> http://localhost:8080/<rid>.git
+//   git clone --single-branch --depth 1 --branch demo-<name> https://92-5-138-121.sslip.io/<rid>.git
 // fetches just what one is concerned with, never the whole HashGraph.
 //
 //   HashGraph        events/<YYYY-MM>/<seq:8>-<hash16>.json (the person's signed events) + head.json

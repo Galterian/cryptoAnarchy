@@ -297,7 +297,7 @@ const demoPage = (() => {
     <p class="page-sub">${demo.profiles.length} simulated people of the cryptoAnarchy demo, ${demo.events.length} signed events up to ${esc(String(demo.events.at(-1)?.at || '').slice(0, 10))}.
       Each one's records are on their own <code>demo-&lt;name&gt;</code> branch in the data repos (never in the real <code>ledger/…</code> / <code>persons/…</code> branches):
       the signed profile (Profiles), the signed events (HashGraph), and per data repo a <code>wallet.json</code> of what they hold and the vouchers they issued, each with its provenance.
-      Clone one alone: <code>git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/&lt;rid&gt;.git/&lt;nid&gt;</code>.</p>
+      Clone one alone: <code>git clone --single-branch --depth 1 --branch demo-ana https://${SEED}/&lt;rid&gt;.git/&lt;nid&gt;</code>.</p>
     <p><a href="/crypto-anarchy/app/"><b>Open the demo in the app</b></a> — every tab (wallet, market, station, projects, governance, stats) for any demo person, read-only. Click a name to open their wallet.</p>
     <table class="ca-table"><thead><tr><th>person</th><th>region</th><th>vouchers · measure</th><th>trade / score</th><th>profile · events</th><th>wallet</th></tr></thead><tbody>
 ${rows}

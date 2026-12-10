@@ -62,7 +62,7 @@ import { draftOffer } from './offer-draft.mjs';
 import { draftSwap } from './swap-draft.mjs';
 import { draftProposal } from './proposal-draft.mjs';
 import { changeableRules } from './economy.mjs';
-import { plannedTree } from './project-tree.mjs';
+import { plannedTree, normRecipe } from './project-tree.mjs';
 import { hashgraphShare, pieceGraph, voucherBoxes, voucherActivity, eventVouchers } from './hashgraph-share.mjs';
 
 // The stations: whoever acks swaps and pick-ups, with their home (to pick the one I am at). → [{ id, name, region, lat, lon, acks }]
@@ -201,7 +201,7 @@ export function views(node) {
             return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e && node.isSandbox?.(e._hash) ? { sandbox: true } : e ? { radicle: radicleRef(e, rid, profiles, node.demo, node.repos.hashgraph) } : {}) }; }),
           inputs: n.inputs.map(deco) }; };
       const top = deco(t);
-      return plain({ ...top, chain: supplyChain(top), plan: projectPlanView(S.holdings.get(holding)), planned: S.holdings.get(holding)?.gsp === 'promise' ? plannedTree(node.catalog(), S.holdings.get(holding).def, { shares: S.holdings.get(holding).units, start: S.holdings.get(holding).at }) : null, lead: S.holdings.get(holding)?.author || null,
+      return plain({ ...top, chain: supplyChain(top), plan: projectPlanView(S.holdings.get(holding)), planned: S.holdings.get(holding)?.gsp === 'promise' ? plannedTree(node.catalog(), S.holdings.get(holding).def, { shares: S.holdings.get(holding).units, start: S.holdings.get(holding).at, recipe: S.holdings.get(holding).plan?.recipe || null }) : null, lead: S.holdings.get(holding)?.author || null,
         // what the backers brought into a project (materials, work hours): boxes in its supply chain
         backed: [...(S.holdings.get(holding)?.paid_with || new Map())].map(([id, legs]) => ({ id, name: name(id), legs: legs.map(l => { const x = S.holdings.get(l.holding); return { holding: l.holding, name: x?.title || x?.def?.id || l.holding.slice(0, 8), def: x?.def.id || null, units: l.units }; }) })), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }), dir: node.repos.hashgraph })?.branch_url : null) });
     },
@@ -496,6 +496,12 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/swap-draft') return streamed(b, (onText) => V.swapDraft(b, onText));
         if (p === '/api/proposal-draft') return streamed(b, (onText) => V.proposalDraft(b, onText));
         if (p === '/api/project-plan') return streamed(b, (onText) => V.projectPlan(b, onText));
+        // the draft's supply chain with its own recipe (a product the catalog does not have)
+        if (p === '/api/project-tree') {
+          const r = b.recipe ? normRecipe(b.recipe, { resolve: (x) => node.catalog().resolve(x) }) : null;
+          if (r?.error) return send(200, { error: r.error });
+          return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(b.template || '') }, { shares: Math.max(1, Math.min(10000, Number(b.shares) || 1)), start: b.start || new Date().toISOString(), recipe: r?.recipe || null }) || { error: 'this template names no product to make' });
+        }
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));

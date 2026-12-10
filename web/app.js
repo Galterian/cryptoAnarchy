@@ -310,11 +310,12 @@ function setupNewProject() {
     try {
       const body = { text: $('#npIdea').value.trim(), ...(noLlm ? { no_llm: true } : {}) };
       const r = noLlm ? await post('project-plan', body) : await postStream('project-plan', body, (pj) => {
-        form.innerHTML = liveView(pj, [['title', 'title'], ['template', 'template'], ['steps', 'the plan'], ['needs', 'it needs'], ['assumptions', 'it assumed'], ['questions', 'it asks you'], ['asks', 'each backer brings']]);
+        const rc = pj?.recipe && typeof pj.recipe === 'object' ? [pj.recipe.product?.name ? `${pj.recipe.product.name} — made of:` : null, ...(Array.isArray(pj.recipe.parts) ? pj.recipe.parts : []).map(x => x && `${x.name || x.id || '…'}${x.role ? ` (${x.role})` : ''}${x.labour_hours ? ` · ${x.labour_hours} h each` : ''}`)].filter(Boolean) : [];
+        form.innerHTML = liveView({ ...pj, recipe_lines: rc }, [['title', 'title'], ['template', 'template'], ['recipe_lines', 'its own recipe (no template makes it)'], ['steps', 'the plan'], ['needs', 'it needs'], ['assumptions', 'it assumed'], ['questions', 'it asks you'], ['asks', 'each backer brings']]);
       });
       if (!r.plan) { out.className = 'small err'; out.textContent = (r.problems || []).join('; ') || 'no plan'; return; }
       out.className = 'small muted';
-      out.textContent = r.source === '8b+template' ? `the 8B's plan on the nearest template, checked (${Math.round(r.ms / 1000)} s)` : r.source === '8b' ? `the 8B's plan, checked (${Math.round(r.ms / 1000)} s)` : `the template's plan${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
+      out.textContent = r.plan.recipe ? `the 8B's plan with its own recipe for ${r.plan.recipe.product.name} — no template makes it; ${r.plan.template.name} carries only the shares (${Math.round(r.ms / 1000)} s)` : r.source === '8b+template' ? `the 8B's plan on the nearest template, checked (${Math.round(r.ms / 1000)} s)` : r.source === '8b' ? `the 8B's plan, checked (${Math.round(r.ms / 1000)} s)` : `the template's plan${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
       if (noLlm) {
         const words = $('#npIdea').value.toLowerCase().split(/[^a-zа-я0-9]+/).filter(x => x.length > 2);
         const score = (x) => words.filter(w => `${x.name} ${x.goal}`.toLowerCase().includes(w)).length;
@@ -337,6 +338,8 @@ function setupNewProject() {
       <span class="k">each backer brings</span><div data-rows="np_want"><div class="rowbox"></div><button type="button" class="small" id="npAdd">+ add</button></div>
       <span class="k">measure</span><span>a share asks ${glb(p.ask_value)} for a share of ${glb(p.share_value)} ${p.fair ? '<span class="flag passed">fair</span>' : '<span class="flag yellow">check it</span>'}${p.delivers ? ` · each backer gets ${p.delivers.per_share} × ${esc(defName(p.delivers.id))}` : ''}</span>
     </div>
+    ${p.recipe ? `<label class="small"><input type="checkbox" name="np_recipe" checked> the 8B's own recipe for <b>${esc(p.recipe.product.name)}</b>: ${p.recipe.parts.length} parts${p.recipe.roles?.length ? `, made by ${p.recipe.roles.map(x => `${esc(x.role)} ×${x.count}`).join(', ')}` : ''} <span class="flag yellow">proposed, not in the catalog</span> <span class="muted">kept with the project; untick to plan on the template's own product</span></label>`
+      : p.fits === false ? `<div class="small err">⚠ no template makes this: the supply chain below is ${esc(p.template.name)}'s, not yours — plan with the 8B to get the product's own recipe</div>` : ''}
     <div id="npTree"></div>
     <h4>The plan <span class="muted small">one step per line — signed with the project, everyone sees it and which step is in progress</span></h4>
     <textarea name="np_steps" rows="6" class="wide">${esc((p.steps || []).join('\n'))}</textarea>
@@ -370,11 +373,13 @@ function setupNewProject() {
     const drawTree = async () => {
       const v = $('[name=np_t]', form).value, sv = (S.savedTpl || []).find(x => x.id === v), tid = sv ? sv.base.id : v;
       const shares = Math.max(1, Number($('[name=np_shares]', form).value) || 1);
-      const r = await api(`project-tree?template=${encodeURIComponent(tid)}&shares=${shares}`).catch(e => ({ error: e.message }));
+      const recipe = p.recipe && $('[name=np_recipe]', form)?.checked ? p.recipe : null;
+      const r = await (recipe ? post('project-tree', { template: tid, shares, recipe }) : api(`project-tree?template=${encodeURIComponent(tid)}&shares=${shares}`)).catch(e => ({ error: e.message }));
       $('#npTree').innerHTML = plannedHtml(r, { open: true });
     };
     $('[name=np_t]', form).onchange = (ev) => { loadTpl(ev.target.value); drawTree(); };
     $('[name=np_shares]', form).addEventListener('change', drawTree);
+    if ($('[name=np_recipe]', form)) $('[name=np_recipe]', form).onchange = drawTree;
     if (p.loadTemplate) loadTpl(p.loadTemplate);
     drawTree();
     if ($('#npReplan', form)) $('#npReplan', form).onclick = () => {
@@ -397,7 +402,9 @@ function setupNewProject() {
         const off = await post('act', { type: 'offer', body: { holding: reg.event._hash, units: shares, want, days } });
         if (off.applied === false) throw new Error(`shares offer: ${off.why}`);
         // the plan goes into the ledger too: everyone sees it on the project and in its supply chain
-        if (steps.length) { const pl = await post('act', { type: 'project_plan', body: { project: reg.event._hash, steps, needs, ...(p.why || sv?.goal ? { goal: (p.why || sv.goal).slice(0, 300) } : {}) } }); if (pl.applied === false) throw new Error(`plan: ${pl.why}`); }
+        const recipe = p.recipe && $('[name=np_recipe]', form)?.checked ? p.recipe : null;
+        if (recipe && !steps.length) steps.push(`Make ${recipe.product.name} ×${shares * (recipe.units_per_share || 1)}`);
+        if (steps.length) { const pl = await post('act', { type: 'project_plan', body: { project: reg.event._hash, steps, needs, ...(recipe ? { recipe } : {}), ...(p.why || sv?.goal ? { goal: (p.why || sv.goal).slice(0, 300) } : {}) } }); if (pl.applied === false) throw new Error(`plan: ${pl.why}`); }
         // started: the panel folds (user 2026-12-09: "When I start the project the 'Start a new project' will be collapsed")
         out.className = 'small ok'; out.textContent = `started “${title || t.name}”: ${shares} shares open for ${days} days${steps.length ? `, ${steps.length} steps` : ''}${reg.sandbox ? ' (sandbox)' : ''}`;
         form.innerHTML = ''; $('#npIdea').value = ''; $('#newProj').open = false;
@@ -446,8 +453,10 @@ function planFlow(t) {
 function plannedHtml(r, { open = false } = {}) {
   if (!r || r.error) return r?.error ? `<div class="muted small">expected supply chain: ${esc(r.error)}</div>` : '';
   const late = r.late_days ? ` <span class="flag red">${r.late_days} d later than the ${r.promised_days} d it promises</span>` : r.promised_days ? ` <span class="muted">· promises ${r.promised_days} d</span>` : '';
-  return `<details class="planned" ${open ? 'open' : ''}><summary><b>Expected supply chain</b> <span class="small muted">${esc(r.product.name)} ×${r.product.units} · ${r.parts} parts · ${r.hours} h of work for ${r.workers} · ${r.days} d${late}</span></summary>
-    <div class="small muted">from the catalog: each part's inputs and work hours; raw materials to bring: ${r.raw.map(x => `${esc(x.name)} ×${x.units}`).join(' · ') || '—'}${r.truncated ? ' · (cut at 120 parts)' : ''}</div>
+  const who = (r.people || []).map(x => `<span class="chip" title="${esc(x.role)}">${esc(x.name)}: ${x.parts ? `${x.hours} h, ${x.parts} part${x.parts === 1 ? '' : 's'}` : x.hours ? `${x.hours} h` : /organi[sz]|coordinat|lead|manag/i.test(x.role) ? 'brings the materials' : 'free'}</span>`).join(' ');
+  return `<details class="planned" ${open ? 'open' : ''}><summary><b>Expected supply chain</b> <span class="small muted">${esc(r.product.name)} ×${r.product.units} · ${r.parts} parts · ${r.hours} h of work for ${r.workers} people, side by side · ${r.days} d${late}</span></summary>
+    <div class="small muted">${r.proposed ? 'from the project\'s own recipe (proposed, not in the catalog)' : 'from the catalog'}: each part's inputs and work hours; raw materials to bring: ${r.raw.map(x => `${esc(x.name)} ×${x.units}${x.proposed ? ' <span class="flag yellow">not in the catalog</span>' : ''}`).join(' · ') || '—'}${r.truncated ? ' · (cut at 120 parts)' : ''}</div>
+    ${who ? `<div class="small">who does what: ${who}</div>` : ''}
     <div class="chainbox">${timeGraph(r)}</div></details>`;
 }
 function planEditor(p) {
@@ -1746,7 +1755,8 @@ function timeGraph(c) {
     }
     s += `<text x="${8 + b.depth * 12}" y="${y + 15}" font-size="11.5" fill="${col}">${esc(clip(b.name, (b.units != null ? 28 : 34) - b.depth * 2))}${b.units != null ? `<tspan fill="#8f8e86"> ×${b.units}</tspan>` : ''}</text>`;
     if (b.planned) {   // expected, not yet happened: an outline with the days and hours it takes
-      s += `<rect x="${x0.toFixed(1)}" y="${y + 6}" width="${(x1 - x0).toFixed(1)}" height="${RH - 12}" rx="3" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-dasharray="4 2"><title>${esc(b.name)}${b.units != null ? ` ×${b.units}` : ''}: ${b.project ? 'the project' : b.produced ? `made in ${b.days} d (${b.hours} h of work)` : `brought in ${b.days} d`} · ${esc(String(b.start).slice(0, 10))} → ${esc(String(b.end).slice(0, 10))}</title></rect>`;
+      s += `<rect x="${x0.toFixed(1)}" y="${y + 6}" width="${(x1 - x0).toFixed(1)}" height="${RH - 12}" rx="3" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-dasharray="4 2"><title>${esc(b.name)}${b.units != null ? ` ×${b.units}` : ''}: ${b.project ? 'the project' : b.produced ? `made in ${b.days} d (${b.hours} h of work)` : `brought in ${b.days} d`}${b.who?.length ? ` by ${esc(b.who.join(', '))}` : ''} · ${esc(String(b.start).slice(0, 10))} → ${esc(String(b.end).slice(0, 10))}</title></rect>`;
+      if (b.who?.length && b.produced) { const w = b.who.length > 2 ? `${b.who.length} people` : b.who.join(' + '); s += `<text x="${(x1 + 4).toFixed(1)}" y="${y + 15}" font-size="9.5" fill="#8f8e86">${esc(clip(w, 34))}</text>`; }
       if (b.parent && row.has(b.parent) && !b.project) { const py = 6 + row.get(b.parent) * RH + RH / 2; s += `<path d="M${x1.toFixed(1)},${y + RH / 2} L${x1.toFixed(1)},${py}" fill="none" stroke="${col}" stroke-dasharray="3 2" opacity="0.6"/>`; }
       return;
     }

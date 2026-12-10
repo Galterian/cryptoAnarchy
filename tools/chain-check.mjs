@@ -9,7 +9,7 @@ import { plannedTree } from '../src/project-tree.mjs';
 import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
-import { radicleLinks, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
+import { radicleLinks, linkConfig, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
 import { demoRecords } from './publish/demo-publish.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
@@ -458,6 +458,9 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   const L = radicleLinks({ rid: 'rad:zABC', branch: 'demo-ana', path: 'events/2027-01/00000001-abcd.json', nid: 'z6MkNID' }, { explorer: 'https://x.example', node: 'localhost:8080', nid: 'z6MkDEF' });
   ok(L.explorer === 'https://x.example/nodes/localhost:8080/rad:zABC/remotes/z6MkNID/tree/demo-ana/events/2027-01/00000001-abcd.json' && L.branch_url === 'https://x.example/nodes/localhost:8080/rad:zABC/remotes/z6MkNID/tree/demo-ana', `explorer links on the person's branch in its namespace (${L.explorer})`);
   ok(L.clone === 'git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/zABC.git/z6MkNID', 'the clone fetches only that branch, depth 1, from the namespace');
+  // user 2026-12-11: a localhost:8080 link "Could not connect" for anyone else — by default the links name the public seed
+  const D0 = radicleLinks({ rid: 'rad:zABC', branch: 'demo-ana', nid: 'z6MkNID' }, linkConfig({}));
+  ok(D0.explorer.startsWith('https://dimensions-4e9ae.web.app/nodes/92-5-138-121.sslip.io/rad:zABC/') && D0.clone.endsWith('https://92-5-138-121.sslip.io/zABC.git/z6MkNID'), `by default the links open on the public seed (${D0.explorer})`);
   ok(radicleLinks({ rid: 'rad:zABC', branch: 'b' }, { explorer: 'e', node: 'n', nid: 'z6MkDEF' }).nid === 'z6MkDEF' && radicleLinks({ rid: null, branch: 'b' }) === null, 'the publishing node by default; no repo, no link');
   ok(repoKind(S.holdings.get(cook)) === 'services' && repoKind(S.holdings.get(tom)) === 'goods', 'a voucher goes to the repo of its kind');
   {   // the explorer reads tree/demo-filip2/… as branch demo-filip: links name the branch's commit (loose or packed ref)
@@ -1072,6 +1075,48 @@ for (const on of [true, false]) {
   ok(p.raw.some(r => /steel/i.test(r.name)) && p.raw.every(r => r.units > 0), `the raw materials to bring: ${p.raw.map(r => `${r.name} ×${r.units}`).join(', ')}`);
   ok(p.bars.every((x, i) => !x.parent || p.bars.slice(0, i).some(y => y.part === x.parent)) && p.bars.filter(x => x.parent && x.parent !== 'project').every(x => x.end <= p.bars.find(y => y.part === x.parent).start), 'a parent comes before its parts, and each part is ready when the part it goes into starts');
   ok(p.days <= p.promised_days && p.hours > 100 && p.workers === 4, `${p.hours} h for a party of 4: ${p.days} d, within the 45 d it promises`);
+}
+
+// 31b. people side by side (user 2026-12-11: "no parallel work from different people, the schedule is flat") and a product
+//      no template makes (a skateboard planned on the bicycle chain): the project's own recipe, kept with the project
+{
+  const cat = loadCatalog(path.resolve(here, '..', '..'));
+  const p = plannedTree(cat, G('prj_community_bikes'), { shares: 10, start: '2027-05-01T00:00:00Z' });
+  const by = (n) => p.bars.find(x => x.name.startsWith(n));
+  const overlap = (a, b) => a.start < b.end && b.start < a.end;
+  ok(by('Bicycle frame').who.every(w => /frame builder/.test(w)) && by('City bicycle').who.join() === 'assembler' && p.people.find(x => x.role === 'organiser').hours === 0 && by('Steel tube').who[0] === 'organiser',
+    `the frame builders make the frames, the assembler the bicycle, the organiser brings the materials (${by('Bicycle frame').who})`);
+  const busy = p.bars.filter(b => b.produced && b.who?.length);
+  ok(busy.some((a, i) => busy.slice(i + 1).some(b => overlap(a, b) && !a.who.some(w => b.who.includes(w)))), 'two parts are made at the same time by different people');
+  ok(p.people.every(x => { const mine = busy.filter(b => b.who.includes(x.name)).sort((a, b) => (a.start < b.start ? -1 : 1)); return mine.every((b, i) => !i || mine[i - 1].end <= b.start); }), 'one person makes one part at a time');
+  const raw = { product: { name: 'Skateboard', labour_hours: 1, role: 'assembler', inputs: [{ use: 'p1', units: 1 }, { use: 'p2', units: 2 }, { use: 'p3', units: 4 }, { use: 'Bearing', units: 8 }] },
+    roles: [{ role: 'deck maker', count: 2 }, { role: 'metal worker', count: 1 }, { role: 'assembler', count: 1 }],
+    parts: [{ id: 'p1', name: 'Deck (7-ply maple)', labour_hours: 3, role: 'deck maker', inputs: [{ use: 'Maple veneer (sheet)', units: 7 }] },
+      { id: 'p2', name: 'Truck', labour_hours: 1.5, role: 'metal worker', inputs: [{ use: 'good_aluminium_kg', units: 0.4 }] },
+      { id: 'p3', name: 'Wheel (urethane)', labour_hours: 0.25, role: 'assembler', inputs: [{ use: 'Polyurethane (kg)', units: 0.1 }] }] };
+  const answer = { template: 'prj_community_bikes', fits: false, title: 'My skateboard brand', shares: 10, asks: [{ def: 'svc_project_work_hour', units: 30 }], steps: ['Design the deck', 'Build ten'], recipe: raw };
+  const fake = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }), text: async () => '' });
+  const r = await planProject({ catalog: cat, text: 'I want to make a brand of mine: skateboards, partially a free board', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: fake });
+  const rc = r.plan?.recipe;
+  ok(rc && rc.product.name === 'Skateboard' && rc.parts[1].inputs[0].def?.id === 'good_aluminium_kg' && rc.product.inputs[0].part === 'p1' && rc.product.inputs[3].raw === 'Bearing' && r.plan.fits === false && r.plan.delivers.proposed,
+    `the 8B's recipe: parts, catalog items and raw materials told apart (${JSON.stringify(rc?.product.inputs)})`);
+  ok(['Maple veneer (sheet)', 'Polyurethane (kg)', 'Bearing'].every(m => r.plan.needs.some(n => n.what === m && n.kind === 'material')), 'a raw material the catalog lacks is a need');
+  const k = plannedTree(cat, G('prj_community_bikes'), { shares: 10, start: '2027-05-01T00:00:00Z', recipe: rc });
+  const kb = (n) => k.bars.find(x => x.name.startsWith(n));
+  ok(k.proposed && k.product.name === 'Skateboard' && k.product.units === 10 && kb('Deck').units === 10 && kb('Wheel').units === 40 && !k.bars.some(b => /Bicycle/.test(b.name)) && kb('Deck').who.every(w => /deck maker/.test(w)) && overlap(kb('Deck'), kb('Truck')),
+    `the skateboard's own chain, not the bicycle's: decks and trucks made side by side (${k.days} d, ${k.raw.map(x => `${x.name} ×${x.units}`).join(', ')})`);
+  const tp = templatePlan({ catalog: cat, text: 'I want to make a brand of mine: skateboards, partially a free board' });
+  ok(tp.fits === false && tp.needs.some(n => /no template makes it/.test(n.what)), 'no 8B and no template matches: it says so');
+  // on the ledger: the recipe goes with the project's plan, checked by the fold
+  const { w, fold } = setup();
+  const prj = w.emit('ana', 'gsp_register', { def: G('prj_community_bikes'), units: 10, title: 'My skateboard brand' }, { loc: SOF })._h;
+  const pl = w.emit('ana', 'project_plan', { project: prj, steps: ['Design the deck', 'Build ten'], recipe: rc });
+  const loop = w.emit('ana', 'project_plan', { project: prj, steps: ['again'], recipe: { product: { name: 'x', inputs: [{ part: 'a', units: 1 }] }, parts: [{ id: 'a', name: 'A', inputs: [{ part: 'a', units: 1 }] }] } });
+  const rev = w.emit('ana', 'project_plan', { project: prj, steps: ['Design the deck', 'Build ten', 'Ride'] });
+  const S = fold(), v = projectPlanView(S.holdings.get(prj));
+  ok(!why(S, pl) && /made of itself/.test(why(S, loop)) && !why(S, rev) && v.recipe?.product.name === 'Skateboard' && v.recipe.parts.length === 3 && v.steps.length === 3,
+    `the fold keeps the recipe with the project, refuses a recipe that loops, and a revision keeps it (${why(S, loop)})`);
+  ok(invariant(fold()).drift === 0, 'a recipe: invariant drift 0');
 }
 
 // 32. Redeem my vouchers as one pack (user 2026-12-10: "load all my vouchers that are in the station … packed as transaction

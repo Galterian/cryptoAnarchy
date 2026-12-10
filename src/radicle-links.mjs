@@ -1,9 +1,11 @@
 // Where a record lives on Radicle, as links a person can open: the explorer page of the file on the author's own
 // branch in the publisher's namespace, and a clone of only that branch (never the whole HashGraph).
-//   explorer  https://dimensions-4e9ae.web.app/nodes/localhost:8080/rad:<rid>/remotes/<nid>/tree/<branch>/<path>
-//   clone     git clone --single-branch --depth 1 --branch <branch> http://localhost:8080/<rid>.git/<nid>
+//   explorer  https://dimensions-4e9ae.web.app/nodes/92-5-138-121.sslip.io/rad:<rid>/remotes/<nid>/tree/<branch>/<path>
+//   clone     git clone --single-branch --depth 1 --branch <branch> https://92-5-138-121.sslip.io/<rid>.git/<nid>
+// The node is the public OCI seed, so the links open for anyone (user 2026-12-11: localhost:8080 "Could not connect");
+// CA_RAD_NODE=localhost:8080 points them at a radicle-httpd of one's own (plain http only for localhost).
 // (radicle-httpd serves a namespace's refs at <rid>.git/<nid>; the bare <rid>.git only has the canonical main.)
-// Env: CA_EXPLORER (https://dimensions-4e9ae.web.app)  CA_RAD_NODE (localhost:8080)  CA_RAD_NID (the publishing node)
+// Env: CA_EXPLORER (https://dimensions-4e9ae.web.app)  CA_RAD_NODE (92-5-138-121.sslip.io)  CA_RAD_NID (the publishing node)
 import fs from 'node:fs';
 import path from 'node:path';
 import { branchFor } from './hashgraph-store.mjs';
@@ -21,7 +23,7 @@ export function repoKind(h) {
 
 export const linkConfig = (env = process.env) => ({
   explorer: (env.CA_EXPLORER || 'https://dimensions-4e9ae.web.app').replace(/\/+$/, ''),
-  node: env.CA_RAD_NODE || 'localhost:8080',
+  node: env.CA_RAD_NODE || '92-5-138-121.sslip.io',
   nid: env.CA_RAD_NID || 'z6Mkrh3gkVD8E4cJgibm1NDmStUCJuVASwmtq9C1Juvag6yy',
 });
 
@@ -58,7 +60,7 @@ export function radicleLinks({ rid, branch, path: file = '', nid, rev, dir }, cf
   const base = `${cfg.explorer}/nodes/${cfg.node}/${rid}/remotes/${nid}/tree/${rev || branch}`;
   const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
   return { rid, nid, branch, ...(rev ? { rev } : {}), path: file, explorer: file ? `${base}/${enc(file)}` : base, branch_url: base,
-    clone: `git clone --single-branch --depth 1 --branch ${branch} http://${cfg.node}/${rid.replace(/^rad:/, '')}.git/${nid}` };
+    clone: `git clone --single-branch --depth 1 --branch ${branch} ${/^(localhost|127\.)/.test(cfg.node) ? 'http' : 'https'}://${cfg.node}/${rid.replace(/^rad:/, '')}.git/${nid}` };
 }
 
 /** The branch an author's records are on: `demo-<handle>` for demo people, else ledger/persons/<id> (groups alike). */

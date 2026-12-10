@@ -20,6 +20,7 @@ import { verifyEvent, eventHash, compareEvents, GROUP_RE } from './events.mjs';
 import { sha256Hex } from './canonical.mjs';
 import { ID_RE } from './identity.mjs';
 import { createRatings } from './ratings.mjs';
+import { normRecipe } from './project-tree.mjs';
 
 const DAY = 86_400_000;
 const POOL = (region) => `pool:${region || 'global'}`;
@@ -1877,9 +1878,14 @@ function applyProjectPlan(ctx, e) {
   if (b.needs !== undefined && (!Array.isArray(b.needs) || b.needs.length > 16)) return 'project_plan: needs 0..16';
   const needs = (b.needs || []).map(n => ({ what: text(n?.what, 120), kind: /^[a-z_]{1,20}$/.test(n?.kind || '') ? n.kind : 'information', ...(text(n?.why, 160) ? { why: text(n.why, 160) } : {}) }));
   if (needs.some(n => !n.what)) return 'project_plan: each need has what';
+  // the project's own recipe, for a product the catalog does not have (user 2026-12-11): kept with the project, never in
+  // the catalog; a revision without one keeps the last, recipe: null drops it
+  let recipe = h.plan?.recipe || null;
+  if (b.recipe === null) recipe = null;
+  else if (b.recipe !== undefined) { const r = normRecipe(b.recipe); if (r.error) return `project_plan: ${r.error}`; recipe = r.recipe; }
   const old = h.plan?.steps || [];
   const rev = (h.plan?.rev || 0) + 1;
-  h.plan = { rev, at: e.at, event: e._hash, goal: text(b.goal, 300), needs, revs: [...(h.plan?.revs || []), { rev, at: e.at, event: e._hash, steps: steps.length }],
+  h.plan = { rev, at: e.at, event: e._hash, goal: text(b.goal, 300), needs, ...(recipe ? { recipe } : {}), revs: [...(h.plan?.revs || []), { rev, at: e.at, event: e._hash, steps: steps.length }],
     steps: steps.map(t => old.find(s => s.text === t) || { text: t, status: 'todo', history: [] }) };
   return '';
 }
@@ -1922,7 +1928,7 @@ export function projectPlanView(h) {
   if (!p) return null;
   const steps = p.steps.map((s, i) => ({ i, text: s.text, status: s.status, started_at: s.started_at || null, done_at: s.done_at || null, note: s.history.at(-1)?.note || null, history: s.history }));
   const cur = steps.find(s => s.status === 'in_progress') || steps.find(s => s.status === 'todo') || null;
-  return { rev: p.rev, at: p.at, goal: p.goal, needs: p.needs, steps, current: cur ? cur.i : null, done: steps.filter(s => s.status === 'done').length };
+  return { rev: p.rev, at: p.at, goal: p.goal, needs: p.needs, ...(p.recipe ? { recipe: p.recipe } : {}), steps, current: cur ? cur.i : null, done: steps.filter(s => s.status === 'done').length };
 }
 
 /** Every rule a rule_change may set: [{ path, value, bounds? }] (numbers and booleans, the protected ones left out). */
