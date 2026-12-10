@@ -983,7 +983,7 @@ for (const on of [true, false]) {
   const near = w.emit('ana', 'swap', { give: [{ holding: honey, units: 1 }], want: [{ def: G('good_icecream'), units: 4 }], station: st.id }, { loc: SOF });
   const ack = w.emit('station', 'station_ack', { swap: near._h }, { other_parent: near._h, loc: SOF });
   S = fold();
-  ok(S.pending_swaps.get(over._h)?.status === 'pending' && /at most \+5%/.test(S.rejected.find(r => r.type === 'station_ack' && r.at > S.pending_swaps.get(over._h).at)?.why || ''), 'a station gives at most +5 %: 2700 for 2400 (12.5 %, inside the barter ±15 %) is refused at the station');
+  ok(S.pending_swaps.get(over._h)?.status === 'pending' && /at most \+10%/.test(S.rejected.find(r => r.type === 'station_ack' && r.at > S.pending_swaps.get(over._h).at)?.why || ''), 'a station gives at most +10 %: 2700 for 2400 (12.5 %, inside the barter ±15 %) is refused at the station');
   ok(!why(S, ack) && units(S, ice, a.id) === 4 && fairs(S, a) === 2 && fairs(S, st) === 0, `1200 for 1200 at the station: done, and no trade credit for anyone (${why(S, ack)})`);
   ok(invariant(S).drift === 0, 'fair barter: invariant drift 0');
 }
@@ -1072,6 +1072,90 @@ for (const on of [true, false]) {
   ok(p.raw.some(r => /steel/i.test(r.name)) && p.raw.every(r => r.units > 0), `the raw materials to bring: ${p.raw.map(r => `${r.name} ×${r.units}`).join(', ')}`);
   ok(p.bars.every((x, i) => !x.parent || p.bars.slice(0, i).some(y => y.part === x.parent)) && p.bars.filter(x => x.parent && x.parent !== 'project').every(x => x.end <= p.bars.find(y => y.part === x.parent).start), 'a parent comes before its parts, and each part is ready when the part it goes into starts');
   ok(p.days <= p.promised_days && p.hours > 100 && p.workers === 4, `${p.hours} h for a party of 4: ${p.days} d, within the 45 d it promises`);
+}
+
+// 32. Redeem my vouchers as one pack (user 2026-12-10: "load all my vouchers that are in the station … packed as transaction
+//     pack and on the QR station once scanned their status will be set at with its holder"): all or none, at the scan only
+{
+  const { w, a, c, st, fold } = setup();
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const ice = w.emit('cveta', 'gsp_register', { def: G('good_icecream'), units: 10 }, { loc: SOF })._h;
+  const bike = w.emit('cveta', 'gsp_register', { def: G('good_bicycle'), units: 2 }, { loc: SOF })._h;
+  w.emit('cveta', 'give', { holding: ice, units: 10, to: POOL });
+  w.emit('cveta', 'give', { holding: bike, units: 2, to: POOL });
+  w.emit('station', 'station_stock', { holding: ice, units: 10 });
+  w.emit('station', 'station_stock', { holding: bike, units: 2 });
+  const sw = w.emit('ana', 'swap', { give: [{ holding: honey, units: 5 }], want: [{ def: G('good_icecream'), units: 2 }, { def: G('good_bicycle'), units: 1 }], station: st.id }, { loc: SOF });
+  w.emit('station', 'station_ack', { swap: sw._h }, { other_parent: sw._h });
+  let S = fold();
+  ok(units(S, ice, a.id) === 2 && units(S, bike, a.id) === 1 && S.stock.get(ice).get(st.id) === 10 && S.stock.get(bike).get(st.id) === 2, `Ana's ice cream and bicycle wait on the shelf (${why(S, sw)})`);
+  const P = (items, station = st.id) => ({ holding: items[0].holding, units: items[0].units, items, station });
+  const twice = w.emit('ana', 'pickup', P([{ holding: ice, units: 1 }, { holding: ice, units: 1 }]));
+  const tooMany = w.emit('ana', 'pickup', P(Array.from({ length: 13 }, () => ({ holding: ice, units: 1 }))));
+  const over = w.emit('ana', 'pickup', P([{ holding: ice, units: 2 }, { holding: bike, units: 2 }]));
+  const both = w.emit('ana', 'pickup', { holding: ice, units: 1, items: [{ holding: bike, units: 1 }], station: st.id });   // the first item differs
+  const pk = w.emit('ana', 'pickup', P([{ holding: ice, units: 2 }, { holding: bike, units: 1 }]));
+  S = fold();
+  ok(/twice/.test(why(S, twice)) && /items 1..12/.test(why(S, tooMany)) && /not enough units/.test(why(S, over)) && /first item/.test(why(S, both)), `a pack: no voucher twice, at most 12, every item has its units, items or holding (${why(S, twice)} · ${why(S, over)})`);
+  const p = S.pending_swaps.get(pk._h);
+  ok(!why(S, pk) && p?.status === 'pending' && p.items.length === 2 && units(S, ice, a.id) === 2 && !S.pickups?.some(x => x.id === pk._h), `signing the pack moves nothing: it waits for the station's scan (${why(S, pk)})`);
+  w.emit('station', 'station_ack', { pickup: pk._h }, { other_parent: pk._h });
+  S = fold();
+  const ice2 = S.holdings.get(`${[...S.pickups].find(x => x.id === pk._h)?.station_ack}:r0`), bike2 = S.holdings.get(`${[...S.pickups].find(x => x.id === pk._h)?.station_ack}:r1`);
+  ok(S.pickups.filter(x => x.id === pk._h).length === 2 && units(S, ice, a.id) === 0 && units(S, bike, a.id) === 0 && ice2?.owners.get(a.id) === 2 && bike2?.owners.get(a.id) === 1 && ice2.author === st.id, 'scanned: both go home at once, each reissued by the station (:r0, :r1)');
+  ok(S.stock.get(ice).get(st.id) === 8 && S.stock.get(bike).get(st.id) === 1 && provenanceTree(S, bike2.id).inputs[0]?.holding === bike, 'the shelf gives them up; each new voucher traces back to the old one');
+  // all or none: the station's shelf lost one of the pack's goods before the scan → the whole pack waits
+  const pk2 = w.emit('ana', 'pickup', P([{ holding: ice2.id, units: 1 }, { holding: honey, units: 1 }], 'any'));
+  const ack2 = w.emit('station', 'station_ack', { pickup: pk2._h }, { other_parent: pk2._h });
+  S = fold();
+  ok(why(S, ack2) !== '' && ice2.id && units(S, ice2.id, a.id) === 2 && !S.pickups.some(x => x.id === pk2._h), `all or none: one voucher not on this shelf, nothing moves (${why(S, ack2)})`);
+  ok(invariant(S).drift === 0, 'pick-up packs: invariant drift 0');
+}
+
+// 33. Shopping barter (user 2026-12-10: "clickable only once the tolerance is 5% or less … In case you click it either
+//     way you should get a penalty Greedy"): a swap taking more than +station_tolerance_pct over what I give marks me greedy
+{
+  const { w, a, b, fold } = setup();
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_potato_kg'), units: 20 }, { loc: SOF })._h;
+  w.emit('boris', 'gsp_register', { def: G('svc_cooking_hour'), units: 3 }, { loc: SOF });
+  const cook = fold().holdings && [...fold().holdings.values()].find(h => h.def.id === 'svc_cooking_hour').id;
+  w.emit('boris', 'offer', { holding: cook, units: 2, want: [{ def: G('good_potato_kg'), units: 5 }] }, { loc: SOF });
+  const g0 = fold().ratings.view(a.id).greedy || 0;
+  // 5 kg of potatoes (1200) for an hour of cooking (1369): +14.1 % — inside the people's ±15 %, over the shop's +10 %
+  const sw = w.emit('ana', 'swap', { give: [{ holding: bread, units: 5 }], want: [{ def: G('svc_cooking_hour'), units: 1 }] }, { loc: SOF });
+  let S = fold();
+  ok(!why(S, sw) && S.swaps.get(sw._h)?.greedy && (S.ratings.view(a.id).greedy || 0) > g0 && S.totals.swap_greedy === 1, `taking +14.1 % in a Shopping barter marks me greedy (${why(S, sw)}; greedy ${g0} → ${S.ratings.view(a.id).greedy})`);
+  // within +5 %: not greedy
+  w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 4 }, { loc: SOF });
+  w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 2 }, { loc: SOF });
+  S = fold();
+  const eggs = [...S.holdings.values()].find(h => h.def.id === 'good_eggs_dozen').id, honey = [...S.holdings.values()].find(h => h.def.id === 'good_honey_jar').id;
+  w.emit('boris', 'offer', { holding: honey, units: 1, want: [{ def: G('good_eggs_dozen'), units: 2 }] }, { loc: SOF });
+  const fair = w.emit('ana', 'swap', { give: [{ holding: eggs, units: 2 }], want: [{ def: G('good_honey_jar'), units: 1 }] }, { loc: SOF });
+  S = fold();
+  ok(!why(S, fair) && S.swaps.get(fair._h) && !S.swaps.get(fair._h).greedy && S.totals.swap_greedy === 1, `even (1200 for 1200): no greedy mark (${why(S, fair)})`);
+  ok(invariant(S).drift === 0, 'shopping barter: invariant drift 0');
+}
+
+// 34. the wish list as tags (user 2026-12-10: "whenever I got it it should be gray (inactive) just to remind me … and then
+//     enable it from the wish list tags"): a wish I got is remembered; wishing it again turns it on; 0 forgets it
+{
+  const { w, b: B, fold } = setup(), b = B.id;
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 4 }, { loc: SOF })._h;
+  w.emit('ana', 'give', { holding: eggs, units: 4, to: POOL });
+  const bread = w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 20 }, { loc: SOF })._h;
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 2 });
+  w.emit('boris', 'wish', { def: G('good_honey_jar'), units: 1 });
+  w.emit('boris', 'swap', { give: [{ holding: bread, units: 5 }], want: [{ def: G('good_eggs_dozen'), units: 2 }] }, { loc: SOF });
+  let S = fold();
+  let v = personView(S, b);
+  ok(!v.wishes.some(x => x.def === 'good_eggs_dozen') && v.wishes.some(x => x.def === 'good_honey_jar') && v.wishes_got.find(x => x.def === 'good_eggs_dozen')?.units === 2, `got the eggs: their wish turns gray (${JSON.stringify(v.wishes_got)})`);
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 2 });
+  S = fold(); v = personView(S, b);
+  ok(v.wishes.some(x => x.def === 'good_eggs_dozen' && x.units === 2) && !v.wishes_got.length, 'clicked: wished again, no longer gray');
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 0 });
+  S = fold(); v = personView(S, b);
+  ok(!v.wishes.some(x => x.def === 'good_eggs_dozen') && !v.wishes_got.length && invariant(S).drift === 0, '× forgets it');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

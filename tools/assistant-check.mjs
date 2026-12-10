@@ -24,6 +24,7 @@ const ok = (c, m) => { checks++; if (!c) { fails++; console.log(`FAIL ${m}`); } 
 const catalog = createCatalog();
 catalog.add('goods', { id: 'good_honey_jar', name: 'Honey jar', gsp: 'good', ref_value: 1200 });
 catalog.add('goods', { id: 'good_bread_loaf', name: 'Bread loaf', gsp: 'good', ref_value: 300 });
+catalog.add('goods', { id: 'good_eggs', name: 'Eggs', gsp: 'good', ref_value: 400 });
 catalog.add('services', { id: 'svc_bicycle_repair', name: 'Bicycle repair', gsp: 'service', ref_value: 2400 });
 const SOF = { lat: 42.6977, lon: 23.3219, region: 'BG-22' };
 const w = createWorld();
@@ -119,12 +120,31 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
   const small = async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ pick: ['c1'], why: 'honey for your bread' }) } }] }), text: async () => '' }; };
   const r = await draftSwap({ S: S2, person: x.id, catalog, give: [{ holding: bread, units: 9 }], text: 'something sweet', cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: small });
   ok(r.source === '1.7b' && /c1: good_honey_jar/.test(asked?.messages[1].content || '') && /public barter station/.test(asked?.messages[0].content || ''), `the station's 1.7B picks from what the pool holds (${r.error || r.why})`);
-  ok(r.draft?.give[0].units === 8 && r.draft.want[0].def.id === 'good_honey_jar' && r.draft.want[0].units === 2 && r.pct === 0 && r.tolerance_pct === 5 && r.problems.some(p => /9 → 8/.test(p)),
+  ok(r.draft?.give[0].units === 8 && r.draft.want[0].def.id === 'good_honey_jar' && r.draft.want[0].units === 2 && r.pct === 0 && r.tolerance_pct === 10 && r.problems.some(p => /9 → 8/.test(p)),
     `9 loaves (2700) do not fit 2 jars (2400, −11 %): it proposes 8 for 2, even (${JSON.stringify(r.draft)} ${r.problems})`);
   const sw = w2.emit('ana', 'swap', r.draft, { loc: SOF });
   ok(!fold2().rejected.some(e => e.hash === sw._h), 'the proposal is a valid swap');
   const m = await draftSwap({ S: S2, person: x.id, catalog, give: [{ holding: bread, units: 4 }] });
   ok(m.source === 'station' && m.draft.want[0].units === 1 && m.pct === 0 && m.get_value <= m.give_value * 1.05, `no 1.7B: the station's rule, within ±5 % (${m.pct} %)`);
+  // Shopping barter, both ways (user 2026-12-10): only what I want → which of MY vouchers to give, the tradeable ones first
+  const eggs = w2.emit('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_eggs' }, units: 6 }, { loc: SOF })._h;
+  const bread2 = w2.emit('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_bread_loaf' }, units: 9 }, { loc: SOF })._h;
+  const S3 = fold2();
+  const byRule = await draftSwap({ S: S3, person: x.id, catalog, want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 2 }], tradeable: [eggs] });
+  ok(!byRule.error && byRule.draft.give[0].holding === eggs && byRule.draft.want[0].def.id === 'good_honey_jar' && byRule.fair && Math.abs(byRule.pct) <= 5 && /tradeable/.test(byRule.why),
+    `only I want: the station proposes my tradeable eggs, within ±5 % (${byRule.error || JSON.stringify(byRule.draft.give)} ${byRule.pct} %)`);
+  let asked2 = null;
+  const pick2 = async (url, { body }) => { asked2 = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ pick: ['c1'], why: 'your eggs for honey' }) } }] }), text: async () => '' }; };
+  const viaLlm = await draftSwap({ S: S3, person: x.id, catalog, want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 2 }], tradeable: [bread2], cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: pick2 });
+  ok(viaLlm.source === '1.7b' && /OWN vouchers/.test(asked2?.messages[0].content || '') && /c1: good_bread_loaf .*marked tradeable/.test(asked2?.messages[1].content || '') && viaLlm.draft.give[0].holding === bread2 && viaLlm.fair,
+    `the 1.7B picks from my own vouchers, the tradeable first (${viaLlm.error || viaLlm.why} ${viaLlm.pct} %)`);
+  const sw2 = w2.emit('ana', 'swap', viaLlm.draft, { loc: SOF });
+  ok(!fold2().rejected.some(e => e.hash === sw2._h), 'the reverse proposal is a valid swap');
+  // the check before signing: measured only, not signed outside ±5 %; both sides named → the units are fitted
+  const bad = await draftSwap({ S: S3, person: x.id, catalog, give: [{ holding: bread2, units: 9 }], want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 2 }], measure: true });
+  ok(bad.source === 'measure' && !bad.fair && bad.pct === -11.1 && bad.lines.give[0].units === 9 && bad.lines.want[0].name, `measured: 9 loaves for 2 jars is ${bad.pct} %, not signable`);
+  const fitted = await draftSwap({ S: S3, person: x.id, catalog, give: [{ holding: bread2, units: 9 }], want: [{ def: { repo: 'goods', id: 'good_honey_jar' }, units: 2 }] });
+  ok(fitted.source === 'fit' && fitted.fair && fitted.draft.want[0].def.id === 'good_honey_jar' && fitted.draft.give[0].holding === bread2, `both named: the units fitted (${JSON.stringify(fitted.draft.give)} → ${JSON.stringify(fitted.draft.want)}, ${fitted.pct} %)`);
 }
 // a governance proposal from the 8B's analysis of the market and people's needs (user 2026-12-09): the facts are the
 // node's, the proposal is checked by the fold's proposal rules; what does not pass stays a text proposal

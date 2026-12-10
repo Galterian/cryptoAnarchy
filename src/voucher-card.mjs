@@ -87,7 +87,7 @@ export function decodeSwap(x) {
 }
 export function swapQr(event, { ecl = 'M', scale = 4 } = {}) {
   const uri = swapUri(event);
-  const q = qrEncode(uri, { ecl });
+  let q; try { q = qrEncode(uri, { ecl }); } catch (err) { if (ecl === 'L') throw err; q = qrEncode(uri, { ecl: 'L' }); }   // a big pack: less error correction, one code
   return { uri, qr: { version: q.version, size: q.size, ecl: q.ecl, mask: q.mask }, svg: qrSvg(q, { scale, title: event.type === 'swap' ? 'swap at a station' : 'pick up at a station' }), text: qrText(q) };
 }
 

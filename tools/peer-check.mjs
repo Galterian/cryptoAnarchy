@@ -79,9 +79,12 @@ if (tom && seller && st) {
   host.actAs(null);
   sync();
   const sw = phone.act('swap', { give: [{ holding: tom.id, units: Math.min(k, tom.owners.get(phoneId)) }], want: [{ def: { repo: seller.h.def.repo, id: seller.h.def.id }, units: 1 }], station: 'any' });
+  sync();
+  ok(phone.state().S.pending_swaps.get(sw.event._hash)?.status === 'pending' && !host.state().events.some(e => e.type === 'station_ack' && e.body.swap === sw.event._hash), 'signing alone moves nothing: the swap waits for the station to scan it');
+  const done = phone.scanDone(sw.event._hash);
   const s3 = sync();
   const ack = host.state().events.find(e => e.type === 'station_ack' && e.body.swap === sw.event._hash);
-  ok(o.applied && sw.applied && ack && phone.state().events.some(e => e._hash === ack._hash) && s3.a.answered >= 1 && phone.state().S.pending_swaps.get(sw.event._hash)?.status !== 'pending', `a swap at a public station: the host acks it with the station's key; the phone sees it done (${o.why || sw.why || (ack ? 'acked' : 'no ack')})`);
+  ok(o.applied && sw.applied && done.by && ack && phone.state().events.some(e => e._hash === ack._hash) && s3 && phone.state().S.pending_swaps.get(sw.event._hash)?.status !== 'pending', `a swap at a public station: the host acks it with the station's key; the phone sees it done (${o.why || sw.why || (ack ? 'acked' : 'no ack')})`);
 }
 
 // the demo clock: the next month close → the phone gets its monthly package

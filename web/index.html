@@ -77,7 +77,7 @@
         <div id="actFields" class="fields"></div>
         <div id="actFair" class="small"></div>
         <div id="offerAI" class="row hidden"><input id="offerAIText" placeholder="what would I like for it? (optional: “eggs or honey”, “something for the garden”)"> <button type="button" id="offerAIBtn" class="small">✨ help me (1.7B)</button> <span id="offerAIOut" class="small muted"></span></div>
-        <div id="swapAI" class="row hidden"><input id="swapAIText" placeholder="what would I like? (optional: “something sweet”, “vegetables”)"> <button type="button" id="swapAIBtn" class="small">✨ the station proposes (1.7B)</button> <span id="swapAIOut" class="small muted"></span></div>
+        <div id="swapAI" class="row hidden"><input id="swapAIText" placeholder="optional: “something sweet”, “vegetables” — fill in I give or I want (or both)"> <button type="button" id="swapAIBtn" class="small">✨ the station proposes (1.7B)</button> <span id="swapAIOut" class="small muted"></span></div>
         <div class="row"><button type="submit">Sign &amp; append</button> <span id="actResult" class="small"></span></div>
       </form>
     </div></div>
@@ -85,11 +85,13 @@
 
   <dialog id="actDialog" class="actdlg"><div class="row"><span class="muted small">acting from here — the tab stays</span><button type="button" id="actDlgClose" class="small" style="margin-left:auto">close</button></div><div id="actDialogBody"></div></dialog>
 
+  <dialog id="shopDialog" class="actdlg"><h3>Shopping barter — check before signing</h3><div id="shopBody" class="small"></div><div class="row"><button id="shopSign" type="button">Sign &amp; append</button> <button id="shopFit" type="button" class="small">✨ fit the units (1.7B)</button> <button id="shopBack" type="button" class="small">back</button> <span id="shopMsg" class="small"></span></div></dialog>
+
   <dialog id="qrDialog" class="qr">
     <h3 id="qrTitle"></h3>
     <img id="qrImg" alt="voucher QR code">
     <div id="qrInfo" class="small muted"></div>
-    <textarea id="qrUri" rows="3" readonly></textarea>
+    <details class="small"><summary>the QR text (no camera? paste it)</summary><textarea id="qrUri" rows="3" readonly></textarea></details>
     <div class="row"><button id="qrCopy">Copy</button> <button id="qrShare">Share…</button> <a id="qrSave" download="voucher.svg"><button type="button">Save SVG</button></a> <button id="qrClose">Close</button> <span id="qrMsg" class="small"></span></div>
   </dialog>
 
@@ -121,7 +123,7 @@
   <section id="tab-barter" class="tab">
     <div class="actHost" data-acthome="barter"></div>
     <details class="panel fold"><summary><b>How it works</b> <span class="muted small">— stations, rings, packed deals</span></summary>
-      <p class="explain">The golden Lion only measures; nothing is paid. At a station I swap vouchers with its pool, within ±5 %. A ring closes wishes no single offer can meet: A gives B, B gives C, C gives A. Anyone may propose a ring, every giver signs, and the last signature swaps every voucher at once — or nothing moves.</p>
+      <p class="explain">The golden Lion only measures; nothing is paid. At a station I swap vouchers with its pool, within ±10 %. A ring closes wishes no single offer can meet: A gives B, B gives C, C gives A. Anyone may propose a ring, every giver signs, and the last signature swaps every voucher at once — or nothing moves.</p>
     </details>
     <details class="panel fold" id="ringsPanel" open><summary><b>Suggested rings</b> <span id="ringCount" class="muted small"></span> <span class="muted small">— wishes × vouchers; units chosen so each side is worth about the same</span></summary>
       <div class="row">

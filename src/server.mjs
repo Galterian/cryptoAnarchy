@@ -251,7 +251,8 @@ export function views(node) {
       const p = node.preview('station_ack', { [kind]: h }, { other_parent: h, extra: [e] });
       const S0 = p.S, ph = S0.holdings.get(e.body.holding);
       return plain({ ok: p.applied, acked: false, why: p.why, by, kind, hash: h, preview: swapView(p.S, h), give: e.body.give, want: e.body.want,
-        ...(kind !== 'swap' ? { holding: e.body.holding, name: ph?.title || null, units: e.body.units, obligation: !!ph?.obligation, in_stock: st().S.stock?.get(e.body.holding)?.get(node.identity.id) || 0 } : {}) });
+        ...(kind !== 'swap' ? { holding: e.body.holding ?? e.body.items?.[0]?.holding, name: (ph || S0.holdings.get(e.body.items?.[0]?.holding))?.title || null, units: e.body.units ?? e.body.items?.[0]?.units, obligation: !!ph?.obligation, in_stock: st().S.stock?.get(e.body.holding ?? e.body.items?.[0]?.holding)?.get(node.identity.id) || 0,
+          ...(Array.isArray(e.body.items) ? { items: e.body.items.map(it => ({ holding: it.holding, units: it.units, name: S0.holdings.get(it.holding)?.title || null, in_stock: st().S.stock?.get(it.holding)?.get(node.identity.id) || 0 })) } : {}) } : {}) });
     },
     async llm() {
       const one = async (c) => ({ url: c.url, fallback: c.fallback?.url || null, model: c.model, signer: c.signer?.id || null, key: !!c.key, health: await llmHealth(c) });
@@ -268,7 +269,7 @@ export function views(node) {
     },
     async swapDraft(b) {
       const { S, catalog } = st();
-      return plain(await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
+      return plain(await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], tradeable: Array.isArray(b.tradeable) ? b.tradeable.map(String).slice(0, 200) : [], measure: !!b.measure, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
     },
     // projects (Projects repo promises): lead, backers and what they brought (project effort = work hours), deliveries
     projects() {
@@ -333,6 +334,8 @@ export function views(node) {
         goods: goods.filter(h => (h.owners.get(me) || 0) > 0 || [...h.owners.keys()].some(o => o.startsWith('pool:'))).map(h => ({ v: h.id, l: `${hname(h.id)} (${h.units} in circulation)`, g: (h.owners.get(me) || 0) > 0 ? 'mine' : 'in the pools' })),
         deliveries: [...(S.deliveries?.values() || [])].filter(d => ['owed', 'late', 'picked_up'].includes(d.status) && [d.from, d.to, d.courier, d.station].includes(me) || ['owed', 'late'].includes(d.status) && !d.courier)
           .map(d => ({ v: d.id, l: `${d.name || hname(d.holding)} ×${d.units}: ${name(d.from)} → ${name(d.to)} (${d.status}${d.via ? `, ${d.via}` : ''})`, g: [d.from, d.to, d.courier].includes(me) ? 'mine' : 'open for a courier' })),
+        my_wishes: [...(S.wishes.get(me)?.values() || [])].map(w => { const d = node.catalog().list().find(x => x.id === w.def); return { v: w.def, l: `${defN.get(w.def) || w.def} ×${w.units}`, repo: d?.repo || null, units: w.units, g: w.gsp || '' }; }),
+        shelf: [...(S.stock || new Map())].flatMap(([hid, by]) => [...by].filter(([, u]) => u > 0).map(([st, u]) => { const h = S.holdings.get(hid); return h && !h.revoked ? { v: hid, l: `${hname(hid)} ×${u}`, g: name(st), def: h.def.id, repo: h.def.repo, station: st, units: u } : null; })).filter(Boolean),
         rule_paths: changeableRules(S.rules).map(r => ({ v: r.path, l: `${r.path} = ${JSON.stringify(r.value)}${r.bounds ? ` (${r.bounds.join('..')})` : ''}`, g: r.path.split('.')[0] })),
       });
     },
@@ -357,7 +360,7 @@ const radicleRef = (e, rid, profiles, demo, dir) => radicleLinks({ rid, branch: 
 let RIDS = {};
 try { RIDS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
 const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days', 'take', 'deliver', 'delivery_days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
-const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, redemption: S.redemptions?.find(r => r.id === h) || null, pickup: S.pickups?.find(r => r.id === h) || null, pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
+const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, redemption: S.redemptions?.find(r => r.id === h) || null, pickup: S.pickups?.find(r => r.id === h) || null, pickups: (S.pickups || []).filter(r => r.id === h), pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
 async function body(req) {
   const chunks = [];
   let n = 0;
@@ -447,6 +450,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));
         if (p === '/api/station/scan') return send(200, V.stationScan(b));
+        if (p === '/api/sandbox/scan-done') { if (!node.demo || !node.canPlay) return send(403, { error: 'only in the demo sandbox' }); const r = node.scanDone(String(b.hash || '')); return send(200, { ...r, ...plain(swapView(st().S, String(b.hash || ''))) }); }
         if (p === '/api/redeem') return send(200, V.redeem(b));
         if (p === '/api/pickup') return send(200, V.pickup(b));
         if (p === '/api/courier/scan') return send(200, V.courierScan(b));

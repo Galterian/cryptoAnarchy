@@ -402,6 +402,11 @@ function setupNewProject() {
 // finishes steps (project_step) and writes or revises the plan (project_plan)
 const STEP_FLAG = { done: 'passed', in_progress: 'yellow', todo: 'fresh' };
 const meNow = () => S.actAs || S.me?.id;
+// the vouchers I marked ⇄ tradeable (user 2026-12-10), kept on this device per person: the 1.7B proposes them first
+const tradeableKey = () => `ca.tradeable.${meNow() || ''}`;
+const tradeableSet = () => { try { return new Set(JSON.parse(localStorage.getItem(tradeableKey()) || '[]')); } catch { return new Set(); } };
+const isTradeable = (id) => tradeableSet().has(id);
+function toggleTradeable(id) { const s = tradeableSet(), on = !s.has(id); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(tradeableKey(), JSON.stringify([...s])); } catch {} return on; }
 function planHtml(pl, { project, lead } = {}) {
   if (!pl) return '';
   const mine = project && lead && lead === meNow();
@@ -597,6 +602,7 @@ async function drawWallet(id) {
     { h: '', f: h => (h.obligation
       ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: the Infrastructure station (the site) confirms them — all, or the part done so far">done</button> <button class="small" data-otrade="${esc(h.id)}" title="barter these owed hours for other infrastructure work that suits me better (person to person)">trade</button>`
       : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use/burn</button>${h.gsp === 'good' && h.stocked_at?.length ? ` <button class="small" data-home="${esc(h.id)}" title="${isConsumable(h.def) ? 'take it at the Barter station: food is eaten — the voucher burns (asks first)' : 'take it home from the Barter station: my voucher burns and the station issues me its own (traceable)'}">take at station</button>` : ''}`)
+      + (h.obligation ? '' : ` <button class="small tradeable${isTradeable(h.id) ? ' on' : ''}" data-tradeable="${esc(h.id)}" title="tradeable: the station's 1.7B proposes it first when I only say what I want in a Shopping barter">⇄</button>`)
       + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
   ] : [
     { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
@@ -614,6 +620,7 @@ async function drawWallet(id) {
   onData('otrade', b => tradeObligation(vouchers.find(x => x.id === b.dataset.otrade)));
   // at the Barter station (user 2026-12-09): food taken there is eaten — the voucher burns, after a confirmation; a
   // durable good goes home and the station issues me its own voucher of it
+  onData('tradeable', b => { const on = toggleTradeable(b.dataset.tradeable); b.classList.toggle('on', on); });
   onData('home', b => {
     const h = vouchers.find(x => x.id === b.dataset.home), at = h?.stocked_at?.[0];
     const v = { holding: b.dataset.home, units: Math.min(h?.units || 1, at?.units || 1), station: at?.station || 'any' };
@@ -993,7 +1000,7 @@ const ACTS = {
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (a person, a group or a common pool)', 'pick:targets', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
-  swap: { only: 'barter', help: 'Swap my vouchers for the ones I want: people\'s open offers first, then the common pool (it keeps what nobody took). Both sides within the barter tolerance (±15 %); the pool / station gives at most +5 % over what it gets — let the station propose it (1.7B). A station swap does not raise my trade rating (a fair barter with a person does). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
+  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ tradeable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
     fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station${nearestStation() ? ` (here: ${nearestStation().name})` : ''}`, 'pick:stations?', '', 'none — swap now'], ['pool', 'pool', 'pick:pools', () => `pool:${S.me.wallet.region || 'global'}`],
       ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'online: my goods are at home (I send them), goods on no shelf come to me — courier or by hand', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
     body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: stationOf(f.station) } : {}),
@@ -1007,16 +1014,18 @@ const ACTS = {
   move: { help: 'I carried a Good to another place (the cart to the market): its trace gets a step here. Empty lat/lon = this device\'s location.',
     fields: () => [['holding', 'my voucher', 'holding'], ['note', 'note', 'text?'], ['lat', 'lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
     body: f => ({ holding: f.holding, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
-  pickup: { only: 'barter', help: 'Take a Good home from a Barter station\'s shelf and keep it (a solar charger, a bicycle): when the station hands it over, my voucher burns and the station issues me its own voucher of it — proof the exchange passed, traceable back to the old one; I can re-trade it later. It waits for that station (or any): show the QR there. Food is eaten instead: “redeem” at the station burns it.',
-    fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'station', 'pick:stations?', 'any']],
-    body: f => ({ holding: f.holding, units: f.units, station: stationOf(f.station) }) },
+  pickup: { only: 'barter', help: 'My vouchers that sit at a station (the monthly package’s goods among them): tick the ones to take home — they go in one pack with one QR. Signing moves nothing yet: the station scans the pack, then they are with me (the station issues me its own voucher of each, traceable to the old one).',
+    fields: () => [['items', 'my vouchers at a station', 'stocked'], ['station', 'the station', 'pick:stations?', 'any']],
+    body: f => { const items = need(f.items, 'tick the vouchers to take home'), station = stationOf(f.station);
+      return { holding: items[0].holding, units: items[0].units, ...(items.length > 1 ? { items } : {}), station }; } },
+  scanpack: { only: 'barter', help: 'I am the station: scan the customer’s pack (a swap or a pick-up QR). It shows what is inside; Unpack moves every voucher at once.', fields: () => [], body: () => ({}) },
   courier: { only: 'barter', help: 'Scan the delivery QR on the parcel: I received my vouchers’ goods (or, as the courier, I picked them up).',
     fields: () => [['delivery', 'delivery', 'pick:deliveries'], ['status', 'status', 'select:picked_up,checkpoint,delivered,posted'], ['carrier', 'posted: the postal service', 'text?', 'Bulgarian Posts'], ['tracking', 'posted: the tracking number', 'text?'], ['note', 'note', 'text?'], ['lat', 'where: lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
     body: f => ({ delivery: f.delivery, status: f.status, ...(f.status === 'posted' ? { carrier: f.carrier || 'post', tracking: need(f.tracking, 'posted: the tracking number') } : {}), ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'the good', 'pick:goods'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
-  wish: { help: 'Put an item on my wish list (0 units removes it). Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
+  wish: { help: 'My wish list as tags: pick items and ＋ add several, then Sign & append. × removes a wish; one I got turns gray — click it to wish it again. Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
     body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
   ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring', 'pick:rings']],
     body: f => ({ ring: f.ring }), other: f => f.ring },
@@ -1066,15 +1075,15 @@ const ACT_HOMES = {
   wallet: { title: 'Wish list', acts: ['wish'] },
   vouchers: { title: 'My vouchers', acts: ['gsp_register', 'give', 'redeem', 'transfer'], modalOnly: true },
   market: { title: 'Offers', acts: ['offer', 'accept', 'offer_withdraw'] },
-  barter: { title: 'Station', acts: ['swap', 'pickup', 'courier'] },
+  barter: { title: 'Station', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
   rings: { title: 'Open rings', acts: ['ring_sign', 'station_stock'], modalOnly: true },
   projects: { title: 'Make a product', acts: ['produce'] },
   governance: { title: 'Other proposals', acts: ['proposal'] },
   network: { title: 'Membership', acts: ['person_join', 'vouch', 'attest', 'json'] },
 };
 const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'wish list', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
-  offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'swap at a station', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
-  courier: 'Receive my vouchers', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
+  offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping barter', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
+  courier: 'Receive my vouchers', scanpack: 'Scan a pack (station)', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
   attest: 'attest a new Good', json: 'raw event (advanced)' };
 const homeOf = (type) => Object.keys(ACT_HOMES).find(k => ACT_HOMES[k].acts.includes(type)) || null;
 /** Put the act form in this tab's host with its acts as tags; → true when the act shown changed (fields redrawn). */
@@ -1152,20 +1161,22 @@ async function helpOffer() {
 
 // the station proposes my swap (user 2026-12-09: "the station will always propose you near by 2-3% tolerance (you cant
 // get a benefit of it easily)" … "via 1.7B" … "ok, let it be +- 5% on the station"): I fill in what I bring, the 1.7B
-// picks what the pool holds, the node sets the units within ±5 %. No trade-rating credit at a station (only people).
+// picks what the pool holds, the node sets the units within the station tolerance (rules trade.station_tolerance_pct). No trade-rating credit at a station (only people).
 async function helpSwap() {
   const out = $('#swapAIOut');
   const give = $$('#actFields [data-rows="give"] .rowpair').map(r => ({ holding: r.querySelector('[data-r=holding]')?.value, units: Math.trunc(Number(r.querySelector('[data-r=units]')?.value)) || undefined })).filter(g => g.holding);
   const f = { station: $('#actFields [name="station"]')?.value.trim(), pool: $('#actFields [name="pool"]')?.value.trim() || undefined };
-  if (!give.length) { out.className = 'small err'; out.textContent = 'add what I bring first (I give)'; return; }
-  out.className = 'small muted'; out.textContent = 'the station asks the 1.7B…';
+  const want = $$('#actFields [data-rows="want"] .rowpair').map(r => { const [repo, id] = (r.querySelector('[data-r=def]')?.value || '').split('/'); return { def: { repo, id }, units: Math.trunc(Number(r.querySelector('[data-r=units]')?.value)) || 1 }; }).filter(w => w.def.id);
+  if (!give.length && !want.length) { out.className = 'small err'; out.textContent = 'fill in what I give, or what I want (＋ from my wishes)'; return; }
+  out.className = 'small muted'; out.textContent = give.length && want.length ? 'the station fits the units…' : 'the station asks the 1.7B…';
   const btn = $('#swapAIBtn'); btn.disabled = true;
   try {
-    const r = await post('swap-draft', { give, text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool });
+    const r = await post('swap-draft', { give, want, tradeable: [...tradeableSet()], text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool });
     if (r.error) throw new Error(r.error);
-    prefill('swap', { give: r.draft.give, want: r.draft.want, station: r.draft.station, pool: r.draft.pool });
+    await prefill('swap', { give: r.draft.give, want: r.draft.want, ...(f.station ? { station: r.draft.station } : {}), pool: r.draft.pool });
+    shopCheck({ ...r.draft, ...(f.station ? {} : { station: undefined }) }, $('#actResult'));
     out.className = r.fair ? 'small ok' : 'small err';
-    out.innerHTML = `${r.source === '1.7b' ? '✨ the 1.7B' : 'the station'}: ${esc(r.why || '')} · ${r.pct > 0 ? '+' : ''}${r.pct} % (the station keeps ±${r.tolerance_pct} %)${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
+    out.innerHTML = `${r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'fit' ? 'fitted' : 'the station'}: ${esc(r.why || '')} · ${r.pct > 0 ? '+' : ''}${r.pct} % (the station keeps ±${r.tolerance_pct} %)${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
   } catch (e) { out.className = 'small err'; out.textContent = e.message; }
   finally { btn.disabled = false; }
 }
@@ -1185,6 +1196,7 @@ function setupActForm() {
     ev.preventDefault();
     const out = $('#actResult');
     const spec = ACTS[sel.value];
+    if (sel.value === 'wish') { wishSign(out); return; }
     let f, body;
     try { f = readFields(spec); body = spec.body(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
     const fair = sel.value === 'offer' ? offerFairness(f) : null;
@@ -1201,8 +1213,60 @@ Sign it anyway?`;
     }
     let loc;
     try { loc = await spec.loc?.(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
+    if (sel.value === 'swap') { shopCheck(body, out, loc); return; }
     await submitAct(spec.type ? spec.type(f) : sel.value, body, spec.other?.(f), out, loc);
   };
+}
+
+// Shopping barter: Sign & append opens the check first (user 2026-12-10: "should instead open the modal like the 1.7B and
+// should be possible only if the tolerance is 5% or less"): the node measures both sides; the 1.7B can fit the units
+async function shopCheck(body, out, loc) {
+  const d = $('#shopDialog'), msg = $('#shopMsg'), sign = $('#shopSign'), fitB = $('#shopFit');
+  let cur = body;
+  const line = (x) => `<tr><td>${esc(x.name)}</td><td class="num">×${x.units}</td><td class="num">${glb(x.unit)}</td><td class="num">${glb(x.value)}</td></tr>`;
+  const show = (r, note = '') => {
+    const sg = r.pct > 0 ? '+' : '';
+    $('#shopBody').innerHTML = `<table class="shoptbl"><tr><th colspan="4">I give</th></tr>${r.lines.give.map(line).join('')}<tr><th colspan="4">I get</th></tr>${r.lines.want.map(line).join('')}</table>
+      <p>I give ${glb(r.give_value)} ⇄ I get ${glb(r.get_value)}: <b>${r.pct === null ? '—' : `${sg}${r.pct} %`}</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">not signed — let the 1.7B fit the units, or change the items</span>`}</p>
+      ${note}${r.problems?.length ? `<div class="muted">${r.problems.map(esc).join(' · ')}</div>` : ''}`;
+    sign.disabled = !r.fair;
+  };
+  const run = async (what, payload, busy) => {
+    sign.disabled = true; fitB.disabled = true; msg.className = 'small muted'; msg.textContent = busy;
+    try {
+      const r = await post('swap-draft', payload);
+      if (r.error) throw new Error(r.error);
+      msg.textContent = '';
+      return r;
+    } catch (e) { msg.className = 'small err'; msg.textContent = e.message; return null; }
+    finally { fitB.disabled = false; }
+  };
+  $('#shopBody').innerHTML = '';
+  if (!d.open) d.showModal();
+  const r0 = await run('measure', { ...cur, measure: true, no_llm: true }, 'measuring both sides…');
+  if (r0) show(r0);
+  if (r0 && !r0.fair && cur.give?.length && cur.want?.length) await fitIt(`outside ±${r0.tolerance_pct} % — try 1: the units fitted…`);
+  let tries = 0;
+  const first = { give: body.give || [], want: body.want || [] };
+  const ways = [
+    ['the units fitted', () => ({ give: cur.give, want: cur.want })],
+    ['the 1.7B picks what I give for what I want', () => ({ give: [], want: first.want })],
+    ['the 1.7B picks what I get for what I give', () => ({ give: first.give, want: [] })],
+  ].filter(([, f]) => { const p = f(); return p.give.length || p.want.length; });
+  async function fitIt(busy) {
+    const [label, way] = ways[tries % ways.length];
+    tries++;
+    const r = await run('fit', { ...way(), tradeable: [...tradeableSet()], station: cur.station || 'any', pool: cur.pool }, busy || `try ${tries}: ${label}…`);
+    fitB.textContent = '✨ Retry (1.7B)';
+    if (!r) { msg.className = 'small err'; msg.textContent = `try ${tries} (${label}): ${msg.textContent}`; return; }
+    if (r.draft.give.length && r.draft.want.length) cur = { ...cur, give: r.draft.give, want: r.draft.want };
+    const who = r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'fit' ? 'fitted' : 'by rule';
+    show(r, `<div class="small ${r.fair ? 'ok' : 'err'}">try ${tries} · ${label} — ${who}: ${esc(r.why || '')} (${r.pct > 0 ? '+' : ''}${r.pct} %)${r.fair ? '' : ' — Retry tries another way'}${r.llm_error ? ` <span class="muted">${esc(r.llm_error.slice(0, 60))}</span>` : ''}</div>`);
+  }
+  fitB.textContent = '✨ fit the units (1.7B)';
+  fitB.onclick = () => fitIt();
+  sign.onclick = async () => { if (sign.disabled) return; d.close(); const { station, ...rest } = cur; await submitAct('swap', station ? cur : rest, undefined, out, loc); };
+  $('#shopBack').onclick = () => d.close();
 }
 
 async function submitAct(type, body, other_parent, out, loc) {
@@ -1212,7 +1276,7 @@ async function submitAct(type, body, other_parent, out, loc) {
     const h = String(r.event?._hash || '').slice(0, 12);
     out.className = r.applied === false ? 'small err' : 'small ok';
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}${r.sandbox ? ' (sandbox)' : ''}`
-      + (r.acked ? ` — the station ${r.acked.name} confirmed it` : r.station_waits ? ` — it waits at the station: ${r.station_waits}` : '')
+      + (r.acked ? ` — the station ${r.acked.name} confirmed it` : r.waits_for_scan ? ' — packed: it waits for the station to scan its QR' : '')
       + (r.answered ? ` — ${r.answered.name} took it (${r.answered.units} unit${r.answered.units === 1 ? '' : 's'}) and handed over what you asked for` : r.unanswered === 'unfair' ? ' — the demo members find it unfair (you ask more than ~15 % over what you give, at market values); it stays open' : type === 'offer' && r.sandbox && r.applied !== false ? ' — no demo member has that free to give; it stays open (try something common, e.g. bread or hours)' : '');
     if (['swap', 'redeem', 'pickup'].includes(type) && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
@@ -1236,7 +1300,8 @@ function addRow(box, kind, v) {
 
 function drawFields(type) {
   S.camStop?.(); S.camStop = null;
-  const spec = ACTS[type];
+  const spec = ACTS[type], submit = $('#actForm [type=submit]');
+  if (submit) { submit.disabled = false; submit.classList.toggle('hidden', type === 'scanpack'); submit.textContent = type === 'swap' ? 'Check… ⇄' : 'Sign & append'; }
   $('#actHelp').textContent = textOf(spec.help);
   $('#actFields').innerHTML = spec.fields().map(([name, label, kind = 'text', dflt, none]) => {
     const v = typeof dflt === 'function' ? dflt() : dflt ?? '';
@@ -1244,6 +1309,7 @@ function drawFields(type) {
     let input;
     if (k === 'def') input = `<select name="${name}">${kind.endsWith('?') ? '<option value=""></option>' : ''}${defOptions()}</select>`;
     else if (k === 'holding') input = `<select name="${name}">${myHoldingOptions() || '<option value="">(no vouchers)</option>'}</select>`;
+    else if (k === 'stocked') return stockedHtml(name, label);
     else if (k === 'wants' || k === 'gives') return `<div class="wide rows" data-rows="${name}" data-kind="${k}"><span class="lbl">${esc(label)}</span><div class="rowbox"></div><button type="button" class="small" data-add>+ ${k === 'wants' ? 'item' : 'voucher'}</button></div>`;
     else if (k === 'check') return `<label class="check"><input type="checkbox" name="${name}"> ${esc(label)}</label>`;
     else if (k.startsWith('pick:')) input = pickHtml(name, k.slice(5) + (kind.endsWith('?') && k.slice(5) === 'stations' ? '?' : ''), kind.endsWith('?') ? none || '—' : '', v);
@@ -1258,6 +1324,10 @@ function drawFields(type) {
     $('[data-add]', box).onclick = () => addRow($('.rowbox', box), kind);
   });
   if (type === 'courier') receiveScanner();
+  if (type === 'scanpack') packScanner();
+  if (type === 'wish') wishTags();
+  if (type === 'pickup') wireStocked();
+  if (type === 'swap') wantHelpers();
   wirePicks($('#actFields'));
   const ga = $('#actFields [name=giveaway]');
   if (ga) ga.onchange = () => $('#actFields [data-rows=want]').classList.toggle('dim', ga.checked);
@@ -1268,6 +1338,15 @@ function readFields(spec) {
   for (const [name, label, kind = 'text'] of spec.fields()) {
     const optional = kind.endsWith('?');
     const k = kind.replace('?', '');
+    if (k === 'stocked') {
+      f[name] = $$(`#actFields [data-stocked="${name}"] .stk`).filter(r => r.querySelector('input[type=checkbox]').checked).map(r => {
+        const units = Math.trunc(Number(r.querySelector('[data-r=units]').value));
+        if (!(units >= 1)) throw new Error(`${label}: units must be ≥ 1`);
+        return { holding: r.dataset.holding, units };
+      });
+      if (f[name].length > 12) throw new Error('at most 12 vouchers in one pack');
+      continue;
+    }
     if (k === 'wants' || k === 'gives') {
       f[name] = $$(`#actFields [data-rows="${name}"] .rowpair`).map(r => {
         const key = r.querySelector('[data-r=def]')?.value ?? r.querySelector('[data-r=holding]').value;
@@ -1332,16 +1411,29 @@ async function openSwapQr(hash) {
   try {
     const v = await api(`swap/${encodeURIComponent(hash)}`);
     const b = v.event.body, pick = v.event.type !== 'swap';
-    $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Redeem my vouchers' : pick ? 'Pick up at a station' : 'Swap at a station';
-    $('#qrImg').src = await apiSrc(`swap/${encodeURIComponent(hash)}/qr.svg?scale=6`);
+    $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Redeem my vouchers' : pick ? 'Pick up at a station' : 'Shopping barter';
+    $('#qrImg').src = await apiSrc(`swap/${encodeURIComponent(hash)}/qr.svg?scale=6${v.qr?.ecl === 'L' ? '&ecl=L' : ''}`);
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `${pick ? 'pickup' : 'swap'}-${hash.slice(0, 8)}.svg`;
-    $('#qrInfo').innerHTML = (pick ? `${esc(holdingName(b.holding))} ×${b.units}` : `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}`) +
+    $('#qrUri').title = 'the QR text of the pack: paste it where there is no camera';
+    const items = b.items || (b.holding ? [{ holding: b.holding, units: b.units }] : []);
+    $('#qrInfo').innerHTML = `<b>pack of ${pick ? items.length : b.give.length + b.want.length}</b> · ` + (pick ? items.map(it => `${esc(holdingName(it.holding))} ×${it.units}`).join(', ') : `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(defName(w.def.id || w.def))} ×${w.units}`).join(', ')}`) +
       ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap || v.redemption || v.pickup ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
     $('#qrUri').value = v.uri;
     $('#qrMsg').textContent = '';
     $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
     $('#qrShare').disabled = !navigator.share;
     $('#qrShare').onclick = () => navigator.share({ title: 'cryptoAnarchy swap', text: v.uri }).catch(() => {});
+    d.addEventListener('close', () => $('#qrTest')?.remove(), { once: true });
+    // nothing moves at signing: the station scans the pack (user 2026-12-10). The sandbox can play that scan.
+    $('#qrTest')?.remove();
+    if (S.demo && S.me.can_play && v.pending?.status === 'pending') {
+      $('#qrClose').insertAdjacentHTML('beforebegin', '<button id="qrTest" type="button" title="sandbox: play the station scanning this pack">Test: Scan Done</button> ');
+      $('#qrTest').onclick = async () => {
+        $('#qrMsg').textContent = 'the station scans it…';
+        const r = await post('sandbox/scan-done', { hash }).catch(e => ({ why: e.message }));
+        if (r.by) { $('#qrMsg').textContent = `scanned by the station ${r.name} — unpacked`; $('#qrTest').remove(); refresh(); } else $('#qrMsg').textContent = `not done: ${r.why}`;
+      };
+    }
     $('#qrClose').onclick = () => d.close();
     d.showModal();
   } catch (e) { alert(`swap QR: ${e.message}`); }
@@ -1366,17 +1458,18 @@ async function openDeliveryQr(id) {
   } catch (e) { alert(`delivery QR: ${e.message}`); }
 }
 // courier / receiver side: a scanned delivery → its state → picked up / delivered (signs courier)
-async function courierScan(text, status, out = $('#scanResult')) {
+async function courierScan(text, status, out = $('#scanResult'), { buttons = true } = {}) {
   try {
     const loc = status ? await locOf({}, true).catch(() => undefined) : undefined;
     const r = await post('courier/scan', { uri: text.trim(), ...(status ? { status } : {}), ...(loc ? { loc } : {}) });
+    S.lastCourierScan = r;
     const c = r.card;
     if (!c) { out.innerHTML = `<span class="err">${esc((r.problems || []).join('; '))}</span>`; return; }
     const st = r.delivery?.status || r.ledger?.status;
     const head = `${esc(c.name)} ×${c.units} · ${esc(r.names?.from || '?')} → ${esc(r.names?.to || '?')} · due ${day(c.due_by)}`;
     if (status) { out.innerHTML = r.applied ? `<span class="flag passed">${esc(st.replace('_', ' '))}</span> ${head}` : `<span class="flag red">no</span> ${head}: ${esc(r.why)}`; if (r.applied) refresh(); return; }
     if (!r.ok) { out.innerHTML = `<span class="flag red">invalid</span> ${head} — ${esc(r.problems.join('; '))}`; return; }
-    const open = ['owed', 'late', 'picked_up'].includes(st);
+    const open = buttons && ['owed', 'late', 'picked_up'].includes(st);
     out.innerHTML = `<span class="flag ${st === 'late' ? 'red' : 'yellow'}">${esc(st.replace('_', ' '))}</span> ${head}${open ? ` <button id="cPick"${st === 'picked_up' ? ' disabled' : ''}>Picked up</button> <button id="cCheck"${st !== 'picked_up' ? ' disabled' : ''} title="I have it: record where it is now (this device's location)">Checkpoint here</button> <button id="cDrop">Delivered</button>` : ''}`;
     if (open) { $('#cPick', out).onclick = () => courierScan(text, 'picked_up', out); $('#cCheck', out).onclick = () => courierScan(text, 'checkpoint', out); $('#cDrop', out).onclick = () => courierScan(text, 'delivered', out); }
   } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
@@ -1604,8 +1697,7 @@ async function openTree(holding, { back = false } = {}) {
 const holdingName = (id) => (actWallet().holdings || []).find(h => h.id === id)?.name || id.slice(0, 8);
 const legsText = (legs) => (legs || []).map(l => `${esc(l.def)} ×${l.units} ${l.from ? `from ${l.from.startsWith('pool:') ? esc(l.from) : who(l.from)}` : l.to ? `to ${l.to.startsWith('pool:') ? esc(l.to) : who(l.to)}` : ''}`).join(', ');
 // station side: a scanned swap → preview → Exchange (signs station_ack)
-async function stationScan(text, ack = false) {
-  const out = $('#scanResult');
+async function stationScan(text, ack = false, out = $('#scanResult')) {
   try {
     const r = await post('station/scan', { uri: text.trim(), ack });
     const by = r.by ? (r.by.name ? esc(r.by.name) : who(r.by.id)) : '?';
@@ -1613,14 +1705,16 @@ async function stationScan(text, ack = false) {
     if (!r.ok) { out.innerHTML = `<span class="flag red">no</span> ${r.kind === 'redeem' ? 'pick-up' : 'swap'} from ${by}: ${esc(r.why)}`; return; }
     if (r.kind !== 'swap') {
       const x = r.redemption || r.pickup;
-      out.innerHTML = r.acked ? `<span class="flag fresh">${esc(r.pickup ? 'taken home' : x?.how || 'handed out')}</span> ${esc(defName(x?.def))} ×${x?.units} to ${by} — ${r.pickup ? 'the voucher stays theirs' : 'burned'}`
-        : `<span class="flag yellow">pick-up</span> ${by} takes ${esc(r.name || '?')} ×${r.units}${r.obligation ? ' (infrastructure hours: confirm the work)' : ` · on my shelf: ${r.in_stock}`} <button id="stationAck">${r.obligation ? 'Confirm' : 'Hand out'}</button>`;
-      if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true); else refresh();
+      out.innerHTML = r.acked && r.pickups?.length > 1 ? `<span class="flag fresh">unpacked</span> ${r.pickups.map(p => `${esc(defName(p.def))} ×${p.units}`).join(', ')} — now with ${by}`
+        : r.acked ? `<span class="flag fresh">${esc(r.pickup ? 'taken home' : x?.how || 'handed out')}</span> ${esc(defName(x?.def))} ×${x?.units} to ${by} — ${r.pickup ? 'the voucher stays theirs' : 'burned'}`
+        : r.items?.length > 1 ? `<span class="flag yellow">pack of ${r.items.length}</span> ${by} takes ${r.items.map(it => `${esc(it.name || '?')} ×${it.units} <span class="muted">(shelf ${it.in_stock})</span>`).join(', ')} <button id="stationAck">Unpack</button>`
+        : `<span class="flag yellow">pick-up</span> ${by} takes ${esc(r.name || '?')} ×${r.units}${r.obligation ? ' (infrastructure hours: confirm the work)' : ` · on my shelf: ${r.in_stock}`} <button id="stationAck">${r.obligation ? 'Confirm' : 'Unpack'}</button>`;
+      if (!r.acked) $('#stationAck', out).onclick = () => stationScan(text, true, out); else refresh();
       return;
     }
     out.innerHTML = `${r.acked ? '<span class="flag fresh">exchanged</span>' : '<span class="flag yellow">preview</span>'} ${by} gets ${legsText(x?.got)} · gives ${legsText(x?.gave)} ` +
-      `${glb(x?.measured?.take)} for ${glb(x?.measured?.give)}${r.acked ? '' : ' <button id="stationAck">Exchange</button>'}`;
-    if (!r.acked) $('#stationAck').onclick = () => stationScan(text, true);
+      `${glb(x?.measured?.take)} for ${glb(x?.measured?.give)}${r.acked ? '' : ' <button id="stationAck">Unpack</button>'}`;
+    if (!r.acked) $('#stationAck', out).onclick = () => stationScan(text, true, out);
     else refresh();
   } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
@@ -1671,6 +1765,147 @@ function setupScan() {
 }
 // Receive my vouchers (user 2026-12-09: the delivery update "should be renamed to Receive my vouchers and should open a QR
 // scanner"): the camera opens with the form; the hand-filled form stays folded underneath
+// ---- packs (user 2026-12-10): Redeem my vouchers takes all of mine at a station in one pack; a swap wants several
+// vouchers off a station's shelf, picked or scanned; the station scans the pack and unpacks it
+function stockedHtml(name, label) {
+  const mine = (actWallet().holdings || []).filter(h => h.units > 0 && h.gsp === 'good' && !h.obligation && (h.stocked_at || []).some(x => x.units > 0));
+  if (!mine.length) return `<div class="wide empty">none of my vouchers sits at a station — goods I swap for at a station, or the monthly package's, wait there until I take them home</div>`;
+  return `<div class="wide rows stocked" data-stocked="${name}"><span class="lbl">${esc(label)} <button type="button" class="small" data-stkall>all / none</button></span>
+    ${mine.map(h => { const at = h.stocked_at.filter(x => x.units > 0), n = Math.min(h.units, at.reduce((a, x) => a + x.units, 0));
+      return `<label class="stk check" data-holding="${esc(h.id)}" data-stations="${esc(at.map(x => x.station).join(' '))}"><input type="checkbox" checked> ${esc(h.name || defName(h.def))} <input data-r="units" value="${n}" size="3" inputmode="numeric"> <span class="muted small">of ${n} · at ${at.map(x => esc(S.names.get(x.station) || x.station.slice(0, 8))).join(', ')}</span></label>`; }).join('')}</div>`;
+}
+function wireStocked() {
+  const box = $('#actFields [data-stocked]');
+  if (!box) return;
+  const station = () => {   // all the ticked ones at one station: that station, else any
+    const sets = $$('.stk', box).filter(r => r.querySelector('input[type=checkbox]').checked).map(r => r.dataset.stations.split(' '));
+    const common = sets.length ? sets.reduce((a, s) => a.filter(x => s.includes(x))) : [];
+    const sel = $('#actFields [name=station]');
+    if (sel && common.length === 1) { if (![...sel.options].some(o => o.value === common[0])) sel.insertAdjacentHTML('beforeend', `<option value="${esc(common[0])}">${esc(S.names.get(common[0]) || common[0].slice(0, 8))}</option>`); sel.value = common[0]; }
+    else if (sel && !common.length) sel.value = 'any';
+  };
+  box.addEventListener('change', station);
+  $('[data-stkall]', box).onclick = () => { const cs = $$('.stk input[type=checkbox]', box), on = !cs.every(c => c.checked); cs.forEach(c => { c.checked = on; }); station(); };
+  station();
+}
+function wantHelpers() {
+  const box = $('#actFields [data-rows="want"]');
+  if (!box) return;
+  const rows = $('.rowbox', box);
+  box.insertAdjacentHTML('beforeend', `<span class="row small"><button type="button" class="small" id="wishPick">＋ from my wishes</button> <button type="button" class="small" id="shelfPick">＋ from a station's shelf</button> <button type="button" class="small" id="wantScan">📷 scan voucher QRs</button> <span id="wantOut" class="muted"></span></span>
+    <div id="shelfBox" class="subbox hidden"></div><video id="wantVideo" class="hidden" playsinline muted style="width:100%;max-height:240px"></video>`);
+  const addDef = (def, units = 1) => { const d = S.catalogById.get(def); if (d) addRow(rows, 'wants', { def: { repo: d.repo, id: d.id }, units }); };
+  $('#wishPick').onclick = () => {
+    const sb = $('#shelfBox'), ws = S.choices?.my_wishes || [];
+    if (!sb.classList.contains('hidden') && sb.dataset.of === 'wish') { sb.classList.add('hidden'); return; }
+    sb.dataset.of = 'wish';
+    sb.innerHTML = ws.length ? `<div class="small">${ws.map(x => `<label class="check"><input type="checkbox" checked data-wdef="${esc(x.v)}" data-wunits="${x.units}"> ${esc(x.l)}</label>`).join(' ')}</div><button type="button" class="small" id="wishAdd">add the ticked ones</button>`
+      : '<span class="muted small">no wishes yet — add them in the Wallet’s Wish list</span>';
+    sb.classList.remove('hidden');
+    if ($('#wishAdd')) $('#wishAdd').onclick = () => { const p = $$('[data-wdef]:checked', sb); p.forEach(c => addDef(c.dataset.wdef, Number(c.dataset.wunits) || 1)); sb.classList.add('hidden'); $('#wantOut').textContent = `${p.length} from my wishes`; };
+  };
+  $('#shelfPick').onclick = () => {
+    const sb = $('#shelfBox'), items = S.choices?.shelf || [];
+    if (!sb.classList.contains('hidden') && sb.dataset.of === 'shelf') { sb.classList.add('hidden'); return; }
+    sb.dataset.of = 'shelf';
+    const by = new Map(); for (const x of items) (by.get(x.g) || by.set(x.g, []).get(x.g)).push(x);
+    sb.innerHTML = items.length ? `${[...by].map(([g, xs]) => `<div class="small"><b>${esc(g)}</b> ${xs.map(x => `<label class="check"><input type="checkbox" data-sdef="${esc(x.def)}" data-sst="${esc(x.station)}"> ${esc(x.l)}</label>`).join(' ')}</div>`).join('')}
+      <button type="button" class="small" id="shelfAdd">add the ticked ones</button>` : '<span class="muted small">no station holds anything on its shelf</span>';
+    sb.classList.remove('hidden');
+    if ($('#shelfAdd')) $('#shelfAdd').onclick = () => {
+      const picked = $$('[data-sdef]:checked', sb);
+      picked.forEach(c => addDef(c.dataset.sdef));
+      const sts = [...new Set(picked.map(c => c.dataset.sst))], sel = $('#actFields [name=station]');
+      if (sel && sts.length === 1) { if (![...sel.options].some(o => o.value === sts[0])) sel.insertAdjacentHTML('beforeend', `<option value="${esc(sts[0])}">${esc(S.names.get(sts[0]) || sts[0].slice(0, 8))}</option>`); sel.value = sts[0]; }
+      sb.classList.add('hidden'); $('#wantOut').textContent = `${picked.length} added`;
+    };
+  };
+  // scan one voucher QR after the other: each adds what it is to "I want"; Stop ends it
+  let n = 0;
+  const scanNext = async () => {
+    S.camStop = await startCamera($('#wantVideo'), /^cryptoanarchy:voucher/, async (text) => {
+      try { const r = await post('voucher/verify', { uri: text.trim() }); if (r.card?.def) { addDef(r.card.def); n++; $('#wantOut').textContent = `${n} scanned — ${r.card.name}`; } } catch (e) { $('#wantOut').textContent = e.message; }
+      setTimeout(scanNext, 700);
+    }, (e) => { S.camStop = null; $('#wantScan').textContent = '📷 scan voucher QRs'; $('#wantOut').textContent = `camera: ${e.message}`; });
+  };
+  $('#wantScan').onclick = () => {
+    if (!canScan()) { $('#wantOut').textContent = 'no camera scanner in this browser — pick from the shelf'; return; }
+    if (S.camStop) { S.camStop(); S.camStop = null; $('#wantScan').textContent = '📷 scan voucher QRs'; return; }
+    $('#wantScan').textContent = '⏹ stop scanning'; n = 0; scanNext();
+  };
+}
+// the wish list as tags (user 2026-12-10: "adding multiple items … removable tags … whenever I got it it should be gray
+// (inactive) … and then enable it from the wish list tags"): ＋ add stages several, Sign & append signs them all;
+// × and a gray tag sign at once
+function wishTags() {
+  const w = actWallet(), on = w.wishes || [], got = (w.wishes_got || []).filter(g => !on.some(x => x.def === g.def));
+  S.wishStage = S.wishStage || [];
+  const nm = (def) => esc(defName(def));
+  $('#actFields').innerHTML = `<div class="wide wishtags">
+      <div class="tags">${on.map(x => `<span class="wtag on" title="wished${x.max_price ? ` · at most ${nf.format(x.max_price / 100)} gL each` : ''}">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="remove it from my wish list">×</button></span>`).join('')}
+        ${got.map(x => `<span class="wtag got" data-wre="${esc(x.def)}" data-wun="${x.units}" title="got it ${day(x.at)} — click to wish it again">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="forget it">×</button></span>`).join('')}
+        ${on.length || got.length ? '' : '<span class="muted small">no wishes yet — add some below</span>'}</div>
+      <div class="row"><select id="wishDef"><option value="">— an item —</option>${defOptions()}</select> <input id="wishUnits" value="1" size="3" inputmode="numeric" title="units"> <button type="button" class="small" id="wishStage">＋ add</button></div>
+      <div class="tags" id="wishNew">${S.wishStage.map((x, i) => `<span class="wtag new">${nm(x.def.id)} ×${x.units}<button type="button" class="x" data-wun-stage="${i}" title="not this one">×</button></span>`).join('')}</div>
+      <div id="wishOut" class="small"></div>
+    </div>`;
+  const box = $('#actFields .wishtags'), out = $('#wishOut');
+  const one = async (body, note) => {
+    out.className = 'small muted'; out.textContent = note;
+    try {
+      const r = await post('act', { type: 'wish', body });
+      if (r.applied === false) throw new Error(r.why);
+      await refresh();
+      if ($('#actType').value === 'wish') drawFields('wish');
+    } catch (e) { out.className = 'small err'; out.textContent = e.message; }
+  };
+  const defOf = (id) => { const d = S.catalogById.get(id); return { repo: d?.repo || 'goods', id }; };
+  box.addEventListener('click', (ev) => {
+    const del = ev.target.closest('[data-wdel]'), re = ev.target.closest('[data-wre]'), un = ev.target.closest('[data-wun-stage]');
+    if (del) { ev.stopPropagation(); one({ def: defOf(del.dataset.wdel), units: 0 }, 'removing…'); }
+    else if (un) { S.wishStage.splice(Number(un.dataset.wunStage), 1); wishTags(); }
+    else if (re) one({ def: defOf(re.dataset.wre), units: Number(re.dataset.wun) || 1 }, 'wishing it again…');
+  });
+  $('#wishStage').onclick = () => {
+    const v = $('#wishDef').value, units = Math.trunc(Number($('#wishUnits').value));
+    if (!v) { out.className = 'small err'; out.textContent = 'pick an item'; return; }
+    if (!(units >= 1)) { out.className = 'small err'; out.textContent = 'units ≥ 1'; return; }
+    const [repo, ...id] = v.split('/');
+    S.wishStage = [...S.wishStage.filter(x => x.def.id !== id.join('/')), { def: { repo, id: id.join('/') }, units }];
+    wishTags();
+  };
+}
+async function wishSign(out) {
+  const staged = S.wishStage || [];
+  if (!staged.length) { out.className = 'small err'; out.textContent = '＋ add an item first'; return; }
+  out.className = 'small muted'; out.textContent = `signing ${staged.length}…`;
+  const bad = [];
+  for (const x of staged) {
+    try { const r = await post('act', { type: 'wish', body: x }); if (r.applied === false) bad.push(`${defName(x.def.id)}: ${r.why}`); } catch (e) { bad.push(`${defName(x.def.id)}: ${e.message}`); }
+  }
+  S.wishStage = [];
+  out.className = bad.length ? 'small err' : 'small ok';
+  out.textContent = bad.length ? bad.join(' · ') : `${staged.length} wish${staged.length === 1 ? '' : 'es'} appended`;
+  await refresh();
+  if ($('#actType').value === 'wish') drawFields('wish');
+}
+function packScanner() {
+  $('#actFields').innerHTML = `<div class="wide scanbox">
+      <div class="row"><button type="button" id="pkCam">${canScan() ? '📷 Stop camera' : '📷 no camera scanner in this browser'}</button> <span class="muted small">point it at the customer's pack QR</span></div>
+      <video id="pkVideo" class="hidden" playsinline muted></video>
+      <div id="pkOut" class="small"></div>
+      <details class="small"><summary>no camera? paste the QR text of the pack</summary><textarea id="pkText" rows="2" placeholder="cryptoanarchy:swap:{…} · cryptoanarchy:pickup:{…}"></textarea> <button type="button" id="pkCheck" class="small">Check</button></details>
+    </div>`;
+  const out = $('#pkOut'), btn = $('#pkCam');
+  const run = async () => {
+    S.camStop?.(); btn.textContent = '📷 Stop camera';
+    S.camStop = await startCamera($('#pkVideo'), /^cryptoanarchy:(swap|pickup):/, (t) => { S.camStop = null; btn.textContent = '📷 Scan the next pack'; stationScan(t, false, out); },
+      (e) => { S.camStop = null; btn.textContent = '📷 Scan'; out.innerHTML = `<span class="err">camera: ${esc(e.message)}</span>`; });
+  };
+  btn.onclick = () => { if (!canScan()) return; if (S.camStop) { S.camStop(); S.camStop = null; btn.textContent = '📷 Scan'; } else run(); };
+  $('#pkCheck').onclick = () => stationScan($('#pkText').value, false, out);
+  if (canScan()) run();
+}
 function receiveScanner() {
   const by = $('#actFields').innerHTML;
   $('#actFields').innerHTML = `<div class="wide scanbox">
@@ -1681,13 +1916,27 @@ function receiveScanner() {
     </div>
     <details class="wide byhand"><summary class="small">or update a delivery by hand</summary><div class="fields">${by}</div></details>`;
   const out = $('#rcvOut'), video = $('#rcvVideo'), btn = $('#rcvCam');
-  const got = (text) => { S.camStop = null; btn.textContent = '📷 Scan again'; courierScan(text, undefined, out); };
+  // Sign & append is off until the parcel's QR is read (user 2026-12-10: it suggested a delivery, then "already picked up")
+  const submit = $('#actForm [type=submit]');
+  if (submit) submit.disabled = true;
+  $('#actFields details.byhand').addEventListener('toggle', (ev) => { if (ev.target.open && submit) submit.disabled = false; });
+  const fill = async (text) => {
+    await courierScan(text, undefined, out, { buttons: false });
+    const r = S.lastCourierScan, c = r?.card, st = r?.delivery?.status || r?.ledger?.status;
+    if (!c || !r.ok || !['owed', 'late', 'picked_up'].includes(st)) return;
+    const dsel = $('#actFields [name=delivery]'), ssel = $('#actFields [name=status]');
+    if (dsel) { if (![...dsel.options].some(o => o.value === c.delivery)) dsel.insertAdjacentHTML('beforeend', `<option value="${esc(c.delivery)}">${esc(c.name)} ×${c.units}</option>`); dsel.value = c.delivery; }
+    if (ssel) ssel.value = st === 'picked_up' ? 'delivered' : 'picked_up';
+    if (submit) submit.disabled = false;
+    out.insertAdjacentHTML('beforeend', ` <span class="muted">→ Sign &amp; append marks it <b>${st === 'picked_up' ? 'delivered' : 'picked up'}</b></span>`);
+  };
+  const got = (text) => { S.camStop = null; btn.textContent = '📷 Scan again'; fill(text); };
   const run = async () => {
     S.camStop?.(); btn.textContent = '📷 Stop camera';
     S.camStop = await startCamera(video, /^cryptoanarchy:delivery:/, got, (e) => { S.camStop = null; btn.textContent = '📷 Scan'; out.innerHTML = `<span class="err">camera: ${esc(e.message)}</span>`; });
   };
   btn.onclick = () => { if (!canScan()) return; if (S.camStop) { S.camStop(); S.camStop = null; btn.textContent = '📷 Scan'; } else run(); };
-  $('#rcvCheck').onclick = () => courierScan($('#rcvText').value, undefined, out);
+  $('#rcvCheck').onclick = () => fill($('#rcvText').value);
   if (canScan()) run();
 }
 

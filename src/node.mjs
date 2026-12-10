@@ -155,8 +155,12 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   // A public Barter station is always open (user 2026-12-09: "I should always be able to barter my stuff on the public
   // barter Stations"): the host acknowledges a swap, redeem or pick-up at a demo station (the one named, or for 'any'
   // the nearest station) with that station's demo key.
+  // A demo station acks a swap / pick-up only when it is scanned — never by itself at signing (user 2026-12-10: "Sign and
+  // append does not automatically change the status. It is changed once scanned from other person or scanner at the
+  // Station. Put a test button to simulate that: Test: Scan Done"). scanDone(hash) is that scan, signed with a demo
+  // station's seeded key (the nearest, or the one the swap names).
   function stationAnswer(e) {
-    if (!answers || !keySeed || !['swap', 'redeem', 'pickup'].includes(e.type) || !e.body?.station) return null;
+    if (!keySeed || !['swap', 'redeem', 'pickup'].includes(e.type) || !e.body?.station) return null;
     const { events, profiles: P, S } = state();
     if (S.pending_swaps?.get(e._hash || eventHash(e))?.status !== 'pending') return null;
     const stations = [...new Set(events.filter(x => x.type === 'station_ack').map(x => x.author))].filter(id => id !== e.author && !reserved.has(id) && id !== selfId() && demoIdentity(id));
@@ -176,8 +180,14 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   function sandboxAct(type, body, { other_parent, loc }) {
     const r = sandboxSign(actor || selfId(), type, body, { other_parent, loc });
     const answered = type === 'offer' && r.applied ? demoAnswer(r.event._hash) : null;
-    const acked = r.applied ? stationAnswer(r.event) : null;
-    return { ...r, sandbox: true, ...(answered?.by ? { answered } : answered?.unfair ? { unanswered: 'unfair' } : {}), ...(acked?.by ? { acked } : acked?.why ? { station_waits: acked.why } : {}) };
+    const waits = r.applied && ['swap', 'redeem', 'pickup'].includes(type) && body.station ? { waits_for_scan: true } : {};
+    return { ...r, sandbox: true, ...(answered?.by ? { answered } : answered?.unfair ? { unanswered: 'unfair' } : {}), ...waits };
+  }
+  /** Demo: the station scans this pending swap / pick-up ("Test: Scan Done") → { by, name, event } or { why } */
+  function scanDone(hash) {
+    const e = state().events.find(x => x._hash === hash && ['swap', 'redeem', 'pickup'].includes(x.type));
+    if (!e) return { why: 'no such swap or pick-up' };
+    return stationAnswer(e) || { why: 'it does not wait for a station' };
   }
   /** Demo peers: my sandbox events from index `from` (not the ones a peer sent me, unless all). */
   function peerEvents(from = 0, { all = false } = {}) {
@@ -203,8 +213,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const waits = [];
     for (const e of fresh) {
       if (e.type === 'offer' && demoAnswer(e._hash)?.by) answered++;
-      const st = stationAnswer(e);
-      if (st?.by) answered++; else if (st?.why) waits.push({ hash: e._hash, why: st.why });
+      if (['swap', 'redeem', 'pickup'].includes(e.type) && e.body?.station) waits.push({ hash: e._hash, why: 'waits for the station to scan it' });
     }
     return { added, answered, refused, waits };
   }
@@ -305,5 +314,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   if (fixedEvents) actor = defaultActor();
   /** Demo: is this event only in the sandbox (memory), never published to Radicle? */
   const isSandbox = (hash) => !!hash && sandbox.some(e => (e._hash || eventHash(e)) === String(hash).split(':')[0]);
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }
