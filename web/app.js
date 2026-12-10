@@ -26,7 +26,48 @@ const isInfraWork = (id) => (defOf(id)?.raw?.voucher || defOf(id)?.voucher) === 
 const isConsumable = (id) => { const d = defOf(id); return !!d && ['food', 'drink'].includes(d.category || d.raw?.category) && (d.lifespan || d.raw?.lifespan) !== 'long'; };
 const DAY = 86_400_000;
 
+// A static, read-only copy of the app (the Firebase site, user 2026-12-09: "see the demo-* users as readonly menus"):
+// tools/firebase/app-snapshot.mjs saved the demo node's answers into shards api/<n>.json keyed by the path's hash;
+// window.CA_STATIC = { shards, built } is set in that copy's index.html. Nothing can be signed there.
+const STATIC = typeof window !== 'undefined' && window.CA_STATIC ? window.CA_STATIC : null;
+/** cyrb53: the same 53-bit hash as tools/firebase/app-snapshot.mjs, to find a path's shard */
+function pathHash(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+const shards = new Map();
+async function snap(path) {
+  const k = pathHash(path) % STATIC.shards;
+  if (!shards.has(k)) shards.set(k, fetch(`api/${k}.json`).then(r => (r.ok ? r.json() : {})).catch(() => ({})));
+  const v = (await shards.get(k))[path];
+  if (v === undefined) throw new Error('not in this read-only snapshot of the demo');
+  return v;
+}
+const READ_ONLY = 'read-only: a snapshot of the demo — get the app or run a node to act';
+/** an image the node draws (QR codes): its URL, or in the static copy the saved SVG */
+/** the modules (true = dark) of a QR code from its text form (src/qr.mjs qrText), quiet zone included */
+function qrTextModules(text) {
+  const lines = String(text || '').split('\n').filter(Boolean), rows = [];
+  for (const l of lines) { const cs = [...l]; rows.push(cs.map(c => c === ' ' || c === '▄'), cs.map(c => c === ' ' || c === '▀')); }
+  return rows;
+}
+async function apiSrc(path) {
+  if (!STATIC) return `/api/${path}`;
+  // the static copy keeps no SVGs: the voucher's QR is drawn from its text form (src/qr.mjs qrText: two module rows
+  // per line, inverted — ' ' both dark, '▄' the upper dark, '▀' the lower dark, '█' both light)
+  const m = /^voucher\/([^/]+)\/qr\.svg/.exec(path);
+  if (!m) throw new Error('not in this read-only snapshot of the demo');
+  const rows = qrTextModules((await snap(`voucher/${m[1]}`)).text), k = 6;
+  let rects = '';
+  rows.forEach((r, y) => r.forEach((dark, x) => { if (dark) rects += `<rect x="${x * k}" y="${y * k}" width="${k}" height="${k}"/>`; }));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${(rows[0]?.length || 1) * k} ${rows.length * k}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 async function api(path) {
+  if (STATIC) return snap(path);
   const r = await fetch(`/api/${path}`);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
@@ -35,6 +76,7 @@ async function api(path) {
 // The 8B's answer as it is written (user 2026-12-09: "can you show the 8B findings so far, or they needs to be served at
 // the end?"): the node streams NDJSON { partial } … { done }; onPartial gets the JSON written so far, repaired.
 async function postStream(path, body, onPartial) {
+  if (STATIC) throw new Error(READ_ONLY);
   if (S.demo) body = { ...body, as: S.actAs || null };
   const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, stream: true }) });
   if (!r.ok || !r.body) { const j = await r.json().catch(() => ({ error: r.statusText })); throw new Error(j.error || r.statusText); }
@@ -89,6 +131,7 @@ function liveView(pj, fields) {
 }
 
 async function post(path, body) {
+  if (STATIC) throw new Error(READ_ONLY);
   if (S.demo) body = { ...body, as: S.actAs || null };   // demo sandbox: acts are signed as the person being viewed
   const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: r.statusText }));
@@ -206,7 +249,13 @@ function showTab() {
 }
 window.addEventListener('hashchange', showTab);
 
+function roNote() { const n = $('#roNote'); if (!n) return; n.classList.remove('flash'); void n.offsetWidth; n.classList.add('flash'); n.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
 async function boot() {
+  if (STATIC) {
+    document.body.classList.add('static');
+    $('main').insertAdjacentHTML('afterbegin', `<div id="roNote" class="ronote small">👁 Read-only: the demo ledger as it was on ${esc(String(STATIC.built).slice(0, 10))} — pick a person in “View” and browse every tab; acting needs <a href="/crypto-anarchy">the app</a> or a node.</div>`);
+    $('#tmjLink')?.remove();
+  }
   const [me, state, map, catalog] = await Promise.all([api('me'), api('state'), api('map'), api('catalog').catch(() => [])]);
   S.me = me; S.state = state; S.map = map; S.catalog = catalog;
   S.catalogById = new Map(catalog.map(d => [d.id, d]));
@@ -468,6 +517,7 @@ async function renderWallet() {
   sel.innerHTML = `<option value="">${S.demo && !S.me.wallet.joined_at ? `this node — not in the demo (${esc(S.me.id.slice(0, 10))}…)` : `me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})`}</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
   // In the demo "me" is a stranger with an empty wallet: start on the first genesis member instead.
   if (S.demo && !S.me.wallet.joined_at && persons.length) sel.value = S.me.rules.start_pack.genesis?.find(g => S.names.has(g)) || persons[0].id;
+  { const v = new URLSearchParams(location.search).get('view'); if (v && persons.some(p => p.id === v)) sel.value = v; }
   const note = () => { S.actAs = S.demo && S.me.can_play ? sel.value || null : null;
     $('#actNote').textContent = S.demo ? (S.me.can_play ? `Demo sandbox: acts are signed as ${sel.value ? sel.selectedOptions[0].textContent.split(' · ')[0] : 'this node'} and kept in memory until the node restarts.` : 'Demo: read-only.') : 'Acts are always signed with this node’s own key.'; };
   sel.onchange = async () => { note(); await drawWallet(sel.value || null); drawFields($('#actType').value); };
@@ -1257,7 +1307,7 @@ async function openQr(holding) {
     const v = await api(`voucher/${encodeURIComponent(holding)}`);
     const c = v.card;
     $('#qrTitle').innerHTML = `${esc(c.name)} ×${c.units} ${glb((c.value || 0) * c.units)}`;
-    $('#qrImg').src = `/api/voucher/${encodeURIComponent(holding)}/qr.svg?scale=6`;
+    $('#qrImg').src = await apiSrc(`voucher/${encodeURIComponent(holding)}/qr.svg?scale=6`);
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `voucher-${holding.slice(0, 8)}.svg`;
     $('#qrInfo').innerHTML = `${esc(c.voucher)} · ${esc(c.def)} · signed by <code>${esc(c.by.slice(0, 14))}…</code> as of ${day(c.as_of)}` +
       (c.units ? '' : ' · <span class="flag yellow">this node holds none of it — the card shows 0 units</span>') + ` · QR v${v.qr.version}-${v.qr.ecl}`;
@@ -1283,7 +1333,7 @@ async function openSwapQr(hash) {
     const v = await api(`swap/${encodeURIComponent(hash)}`);
     const b = v.event.body, pick = v.event.type !== 'swap';
     $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Redeem my vouchers' : pick ? 'Pick up at a station' : 'Swap at a station';
-    $('#qrImg').src = `/api/swap/${encodeURIComponent(hash)}/qr.svg?scale=6`;
+    $('#qrImg').src = await apiSrc(`swap/${encodeURIComponent(hash)}/qr.svg?scale=6`);
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `${pick ? 'pickup' : 'swap'}-${hash.slice(0, 8)}.svg`;
     $('#qrInfo').innerHTML = (pick ? `${esc(holdingName(b.holding))} ×${b.units}` : `give ${b.give.map(g => `${esc(holdingName(g.holding))} ×${g.units}`).join(', ')} → want ${b.want.map(w => `${esc(w.def.id || w.def)} ×${w.units}`).join(', ')}`) +
       ` · station ${b.station === 'any' ? 'any' : `<code>${esc(b.station.slice(0, 14))}…</code>`} · ${v.pending ? `${esc(v.pending.status)}, until ${day(v.pending.expires_at)}` : v.swap || v.redemption || v.pickup ? 'done' : ''} · QR v${v.qr.version}-${v.qr.ecl}`;
@@ -1303,7 +1353,7 @@ async function openDeliveryQr(id) {
     const v = await api(`delivery/${encodeURIComponent(id)}`);
     const c = v.card;
     $('#qrTitle').textContent = `Deliver ${c.name} ×${c.units}`;
-    $('#qrImg').src = `/api/delivery/${encodeURIComponent(id)}/qr.svg?scale=6`;
+    $('#qrImg').src = await apiSrc(`delivery/${encodeURIComponent(id)}/qr.svg?scale=6`);
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `delivery-${id.slice(0, 8)}.svg`;
     $('#qrInfo').innerHTML = `${who(c.from)} → ${c.to ? who(c.to) : 'any station'} · due ${day(c.due_by)} · <span class="flag yellow">${esc(v.delivery.status.replace('_', ' '))}</span> · QR v${v.qr.version}-${v.qr.ecl}`;
     $('#qrUri').value = v.uri;
@@ -1642,6 +1692,7 @@ function receiveScanner() {
 }
 
 async function prefill(type, values) {
+  if (STATIC) { roNote(); return; }
   // the form is built with the wallet (my vouchers fill its selects): build it first, quietly, when not yet
   if (!$('#actType').dataset.ready) {
     if (loaded.wallet) { S.pendingPrefill = [type, values]; return; }

@@ -410,3 +410,9 @@ details.planned > summary { cursor: pointer; }
   .pill { font-size: 11px; padding: 1px 7px; }
   #asof { display: none; }
 }
+/* the static, read-only copy on the Firebase site: no forms, a note */
+.ronote { margin: 0 0 10px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, #3987e5 14%, transparent); border: 1px solid color-mix(in srgb, #3987e5 40%, transparent); }
+.ronote.flash { animation: roflash 1.2s ease; }
+@keyframes roflash { 0%, 40% { background: color-mix(in srgb, #e0b44c 40%, transparent); } }
+body.static .actHost, body.static #regBtn, body.static #wishBtn, body.static #newProj, body.static #govDraft, body.static #govNew, body.static #syncBtn,
+body.static #ringNew, body.static #shelfBtn, body.static .rater, body.static #profForm, body.static #profDetails, body.static [data-rclose], body.static .voteform { display: none !important; }

@@ -11,6 +11,7 @@ import { foldLedger } from '../../src/economy.mjs';
 import { loadCatalog } from '../../src/catalog.mjs';
 import { demoBranch, branchHead, linkConfig, DATA_REPOS } from '../../src/radicle-links.mjs';
 import { demoRecords } from '../publish/demo-publish.mjs';
+import { buildAppSnapshot } from './app-snapshot.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, 'dist', 'firebase');
@@ -46,6 +47,7 @@ const page = (title, body) => `<!doctype html>
       <a href="/crypto-anarchy/rules">Rules</a>
       <a href="/crypto-anarchy/architecture">Architecture</a>
       <a href="/crypto-anarchy/demo">Demo</a>
+      <a href="/crypto-anarchy/app/">Demo app</a>
       <a href="${explorer(RIDS.cryptoAnarchy)}">Radicle Explorer</a>
     </nav>
   </header>
@@ -270,7 +272,7 @@ const demoPage = (() => {
     const wallets = Object.entries(DATA_REPOS).filter(([, repo]) => JSON.parse(recs.get(repo)?.get(br)?.files?.['wallet.json'] || '{"holdings":[]}').holdings.length)
       .map(([kind, repo]) => link(repo, br, 'wallet.json', kind)).join(' · ');
     const who = (demo.players || []).includes(p.id) ? ' <span class="muted">(played by a person)</span>' : stations.has(p.id) ? ' <span class="muted">(station)</span>' : '';
-    return `      <tr><td><b>${esc(p.display_name || p.handle)}</b>${who}<br><code>${esc(br)}</code></td><td>${esc(p.region || '')}</td><td class="num">${n} · ${gl(value)}</td><td class="num">${r.trade} / ${r.score}</td>
+    return `      <tr><td><b><a href="/crypto-anarchy/app/?view=${encodeURIComponent(p.id)}#wallet" title="open their wallet in the app, read-only">${esc(p.display_name || p.handle)}</a></b>${who}<br><code>${esc(br)}</code></td><td>${esc(p.region || '')}</td><td class="num">${n} · ${gl(value)}</td><td class="num">${r.trade} / ${r.score}</td>
         <td>${link('cryptoAnarchy-Profiles', br, 'profile.json', 'profile')} · ${link('cryptoAnarchy-HashGraph', br, '', 'events')}</td><td>${wallets || '<span class="muted">—</span>'}</td></tr>`;
   }).join('\n');
   return page('cryptoAnarchy — the demo people', `    <h1 class="page-title">The demo people</h1>
@@ -278,6 +280,7 @@ const demoPage = (() => {
       Each one's records are on their own <code>demo-&lt;name&gt;</code> branch in the data repos (never in the real <code>ledger/…</code> / <code>persons/…</code> branches):
       the signed profile (Profiles), the signed events (HashGraph), and per data repo a <code>wallet.json</code> of what they hold and the vouchers they issued, each with its provenance.
       Clone one alone: <code>git clone --single-branch --depth 1 --branch demo-ana http://localhost:8080/&lt;rid&gt;.git/&lt;nid&gt;</code>.</p>
+    <p><a href="/crypto-anarchy/app/"><b>Open the demo in the app</b></a> — every tab (wallet, market, station, projects, governance, stats) for any demo person, read-only. Click a name to open their wallet.</p>
     <table class="ca-table"><thead><tr><th>person</th><th>region</th><th>vouchers · measure</th><th>trade / score</th><th>profile · events</th><th>wallet</th></tr></thead><tbody>
 ${rows}
     </tbody></table>
@@ -299,4 +302,6 @@ fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
 const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
+// the web app itself, read-only, on the demo ledger (user 2026-12-09: "see the demo-* users as readonly menus")
+if (demoPage) { const r = await buildAppSnapshot({ root: path.resolve(ROOT, '..'), out: path.join(OUT, 'crypto-anarchy', 'app'), log: (m) => console.log(m) }); console.log(`app snapshot: ${r.paths} answers in ${r.shards} shards, ${(r.bytes / 1e6).toFixed(1)} MB`); }
 for (const f of fs.readdirSync(OUT, { recursive: true })) { const p = path.join(OUT, f); if (fs.statSync(p).isFile()) console.log(`${String(fs.statSync(p).size).padStart(10)}  /${f.replace(/\\/g, '/')}`); }
