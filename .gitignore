@@ -9,4 +9,8 @@ gun-data/
 godot/.godot/
 godot/android/build/
 godot/android/.build_version
+godot/android/.build_plugins
 dist/
+# the phone's radicle-node (godot/android/radicle-node/build.sh): heartwood + git sources, build output
+godot/android/radicle-node/src/
+godot/android/radicle-node/git-src/

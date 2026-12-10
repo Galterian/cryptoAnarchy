@@ -49,6 +49,8 @@ const demo = process.env.CA_DEMO || here('./cryptoAnarchy/demo/demo-events.json'
 let pc = {};
 for (const f of [process.env.CA_HOME + '/peer.json', here('./cryptoAnarchy/demo/peer.json')]) { try { pc = JSON.parse(fs.readFileSync(f, 'utf8')); break; } catch { /* next */ } }
 const peerArgs = fs.existsSync(demo) ? [...(pc.as ? ['--as', String(pc.as)] : []), ...(pc.peer ? ['--peer', String(pc.peer)] : [])] : [];
-process.argv = [process.argv[0], here('./cryptoAnarchy/bin/ca.mjs'), 'serve', '--port', port, ...(fs.existsSync(demo) ? ['--demo', demo] : []), ...peerArgs, '--no-live'];
-console.log(`[mobile] node ${process.version}, home ${process.env.CA_HOME}`);
+process.argv = [process.argv[0], here('./cryptoAnarchy/bin/ca.mjs'), 'serve', '--port', port, ...(fs.existsSync(demo) ? ['--demo', demo] : []), ...peerArgs];
+// The live tiers carry the phone's Door (where its Radicle node, RAD_HOME from EmbeddedNode.gd, can be dialled; in the
+// demo only the Doors) and, without the demo, its events; any tier whose modules are not staged is skipped.
+console.log(`[mobile] node ${process.version}, home ${process.env.CA_HOME}${process.env.RAD_HOME ? `, Radicle node ${process.env.RAD_HOME}` : ', no Radicle node'}`);
 await import('./cryptoAnarchy/bin/ca.mjs');

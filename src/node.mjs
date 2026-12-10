@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { liveValid } from './live.mjs';
-import { foldLedger } from './economy.mjs';
+import { foldLedger, verifiedKeys, rememberVerified } from './economy.mjs';
+import { readPieceRepo } from './piece-sync.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { appendEvents, readAllEvents, lastEventOf, branchFor } from './hashgraph-store.mjs';
 import { loadProfiles, saveProfile, newPerson, updatePerson, personBranch } from './profiles.mjs';
@@ -30,7 +31,19 @@ export const defaultHome = () => ENV.CA_HOME || path.join(ENV.XDG_DATA_HOME || p
 // anyone's chain refused). One node hosts the demo people (answers = true): only it signs for them (offers answered,
 // station swaps, redeems and pick-ups acknowledged), so no demo person's chain forks. players: the people humans play
 // (galt, the phone's person) — the host never signs for them. as: the person this node plays by default (the phone).
-export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null, keySeed = null, players = [], answers = true, as: defaultAs = null } = {}) {
+/** A demo's rules, brought up to the rules file (same versions only): the simulator's own fields are kept. */
+export function demoRules(demo, read) {
+  let cur;
+  try { cur = read(); } catch { return demo; }
+  const ids = (r) => (r.versions || []).map(v => v.version).join(',');
+  if (!cur?.versions?.length || ids(cur) !== ids(demo)) return demo;
+  const out = JSON.parse(JSON.stringify(cur)), a = out.versions.at(-1).data, b = demo.versions.at(-1).data;
+  a.trade.settlement = b.trade?.settlement ?? a.trade.settlement;
+  a.start_pack.genesis = b.start_pack?.genesis ?? a.start_pack.genesis;
+  a.governance.genesis_officers = b.governance?.genesis_officers ?? a.governance.genesis_officers;
+  return out;
+}
+export function openNode({ home = defaultHome(), root, rulesFile, events: fixedEvents = null, profiles: fixedProfiles = null, rules: fixedRules = null, keySeed = null, players = [], answers = true, sandboxFile = null, publishDemo = null, pieceOnly = false, as: defaultAs = null } = {}) {
   root = root || ENV.CA_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const repos = {
     hashgraph: ENV.CA_HASHGRAPH_DIR || path.join(root, 'cryptoAnarchy-HashGraph'),
@@ -40,10 +53,20 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   let RIDS = {};
   try { RIDS = JSON.parse(fs.readFileSync(path.join(root, 'cryptoAnarchy', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
   const identity = loadOrCreateIdentity(home);
-  const rules = fixedRules || JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
+  const fileRules = () => JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
+  const rules = fixedRules || fileRules();
   let cache = null, live = null, actor = null;
   const sandbox = [];
   const sandboxProfiles = new Map();   // demo: profiles edited in the sandbox (memory, like its events)
+  // the sandbox kept on disk and published (src/demo-live.mjs): a restart loads it back; published = on Radicle
+  const published = new Set();
+  if (fixedEvents && sandboxFile) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(sandboxFile, 'utf8'));
+      for (const e of saved.events || []) { sandbox.push(e); if ((saved.published || []).includes(eventHash(e))) published.add(eventHash(e)); }
+      for (const p of saved.profiles || []) sandboxProfiles.set(p.id, p);
+    } catch { /* a fresh sandbox */ }
+  }
   const reserved = new Set(players), fromPeer = new Set();
   const defaultActor = () => (defaultAs && fixedProfiles?.find(x => x.handle === defaultAs || x.id === defaultAs)?.id) || null;
   const selfId = () => defaultActor() || identity.id;
@@ -51,11 +74,16 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   // nothing once the authors have pushed their ledger branches.
   const inbox = path.join(home, 'inbox');
 
-  const catalog = () => loadCatalog(root);
+  // read once (some hundred files, slow over \\wsl.localhost); a sync reads them again
+  let catalogMemo = null;
+  const catalog = () => catalogMemo || (catalogMemo = loadCatalog(root));
   function readAll() {
     if (fixedEvents) return { events: [...fixedEvents, ...sandbox], sources: [{ branch: 'demo', namespace: null, new_events: fixedEvents.length }, ...(sandbox.length ? [{ branch: 'demo sandbox (memory)', namespace: null, new_events: sandbox.length }] : [])] };
+    // --piece-only (src/piece-sync.mjs): my own branch, the branches of my piece fetched single-branch at depth 1, the
+    // live inbox — not the full clone nor the whole Radicle storage
     const out = readAllEvents(repos.hashgraph);
-    const st = rad.storageDir(ENV.CA_HASHGRAPH_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-HashGraph']) || '');
+    if (pieceOnly) { const mine = branchFor(identity.id); out.events = out.events.filter(e => e.author === identity.id); out.sources = out.sources.filter(s => s.branch === mine); const pc = readPieceRepo(home); const seen = new Set(out.events.map(eventHash)); for (const e of pc.events) if (!seen.has(eventHash(e))) out.events.push(e); out.sources.push(...pc.sources); }
+    const st = pieceOnly ? '' : rad.storageDir(ENV.CA_HASHGRAPH_RID || (fixedEvents ? '' : RIDS['cryptoAnarchy-HashGraph']) || '');
     if (fs.existsSync(inbox)) {
       const seen = new Set(out.events.map(eventHash));
       let n = 0;
@@ -80,12 +108,22 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return p;
   }
 
+  // the signatures already checked, kept in the home: a restart checks only the new ones
+  const verifiedFile = path.join(home, 'verified-events.json');
+  let verifiedSaved = 0;
+  try { const k = JSON.parse(fs.readFileSync(verifiedFile, 'utf8')); rememberVerified(k); verifiedSaved = k.length; } catch { /* none yet */ }
+  function saveVerified() {
+    const k = verifiedKeys();
+    if (k.length <= verifiedSaved) return;
+    try { fs.writeFileSync(verifiedFile, JSON.stringify(k)); verifiedSaved = k.length; } catch { /* a read-only home: check them again next time */ }
+  }
   function state({ asOf } = {}) {
     if (cache && !asOf) return cache;
     const { events, sources } = readAll();
     const P = profiles();
     const cat = catalog();
     const S = foldLedger(events, { rules, catalog: cat, profiles: P.profiles, asOf: asOf || (fixedEvents ? events.reduce((m, e) => (e.at > m ? e.at : m), '') : new Date().toISOString()) });
+    if (!asOf) saveVerified();
     const withHash = events.map(e => ({ ...e, _hash: eventHash(e) }));
     const out = { S, events: withHash, sources, profiles: P.profiles, profileProblems: P.problems, catalog: cat };
     if (!asOf) cache = out;
@@ -300,6 +338,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   }
 
   function sync({ push = true } = {}) {
+    catalogMemo = null;
     const res = {};
     for (const [name, dir] of Object.entries(repos)) {
       if (!fs.existsSync(path.join(dir, '.git'))) { res[name] = { skipped: 'no clone' }; continue; }
@@ -313,6 +352,43 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
 
   if (fixedEvents) actor = defaultActor();
   /** Demo: is this event only in the sandbox (memory), never published to Radicle? */
-  const isSandbox = (hash) => !!hash && sandbox.some(e => (e._hash || eventHash(e)) === String(hash).split(':')[0]);
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  const isSandbox = (hash) => { const h = String(hash || '').split(':')[0]; return !!h && !published.has(h) && sandbox.some(e => (e._hash || eventHash(e)) === h); };
+  // every few seconds: a changed sandbox is saved; its new events are published for the people they touched (their
+  // own events, the other side of a trade, whose vouchers moved) — one run at a time, retried after a failure
+  let savedSig = '', running = false, retryAt = 0;
+  const ownersSig = (S) => { const m = new Map(); for (const h of S.holdings.values()) for (const [o, u] of h.owners) if (u > 0) m.set(o, (m.get(o) || '') + `${h.id}:${u};`); return m; };
+  let lastOwners = null;
+  function saveSandbox() {
+    if (!sandboxFile) return;
+    try { fs.writeFileSync(sandboxFile, JSON.stringify({ events: sandbox.map(({ _hash, ...e }) => e), profiles: [...sandboxProfiles.values()], published: [...published] })); } catch (e) { console.warn(`sandbox: not saved (${e.message})`); }
+  }
+  async function tick() {
+    const sig = `${sandbox.length}:${sandbox.length ? eventHash(sandbox.at(-1)) : ''}:${sandboxProfiles.size}:${published.size}`;
+    if (sig !== savedSig) { saveSandbox(); savedSig = sig; }
+    if (!publishDemo || running || Date.now() < retryAt) return;
+    const fresh = sandbox.filter(e => !published.has(eventHash(e)));
+    if (!fresh.length) return;
+    running = true;
+    try {
+      const { events, profiles: P, S } = state();
+      const handle = (id) => P.get(id)?.handle;
+      const byHash = new Map(events.map(e => [e._hash || eventHash(e), e]));
+      const who = new Set(fresh.map(e => e.author));
+      for (const e of fresh) {
+        if (e.other_parent && byHash.get(e.other_parent)) who.add(byHash.get(e.other_parent).author);
+        const ref = e.body?.offer || e.body?.swap || e.body?.pickup || e.body?.redeem || e.body?.ring;
+        if (ref && byHash.get(ref)) who.add(byHash.get(ref).author);
+      }
+      const now = ownersSig(S);
+      if (lastOwners) for (const [o, s] of now) if (lastOwners.get(o) !== s) who.add(o);
+      const handles = [...who].map(handle).filter(Boolean);
+      const r = await publishDemo({ events: events.map(({ _hash, ...e }) => e), profiles: [...P.values()], rules, key_seed: keySeed, players }, handles);
+      if (r.ok) { for (const e of fresh) published.add(eventHash(e)); lastOwners = now; saveSandbox(); }
+      else retryAt = Date.now() + 60_000;
+    } catch (e) { console.warn(`demo publish: ${e.message}`); retryAt = Date.now() + 60_000; }
+    finally { running = false; }
+  }
+  if (fixedEvents && (sandboxFile || publishDemo)) { const t = setInterval(() => { tick(); }, 4000); t.unref?.(); }
+  const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
 }

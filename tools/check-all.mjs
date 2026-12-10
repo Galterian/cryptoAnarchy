@@ -39,7 +39,7 @@ const run = (label, file, cwd = core, args = []) => {
   const typed = [...app.matchAll(/\[\s*'[a-z_]+',\s*'([^']*(?:\(hash\)|hash\)|person id|delivery id|\(id[ ,)][^']*))'/g)].map(m => m[1]);
   if (typed.length) { failed++; console.log(`FAIL web: act fields ask to type an id or hash: ${typed.join(' · ')}`); } else console.log('ok   web: no act field asks to type an id or a hash');
 }
-for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'swap-check', 'station-check', 'chain-check', 'peer-check', 'store-check', 'live-check', 'repos-check', 'static-check']) run(f, path.join(here, `${f}.mjs`));
+for (const f of ['economy-check', 'exchange-check', 'barter-check', 'assistant-check', 'gate-check', 'qr-check', 'swap-check', 'station-check', 'chain-check', 'peer-check', 'hashgraph-check', 'piece-sync-check', 'radicle-node-check', 'store-check', 'live-check', 'repos-check', 'static-check']) run(f, path.join(here, `${f}.mjs`));
 run('defs-sync --check (data repo tools pinned)', path.join(here, 'defs-sync.mjs'), core, ['--check']);
 run('repo-sync --check (Profiles/HashGraph tools pinned)', path.join(here, 'repo-sync.mjs'), core, ['--check']);
 

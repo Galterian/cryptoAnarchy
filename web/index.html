@@ -19,7 +19,7 @@
     <a href="#governance">Governance</a>
     <a href="#stats">Stats</a>
   </nav>
-  <div class="who"><span id="badge" class="badge hidden">demo · read-only</span> <span id="asof" class="muted"></span> <code id="myid" title="my identity"></code></div>
+  <div class="who"><span id="badge" class="badge hidden">demo · read-only</span> <span id="asof" class="muted"></span> <code id="myid" title="my identity"></code> <a id="myHg" class="hgbadge hidden" href="#hashgraph"></a></div>
 </header>
 
 <main>
@@ -85,7 +85,7 @@
 
   <dialog id="actDialog" class="actdlg"><div class="row"><span class="muted small">acting from here — the tab stays</span><button type="button" id="actDlgClose" class="small" style="margin-left:auto">close</button></div><div id="actDialogBody"></div></dialog>
 
-  <dialog id="shopDialog" class="actdlg"><h3>Shopping barter — check before signing</h3><div id="shopBody" class="small"></div><div class="row"><button id="shopSign" type="button">Sign &amp; append</button> <button id="shopFit" type="button" class="small">✨ fit the units (1.7B)</button> <button id="shopBack" type="button" class="small">back</button> <span id="shopMsg" class="small"></span></div></dialog>
+  <dialog id="shopDialog" class="actdlg"><h3>Shopping barter — check before signing</h3><div id="shopBody" class="small"></div><ol id="shopLog" class="shoplog small"></ol><div class="row"><button id="shopSign" type="button">Sign &amp; append</button> <button id="shopFit" type="button" class="small">✨ fit the units (1.7B)</button> <button id="shopBack" type="button" class="small">back</button> <span id="shopMsg" class="small"></span></div></dialog>
 
   <dialog id="qrDialog" class="qr">
     <h3 id="qrTitle"></h3>
@@ -142,7 +142,7 @@
   </section>
 
   <!-- Stats: the map, the histogram, the pools and the network under one tab (user 2026-12-09); #map … still link here -->
-  <nav id="statsNav" class="subtabs hidden"><a href="#map">Map</a><a href="#histogram">Histogram</a><a href="#pools">Pools</a><a href="#network">Network</a></nav>
+  <nav id="statsNav" class="subtabs hidden"><a href="#map">Map</a><a href="#histogram">Histogram</a><a href="#pools">Pools</a><a href="#hashgraph">HashGraph</a><a href="#network">Network</a></nav>
 
   <section id="tab-map" class="tab">
     <div class="row">
@@ -200,6 +200,11 @@
     <div class="panel"><div class="row"><h3 style="margin:0">Proposals <span class="muted small">vote −6..+6, weighted by voting power; a minus vote needs a comment; open ones first</span></h3> <button id="govNew" style="margin-left:auto">New proposal</button></div><div id="proposals"></div></div>
     <details class="panel fold"><summary><b>Officers &amp; mandates</b></summary><div id="officers"></div></details>
     <div class="actHost" data-acthome="governance"></div>
+  </section>
+
+  <section id="tab-hashgraph" class="tab">
+    <div class="panel"><h3>My piece of the regional HashGraph <span class="muted small">— kept by Radicle and by every person: their events, the other side of their trades, their vouchers' history, their partners' voucher info</span></h3><div id="hgHead"></div><div id="hgGraph"></div></div>
+    <details class="panel fold" open><summary><b>Who holds how much</b> <span class="muted small">— of the region's events</span> <span id="hgSel"></span></summary><div id="hgPeople"></div></details>
   </section>
 
   <section id="tab-network" class="tab">

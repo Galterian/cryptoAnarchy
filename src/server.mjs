@@ -63,6 +63,7 @@ import { draftSwap } from './swap-draft.mjs';
 import { draftProposal } from './proposal-draft.mjs';
 import { changeableRules } from './economy.mjs';
 import { plannedTree } from './project-tree.mjs';
+import { hashgraphShare, pieceGraph, voucherBoxes, voucherActivity, eventVouchers } from './hashgraph-share.mjs';
 
 // The stations: whoever acks swaps and pick-ups, with their home (to pick the one I am at). → [{ id, name, region, lat, lon, acks }]
 function stationsList(events, profiles) {
@@ -113,6 +114,28 @@ export function views(node) {
       });
     },
     catalog(repo) { const c = node.catalog(); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d) })); },
+    // the regional HashGraph each one holds (src/hashgraph-share.mjs): my share, everybody's in the region, the trades as boxes
+    hashgraph(q = {}) {
+      const { S, events, profiles } = st();
+      const id = q.for || node.selfId?.() || node.identity.id, share = hashgraphShare({ S, events, profiles }, id);
+      const region = q.region || share.region;
+      const people = [...S.persons.keys()].filter(p => (S.persons.get(p)?.region || profiles.get(p)?.region || 'global') === region)
+        .map(p => ({ id: p, name: profiles.get(p)?.handle || p.slice(0, 12), ...hashgraphShare({ S, events, profiles }, p) })).sort((a, b) => b.pct - a.pct);
+      // what this node really keeps on its drive (src/hashgraph-piece.mjs, ca serve): only for its own person
+      const piece = node.piece && id === (node.selfId?.() || node.identity.id) ? { ...node.piece.status(), radicle_node: node.radicle?.status() || null } : null;
+      const names = (x) => profiles.get(x)?.handle || String(x).slice(0, 10);
+      const graph = pieceGraph({ S, events, profiles }, id, { limit: Math.min(Number(q.graph) || 160, 600), names, catalog: node.catalog() });
+      const wallets = voucherBoxes({ S, events, profiles }, id, { catalog: node.catalog(), names });
+      return plain({ for: id, share, region, people, piece, graph, wallets });
+    },
+    /** a person's vouchers with activity in a month (the HashGraph tab's modals) */
+    hashgraphVouchers(q = {}) {
+      const { S, events, profiles } = st();
+      const names = (x) => profiles.get(x)?.handle || (String(x).startsWith('pool:') ? x : String(x).slice(0, 10));
+      if (q.event) return plain(eventVouchers({ S, events, profiles }, String(q.event), { catalog: node.catalog(), names }));
+      const who = q.who || node.selfId?.() || node.identity.id;
+      return plain(voucherActivity({ S, events, profiles }, who, { month: q.month || null, catalog: node.catalog(), names: (x) => profiles.get(x)?.handle || String(x).slice(0, 10) }));
+    },
     map() {
       const { S, events, profiles } = st();
       const pts = points(events, S);
@@ -269,7 +292,10 @@ export function views(node) {
     },
     async swapDraft(b) {
       const { S, catalog } = st();
-      return plain(await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], tradeable: Array.isArray(b.tradeable) ? b.tradeable.map(String).slice(0, 200) : [], measure: !!b.measure, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) }));
+      const r = await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], expendable: (Array.isArray(b.expendable) ? b.expendable : Array.isArray(b.tradeable) ? b.tradeable : []).map(String).slice(0, 200), measure: !!b.measure, step: !!b.step, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }) });
+      // the ledger, dry: would it run now? (what the pool and offers hold, my free units) — the check signs only then
+      if (!r.error && r.draft?.give?.length && r.draft?.want?.length) { const p = node.preview('swap', { give: r.draft.give, want: r.draft.want, pool: r.draft.pool }); r.ledger = { ok: !!p.applied, why: p.why || '' }; }
+      return plain(r);
     },
     // projects (Projects repo promises): lead, backers and what they brought (project effort = work hours), deliveries
     projects() {
@@ -368,6 +394,23 @@ async function body(req) {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
 }
 
+// the app's version and the published one (user 2026-12-10: "I should be able to get the version update"): the APK
+// carries build.json (tools/android/version.py); https://<CA_HOST>/apk/version.json is the latest published APK.
+// Checked at most every 10 minutes; offline → no update shown.
+const UPDATE_URL = process.env.CA_UPDATE_URL || 'https://ca.92-5-138-121.sslip.io/apk/version.json';
+let latestSeen = { at: 0, v: null };
+async function appVersion() {
+  const read = (f) => { try { return JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8')); } catch { return null; } };
+  const build = read('../build.json'), pkg = read('../package.json');
+  const mine = { name: build?.name || pkg?.version || null, code: build?.code ?? null, mode: build?.mode || null, app: !!build };
+  if (Date.now() - latestSeen.at > 600_000) {
+    latestSeen.at = Date.now();
+    try { const r = await fetch(UPDATE_URL, { signal: AbortSignal.timeout(5000) }); if (r.ok) latestSeen.v = await r.json(); } catch { /* offline */ }
+  }
+  const latest = latestSeen.v && Number.isInteger(latestSeen.v.code) ? latestSeen.v : null;
+  return { ...mine, latest, update: !!(mine.app && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, UPDATE_URL).href : null };
+}
+
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {
   const V = views(node);
   const server = http.createServer(async (req, res) => {
@@ -386,12 +429,16 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       const q = Object.fromEntries(url.searchParams);
       const p = url.pathname;
       if (req.method === 'GET') {
+        if (p === '/api/version') return send(200, await appVersion());
         if (p === '/api/me') return send(200, V.me());
         if (p === '/api/state') return send(200, V.state());
         if (p.startsWith('/api/person/')) return send(200, V.person(decodeURIComponent(p.slice(12))));
         if (p === '/api/market') return send(200, V.market());
         if (p === '/api/catalog') return send(200, V.catalog(q.repo));
         if (p === '/api/map') return send(200, V.map());
+        if (p === '/api/hashgraph') return send(200, V.hashgraph(q));
+        if (p === '/api/radicle-node') return send(200, node.radicle?.status() || { running: false, error: 'no Radicle node on this device (the phone app runs one; a desktop uses rad)' });
+        if (p === '/api/hashgraph/vouchers') return send(200, V.hashgraphVouchers(q));
         if (p === '/api/map.tmj') { res.setHeader('content-disposition', 'attachment; filename="hashgraph-map.tmj"'); return send(200, V.tmj(q)); }
         if (p === '/api/histogram') return send(200, V.histogram(q));
         if (p === '/api/barter') return send(200, V.barter(q));
@@ -450,7 +497,8 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
         if (p === '/api/swap') return send(200, V.swap(b));
         if (p === '/api/station/scan') return send(200, V.stationScan(b));
-        if (p === '/api/sandbox/scan-done') { if (!node.demo || !node.canPlay) return send(403, { error: 'only in the demo sandbox' }); const r = node.scanDone(String(b.hash || '')); return send(200, { ...r, ...plain(swapView(st().S, String(b.hash || ''))) }); }
+        if (p === '/api/hashgraph/piece') { if (!node.piece) return send(404, { error: 'this node keeps no HashGraph piece (ca serve keeps one)' }); node.piece.update({ force: true }); return send(200, plain(await node.piece.syncRadicle())); }
+        if (p === '/api/sandbox/scan-done') { if (!node.demo || !node.canPlay) return send(403, { error: 'only in the demo sandbox' }); const r = node.scanDone(String(b.hash || '')); return send(200, { ...r, ...plain(swapView(node.state().S, String(b.hash || ''))) }); }
         if (p === '/api/redeem') return send(200, V.redeem(b));
         if (p === '/api/pickup') return send(200, V.pickup(b));
         if (p === '/api/courier/scan') return send(200, V.courierScan(b));

@@ -5,6 +5,11 @@
 //   ca act <type> '<json body>' [--other <hash>] [--loc lat,lon,REGION] [--as group:slug]
 //   ca state | ca person [<id>] | ca market | ca proposals
 //   ca serve [--port 7457] [--demo <events.json> [--as <handle>] [--peer <url>] [--answers]] [--no-live]   API + web UI; live tiers libp2p/Nostr/Gun
+//            my piece of the HashGraph is kept in the home and fetched from Radicle single-branch at depth 1 (--no-piece-sync: not);
+//            --piece-only: a real node reads only those branches (and its own), not the full clone
+//            with this device's own Radicle node running (RAD_HOME/bridge.json, the phone's CaRadicle plugin): my events go
+//            onto my branch through it, it follows only my piece's carriers, and dials the Doors of my piece's people
+//            (--no-radicle-node: not used)
 //            demo peers: the host (no --peer) answers for the demo people; a peer (--peer http://host:port) shares the sandbox with it
 //   ca sync [--no-push]                         Radicle fetch + publish my ledger and profile branches
 //   ca tmj [--out hashgraph-map.tmj] [--ppd 2000]   the HashGraph map as a Tiled JSON map
@@ -24,13 +29,30 @@
 //   ca llm                                           where the 8B is and whether it answers
 //   ca simulate [--persons 40] [--days 120] [--out file] [--me --me-handle galt]   a demo HashGraph for the viewer (--me: this node joins it)
 import fs from 'node:fs';
-import { openNode, defaultHome } from '../src/node.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openNode, defaultHome, demoRules } from '../src/node.mjs';
+import { idFromPrivateKeyPem } from '../src/identity.mjs';
 import { startServer, views } from '../src/server.mjs';
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
 const flag = (name, dflt) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : dflt; };
 const has = (name) => rest.includes(`--${name}`);
 const out = (x) => console.log(JSON.stringify(x, null, 2));
+// the demo's own person may live in the other system's home (user 2026-12-10 "I have no vouchers": the node ran in WSL,
+// galt's identity is in the Windows home): without CA_HOME, a demo node whose own home is not that person looks there
+// too — WSL sees the Windows homes under /mnt/c/Users, Windows sees the WSL homes under \\wsl.localhost\Ubuntu\home
+function demoHome(demoMe) {
+  const idIn = (h) => { try { return idFromPrivateKeyPem(fs.readFileSync(path.join(h, 'identity.pem'), 'utf8')); } catch { return null; } };
+  if (!demoMe || process.env.CA_HOME || idIn(defaultHome()) === demoMe) return undefined;
+  const bases = process.platform === 'win32' ? ['\\\\wsl.localhost\\Ubuntu\\home', '\\\\wsl$\\Ubuntu\\home'] : ['/mnt/c/Users'];
+  for (const b of bases) {
+    let users = [];
+    try { users = fs.readdirSync(b); } catch { continue; }
+    for (const u of users) { const h = path.join(b, u, '.local', 'share', 'cryptoanarchy'); if (idIn(h) === demoMe) return h; }
+  }
+  return undefined;
+}
 const parseLoc = (s) => { if (!s) return undefined; const [lat, lon, region] = s.split(','); return { lat: Number(lat), lon: Number(lon), ...(region ? { region } : {}) }; };
 
 async function main() {
@@ -51,9 +73,19 @@ async function main() {
     demoMe = d.me?.id || d.me || null;
     // demo peers: --as <handle> plays that demo person; --peer <url> syncs the sandbox with a host; a node with a peer
     // does not answer for the demo people (--answers forces it; the host is the one without a peer)
-    node = openNode({ events: d.events, profiles: d.profiles, rules: d.rules, keySeed: d.key_seed || null, players: d.players || (d.me ? [d.me] : []),
+    // the sandbox: kept in demo/sandbox-events.json and published to the demo-<name> branches (user 2026-12-10)
+    //   --no-publish: keep it local; --fresh-sandbox: start over (the branches go back to the file with demo-publish --push)
+    const sandboxFile = has('no-sandbox-file') ? null : path.join(path.dirname(path.resolve(demo)), 'sandbox-events.json');
+    if (sandboxFile && has('fresh-sandbox')) fs.rmSync(sandboxFile, { force: true });
+    const caRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const { makeDemoPublisher, canPublishDemo } = await import('../src/demo-live.mjs');
+    let publishDemo = null;
+    if (cmd === 'serve' && !has('no-publish') && canPublishDemo(caRoot)) { try { publishDemo = makeDemoPublisher({ root: caRoot }); } catch (e) { console.warn(`demo publish off: ${e.message}`); } }
+    const home = demoHome(demoMe);
+    if (home) console.log(`demo: this node's own person (${demoMe.slice(0, 14)}…) is in ${home}: playing it from there`);
+    node = openNode({ ...(home ? { home } : {}), sandboxFile, publishDemo, events: d.events, profiles: d.profiles, rules: demoRules(d.rules, () => JSON.parse(fs.readFileSync(new URL('../rules/economy.json', import.meta.url), 'utf8'))), keySeed: d.key_seed || null, players: d.players || (d.me ? [d.me] : []),
       as: flag('as') || null, answers: has('answers') || !flag('peer') });
-  } else node = openNode();
+  } else node = openNode({ pieceOnly: has('piece-only') });
   const V = views(node);
   switch (cmd) {
     case 'whoami': return console.log(node.identity.id);
@@ -136,10 +168,54 @@ ${v.uri}`);
     case 'serve': {
       const port = Number(flag('port', process.env.CA_PORT || 7457));
       startServer(node, { port });
-      if (!demo && !has('no-live')) {
+      // my piece of the regional HashGraph on this drive, kept up to date (src/hashgraph-piece.mjs)
+      // and fetched from Radicle: only the branches of its authors, single-branch at depth 1 (src/piece-sync.mjs);
+      // --no-piece-sync: not fetched; --piece-only (a real node): read only those branches, not the full clone
+      {
+        const { makePieceStore } = await import('../src/hashgraph-piece.mjs');
+        const { pieceOf: pieceOfFn } = await import('../src/hashgraph-share.mjs');
+        let radicle = null;
+        const rids = (() => { try { return JSON.parse(fs.readFileSync(new URL('../tools/publish/rids.json', import.meta.url), 'utf8')); } catch { return {}; } })();
+        const rid = rids['cryptoAnarchy-HashGraph'] || null;
+        // this device's own Radicle node (src/radicle-node.mjs): the phone's CaRadicle plugin (RAD_HOME/bridge.json) or a
+        // desktop's stock `rad` node. Doors that arrive are connected, followed, fetched from and announced to; on the
+        // phone my events go onto my branch through it. --no-radicle-node: not used
+        if (!has('no-radicle-node')) {
+          const { makeRadicleNode, openBridge, radCli } = await import('../src/radicle-node.mjs');
+          node.radicle = makeRadicleNode({ node, rids, demo: !!demo, bridge: async () => openBridge() || (process.env.RAD_HOME ? null : await radCli()) });
+          node.radicle.start();
+        }
+        if (rid && !has('no-piece-sync')) {
+          const { pieceSync, seedGitUrl, ledgerBranch } = await import('../src/piece-sync.mjs');
+          const handleOf = (id) => node.state().profiles.get(id)?.handle;
+          // the demo people are published as demo-<handle> branches (tools/publish/demo-publish.mjs)
+          const branchOf = demo ? (id) => (handleOf(id) ? `demo-${handleOf(id)}` : null) : ledgerBranch;
+          let piece = null;
+          if (!demo) {   // a node that keeps only its piece learns its authors from what it fetched
+            const { foldLedger } = await import('../src/economy.mjs');
+            const { pieceOf } = await import('../src/hashgraph-share.mjs');
+            const { eventHash } = await import('../src/events.mjs');
+            piece = (evs) => { const withHash = evs.map(e => ({ ...e, _hash: eventHash(e) })); const S = foldLedger(evs, { rules: node.rules, catalog: node.catalog(), asOf: new Date().toISOString() }); const p = pieceOf({ S, events: withHash, profiles: node.state().profiles }, node.selfId()); return [...new Set([...p.own, ...p.linked, ...p.vouchers, ...p.partners].map(h => p.byHash.get(h)?.author)), ...p.partnerList.map(x => x.id)].filter(Boolean); };
+          }
+          const viaGit = (o) => pieceSync({ home: node.home, url: seedGitUrl(rid), branchOf, piece, ...o, ...(demo ? {} : { only: null }), log: console.log });
+          // with my own node running: follow the carriers of my piece and read its storage; else the seed's HTTPS git
+          radicle = async (o) => {
+            const bridge = node.radicle?.bridge;
+            if (!bridge || bridge.rad) return viaGit(o);   // a desktop's rad node holds everything: fetch the piece as before
+            const { storageSync } = await import('../src/radicle-node.mjs');
+            return storageSync({ bridge, rid, branchOf, piece, ...o, ...(demo ? {} : { only: null }), log: console.log });
+          };
+        }
+        node.piece = makePieceStore({ home: node.home, node, radicle });
+        // the people of my piece: the only ones whose Doors my Radicle node dials
+        node.piecePeople = () => { const st = node.state(), p = pieceOfFn(st, node.selfId()); return [...new Set([...[...p.own, ...p.linked, ...p.vouchers, ...p.partners].map(h => p.byHash.get(h)?.author), ...p.partnerList.map(x => x.id)])].filter(Boolean); };
+        node.piece.start();
+      }
+      // the live tiers; in the demo only for the Doors (my nodes find each other; the demo's events stay out of them)
+      if (!has('no-live') && (!demo || node.radicle)) {
         const { startLive } = await import('../src/live.mjs');
-        const live = await startLive(node);
-        node.attachLive(live);
+        const live = await startLive(node, { doorsOnly: !!demo, door: () => node.radicle?.door() || null, onDoor: (d) => node.radicle?.onDoor(d) });
+        if (!demo) node.attachLive(live);
         console.log(`live tiers: ${JSON.stringify(live.stats().tiers)}`);
       }
       // demo peers: every 3 s, my new sandbox events to the peer, then the peer's new ones to me (signatures checked;
@@ -164,6 +240,7 @@ ${v.uri}`);
         };
         tick();
       }
+      if (demo) console.log(`demo sandbox: ${node.publishState().sandbox} saved acts; ${node.publishState().on ? 'each act is committed + pushed to the demo-<name> branches (--no-publish: local only)' : 'not published (no rad remote here, or --no-publish)'}`);
       if (demo) console.log(`demo: playing ${node.selfId()}${node.answers ? '; hosting the demo people (answers offers, acks the stations)' : ''}${peer ? `; peer ${peer}` : ''}`);
       console.log(`cryptoAnarchy ${demo ? (node.canPlay ? '(demo sandbox: acts kept in memory until restart) ' : '(demo, read-only) ') : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
       // the demo was made for another node's person: say so, else the wallet is silently empty (user 2026-12-09)

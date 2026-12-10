@@ -53,6 +53,10 @@ function verifyCached(e, h, opts) {
   if (why === undefined) { why = verifyEvent(e, opts); if (VERIFIED.size > 200_000) VERIFIED.clear(); VERIFIED.set(k, why); }
   return why;
 }
+// the good ones kept across restarts by the node (its home, src/node.mjs; user 2026-12-10 "taking too much to load"):
+// a key is the event's hash with its signature, so a changed event or signature is checked again
+export const verifiedKeys = (max = 60_000) => [...VERIFIED].filter(([, why]) => why === '').map(([k]) => k).slice(-max);
+export const rememberVerified = (keys) => { for (const k of keys || []) if (typeof k === 'string' && !VERIFIED.has(k)) VERIFIED.set(k, ''); };
 
 export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf = new Date().toISOString(), maxSkewMs = 5 * 60_000 } = {}) {
   const R = JSON.parse(JSON.stringify(rulesData(rules)));   // own copy: a passed rule_change edits it mid-fold

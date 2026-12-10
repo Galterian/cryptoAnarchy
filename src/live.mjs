@@ -2,7 +2,10 @@
 //   1. libp2p gossipsub   topic /cryptoanarchy/<network>/events          LAN / direct, fastest
 //   2. Nostr bus          kind 29518, tag cryptoanarchy:<network>          crosses NAT and corporate proxies (OCI fast relay first)
 //   3. Gun                cryptoanarchy/<network>/heads/<author> = { seq, hash, at, root }   slim heads, survive reconnects
-//   4. Radicle            ledger/<…> branches (hashgraph-store.mjs)      durable; pushed by `ca sync` / node.sync()
+//   4. Radicle            ledger/<…> branches (hashgraph-store.mjs)      durable; pushed by `ca sync` / node.sync(), or by the
+//                         device's own Radicle node (src/radicle-node.mjs)
+// Door records ride the same tiers (kind 'door', and cryptoanarchy/<network>/doors/<id> in Gun so they outlive a
+// reconnect): where a person's Radicle node can be dialled. Discovery only — the sync itself is then Radicle's.
 // Every carrier moves the same signed events; a receiver verifies each one before it touches the ledger, so a relay,
 // a gossip peer or a Gun node can drop or delay events but never forge them.
 // Catch-up after being offline is compare-then-pull over the event-hash set (set-sync.mjs = chaosD6 map-sync):
@@ -16,7 +19,7 @@ import { verifyRecord } from './identity.mjs';
 import { DOMAIN } from './events.mjs';
 
 const ENV = globalThis.__caEnv ?? process.env;
-const TICK_MS = 3_000, ROOT_EVERY_MS = 15_000;
+const TICK_MS = 3_000, ROOT_EVERY_MS = 15_000, DOOR_EVERY_MS = 5 * 60_000;
 
 /** A signature-valid event (membership / economic validity is the ledger's job). */
 export function liveValid(e) {
@@ -25,8 +28,10 @@ export function liveValid(e) {
 }
 
 // opts.bus = { attach(onMessage) → publish(kind, payload) } adds an extra carrier (tests: an in-memory bus;
-// opts.tiers = false skips libp2p / Nostr / Gun entirely).
-export async function startLive(node, { network = ENV.CA_NETWORK || 'global', label = node.identity.id.slice(0, 12), log = console.log, bus: extraBus = null, tiers: useTiers = true } = {}) {
+// opts.tiers = false skips libp2p / Nostr / Gun entirely). opts.door() → my signed Door record (or null), opts.onDoor(d)
+// gets every Door that arrives (src/radicle-node.mjs checks the signature). opts.doorsOnly: carry only the Doors (the
+// demo: its events never enter the live tiers).
+export async function startLive(node, { network = ENV.CA_NETWORK || 'global', label = node.identity.id.slice(0, 12), log = console.log, bus: extraBus = null, tiers: useTiers = true, door = () => null, onDoor = () => {}, doorsOnly = false } = {}) {
   const selfId = node.identity.id;
   const digest = createDigest();
   const byHash = new Map();
@@ -55,9 +60,11 @@ export async function startLive(node, { network = ENV.CA_NETWORK || 'global', la
 
   function onMessage(kind, payload) {
     stats.received++;
+    if (doorsOnly && kind !== 'door') return;
     if (kind === 'ev' && payload && typeof payload === 'object') store.add(payload, 'gossip');
     else if (kind === 'root' && payload?.from && payload.from !== selfId) sync.noteRemote(payload.from, payload.root);
     else if (kind === 'rpc') rpc.deliver(payload);
+    else if (kind === 'door' && payload?.id && payload.id !== selfId) onDoor(payload);
   }
 
   if (extraBus) { const pub = extraBus.attach((k, p) => onMessage(k, p)); sinks.push((k, p) => { pub(k, p); return true; }); tiers.extra = 'on'; }
@@ -98,21 +105,28 @@ export async function startLive(node, { network = ENV.CA_NETWORK || 'global', la
 
   // ---- tier 3: Gun heads --------------------------------------------------------------------------------------
   const gunPeers = String(ENV.CA_GUN_PEERS || '').split(',').map(s => s.trim()).filter(Boolean);
-  let heads = null;
+  let heads = null, doors = null;
   if (useTiers && gunPeers.length) {
     try {
       const Gun = (await import('gun')).default;
       const gun = Gun({ peers: gunPeers, file: `${node.home}/gun-data`, localStorage: false, axe: false, multicast: false, stats: false });
       heads = gun.get('cryptoanarchy').get(network).get('heads');
       heads.map().on((h, author) => { if (author !== selfId && h?.root) sync.noteRemote(author, String(h.root)); });
+      doors = gun.get('cryptoanarchy').get(network).get('doors');
+      doors.map().on((d, id) => { if (id !== selfId && typeof d?.json === 'string') { try { onDoor(JSON.parse(d.json)); } catch { /* not a Door */ } } });
       tiers.gun = `on (${gunPeers.length} peers)`;
     } catch (e) { tiers.gun = `unavailable (${e.code === 'ERR_MODULE_NOT_FOUND' ? 'npm install gun' : e.message})`; }
   } else if (useTiers) tiers.gun = 'off (set CA_GUN_PEERS)';
 
+  let doorAt = 0;
   const advertise = () => {
-    const root = sync.myRoot();
-    broadcast('root', { from: selfId, root });
-    heads?.get(selfId).put({ root, at: new Date().toISOString() });
+    if (!doorsOnly) {
+      const root = sync.myRoot();
+      broadcast('root', { from: selfId, root });
+      heads?.get(selfId).put({ root, at: new Date().toISOString() });
+    }
+    const d = Date.now() - doorAt > DOOR_EVERY_MS ? door() : null;
+    if (d) { doorAt = Date.now(); broadcast('door', d); doors?.get(selfId).put({ json: JSON.stringify(d) }); }
   };
   const timers = [setInterval(() => sync.tick(), TICK_MS), setInterval(advertise, ROOT_EVERY_MS)];
   for (const t of timers) t.unref?.();

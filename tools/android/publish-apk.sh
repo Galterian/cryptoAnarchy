@@ -2,31 +2,38 @@
 # Puts the APK on cryptoAnarchy's own OCI site: https://$CA_HOST/apk/cryptoanarchy-debug.apk (the Firebase pages link
 # there; Firebase's Spark plan refuses executables). Only /srv/cryptoanarchy/apk and cryptoAnarchy's own Caddy site
 # (/etc/caddy/sites/cryptoanarchy.caddy, which gets the /apk route of infra/oci/ca-services-deploy.sh) are touched.
-#   bash tools/android/publish-apk.sh            # dry run: the plan
-#   bash tools/android/publish-apk.sh --apply
-# Env: OCI_SSH (ubuntu@92.5.138.121)  CA_HOST (ca.92-5-138-121.sslip.io)  SSH_KEY (~/.ssh/id_rsa)  APK (dist/android/cryptoanarchy-debug.apk)
+#   bash tools/android/publish-apk.sh            # dry run: the plan (the release APK when built, else the debug one)
+#   bash tools/android/publish-apk.sh --apply [--debug]
+# With it goes dist/android/version.json → https://$CA_HOST/apk/version.json: the app's update check reads it.
+# Env: OCI_SSH (ubuntu@92.5.138.121)  CA_HOST (ca.92-5-138-121.sslip.io)  SSH_KEY (~/.ssh/id_rsa)  APK (dist/android/cryptoanarchy-<mode>.apk)
 set -euo pipefail
 APPLY=0
-for a in "$@"; do case "$a" in --apply) APPLY=1 ;; -h|--help) sed -n '2,8p' "$0"; exit 0 ;; *) echo "unknown argument $a" >&2; exit 2 ;; esac; done
+DEBUG=0
+for a in "$@"; do case "$a" in --apply) APPLY=1 ;; --debug) DEBUG=1 ;; -h|--help) sed -n '2,8p' "$0"; exit 0 ;; *) echo "unknown argument $a" >&2; exit 2 ;; esac; done
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OCI_SSH="${OCI_SSH:-ubuntu@92.5.138.121}"
 CA_HOST="${CA_HOST:-ca.92-5-138-121.sslip.io}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_rsa}"
-APK="${APK:-$ROOT/dist/android/cryptoanarchy-debug.apk}"
+if [ -z "${APK-}" ]; then APK="$ROOT/dist/android/cryptoanarchy-release.apk"; { [ "$DEBUG" = 1 ] || [ ! -f "$APK" ]; } && APK="$ROOT/dist/android/cryptoanarchy-debug.apk"; fi
+NAME="$(basename "$APK")"; VJ="$(dirname "$APK")/version.json"
+[ -f "$VJ" ] && grep -q "\"file\": \"$NAME\"" "$VJ" || { echo "$VJ is not $NAME's (rebuild: bash tools/android/build-apk.sh)" >&2; exit 1; }
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 [ -f "$APK" ] || { echo "no $APK: bash tools/android/build-apk.sh" >&2; exit 1; }
 
 echo "plan on $OCI_SSH (nothing of chaosD6 is changed):"
-echo "  $APK ($(du -h "$APK" | cut -f1)) → /srv/cryptoanarchy/apk/cryptoanarchy-debug.apk"
+echo "  $APK ($(du -h "$APK" | cut -f1)) → /srv/cryptoanarchy/apk/$NAME"
+echo "  $VJ ($(grep -o '"name": "[^"]*"' "$VJ"), $(grep -o '"code": [0-9]*' "$VJ")) → /srv/cryptoanarchy/apk/version.json"
 echo "  /apk/* route in /etc/caddy/sites/cryptoanarchy.caddy (if missing; validated, else restored)"
-echo "  → https://$CA_HOST/apk/cryptoanarchy-debug.apk"
+echo "  → https://$CA_HOST/apk/$NAME"
 [ "$APPLY" = 1 ] || { echo "(dry run: --apply to do it)"; exit 0; }
 
-scp "${SSH_OPTS[@]}" -q "$APK" "$OCI_SSH:/tmp/cryptoanarchy-debug.apk"
-ssh "${SSH_OPTS[@]}" "$OCI_SSH" bash -s <<'REMOTE'
+scp "${SSH_OPTS[@]}" -q "$APK" "$OCI_SSH:/tmp/$NAME"
+scp "${SSH_OPTS[@]}" -q "$VJ" "$OCI_SSH:/tmp/ca-version.json"
+ssh "${SSH_OPTS[@]}" "$OCI_SSH" "NAME=$NAME bash -s" <<'REMOTE'
 set -euo pipefail
 sudo install -d -m 755 /srv/cryptoanarchy/apk
-sudo install -m 644 /tmp/cryptoanarchy-debug.apk /srv/cryptoanarchy/apk/cryptoanarchy-debug.apk && rm -f /tmp/cryptoanarchy-debug.apk
+sudo install -m 644 "/tmp/$NAME" "/srv/cryptoanarchy/apk/$NAME" && rm -f "/tmp/$NAME"
+sudo install -m 644 /tmp/ca-version.json /srv/cryptoanarchy/apk/version.json && rm -f /tmp/ca-version.json
 SITE=/etc/caddy/sites/cryptoanarchy.caddy
 [ -f "$SITE" ] || { echo "!! no $SITE: run infra/oci/ca-services-deploy.sh --apply first" >&2; exit 1; }
 if ! grep -q 'handle /apk/\*' "$SITE"; then
@@ -41,5 +48,6 @@ if ! grep -q 'handle /apk/\*' "$SITE"; then
 fi
 ls -l /srv/cryptoanarchy/apk/
 REMOTE
-for _ in $(seq 1 15); do curl -fsSI -m 10 "https://$CA_HOST/apk/cryptoanarchy-debug.apk" >/dev/null 2>&1 && break; sleep 2; done
-curl -sSI -m 10 "https://$CA_HOST/apk/cryptoanarchy-debug.apk" | grep -iE '^(HTTP|content-length|content-type)'
+for _ in $(seq 1 15); do curl -fsSI -m 10 "https://$CA_HOST/apk/$NAME" >/dev/null 2>&1 && break; sleep 2; done
+curl -sSI -m 10 "https://$CA_HOST/apk/$NAME" | grep -iE '^(HTTP|content-length|content-type)'
+curl -fsS -m 10 "https://$CA_HOST/apk/version.json"

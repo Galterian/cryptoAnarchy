@@ -41,9 +41,10 @@ export function publish(dir, branches) {
   return { results, announce: ann };
 }
 
-/** Radicle storage dir of a repo (holds every peer namespace: refs/namespaces/<nid>/…), or ''. */
+/** Radicle storage dir of a repo (holds every peer namespace: refs/namespaces/<nid>/…), or ''. RAD_HOME: the phone's
+ *  own node (<filesDir>/.radicle), whose storage holds only the namespaces it follows. */
 export function storageDir(rid) {
   const id = String(rid).replace(/^rad:/, '');
-  const d = path.join(os.homedir(), '.radicle', 'storage', id);
+  const d = path.join(ENV.RAD_HOME || path.join(os.homedir(), '.radicle'), 'storage', id);
   return fs.existsSync(d) ? d : '';
 }

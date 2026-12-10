@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openNode } from '../../src/node.mjs';
+import { openNode, demoRules } from '../../src/node.mjs';
 import { startServer } from '../../src/server.mjs';
 
 export const SHARDS = 96;
@@ -23,7 +23,7 @@ export function pathHash(str) {
 export async function buildAppSnapshot({ root, out, demoFile = path.join(root, 'cryptoAnarchy', 'demo', 'demo-events.json'), log = () => {} }) {
   const d = JSON.parse(fs.readFileSync(demoFile, 'utf8'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-snapshot-'));
-  const node = openNode({ home, root, events: d.events, profiles: d.profiles, rules: d.rules, keySeed: null, players: [], answers: false });
+  const node = openNode({ home, root, events: d.events, profiles: d.profiles, rules: demoRules(d.rules, () => JSON.parse(fs.readFileSync(path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'))), keySeed: null, players: [], answers: false });
   const server = await startServer(node, { port: 0, host: '127.0.0.1' });
   if (!server.listening) await new Promise(r => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}/api/`;
@@ -40,12 +40,14 @@ export async function buildAppSnapshot({ root, out, demoFile = path.join(root, '
     const me = await get('me');
     for (const p of ['state', 'map', 'catalog', 'market', 'network', 'project-templates', 'projects', 'proposals', 'events?limit=2000', 'barter?limit=20']) await get(p);
     await get(`choices?as=${encodeURIComponent(me.id)}`);
+    await get(`hashgraph?for=${encodeURIComponent(me.id)}`);
     const persons = saved.get('map').persons.map(p => p.id);
     for (const by of ['day', 'week', 'month']) await get(`histogram?by=${by}`);
     log(`snapshot: ${persons.length} people`);
     for (const id of persons) {
       const e = encodeURIComponent(id);
       await get(`person/${e}`);
+      await get(`hashgraph?for=${e}`);
       await get(`barter?limit=20&for=${e}`);
       for (const by of ['day', 'week', 'month']) await get(`histogram?by=${by}&author=${e}`);
     }

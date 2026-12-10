@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "net.cryptoanarchy.radicle-release-10:/drawable/notification_bg_low.xml",
+        "source": "net.cryptoanarchy.radicle-core-1.13.1-2:/drawable/notification_bg_low.xml"
+    },
+    {
+        "merged": "net.cryptoanarchy.radicle-release-10:/drawable/notification_tile_bg.xml",
+        "source": "net.cryptoanarchy.radicle-core-1.13.1-2:/drawable/notification_tile_bg.xml"
+    },
+    {
+        "merged": "net.cryptoanarchy.radicle-release-10:/drawable/notification_icon_background.xml",
+        "source": "net.cryptoanarchy.radicle-core-1.13.1-2:/drawable/notification_icon_background.xml"
+    },
+    {
+        "merged": "net.cryptoanarchy.radicle-release-10:/drawable/notification_bg.xml",
+        "source": "net.cryptoanarchy.radicle-core-1.13.1-2:/drawable/notification_bg.xml"
+    }
+]

@@ -1,0 +1,26 @@
+{
+  "_comment": "Written to <filesDir>/.radicle/config.json by CaRadiclePlugin.start on every launch ({{ALIAS}} substituted). Seeding policy 'block' by default: only the cryptoAnarchy repos the app seeds (scope followed) are replicated, and of them only the namespaces this node follows (the OCI seed and the people of my piece, src/radicle-node.mjs). Peers are static (no routing-table discovery: the 2026-11-18 privacy leak); other phones and desktops are found through Door records and dialled through the bridge (POST /connect). It listens so they can dial it on the same network.",
+  "preferredSeeds": [
+    "z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776"
+  ],
+  "cli": { "hints": false },
+  "node": {
+    "alias": "{{ALIAS}}",
+    "listen": ["0.0.0.0:8776"],
+    "externalAddresses": [],
+    "peers": { "type": "static" },
+    "connect": [
+      "z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776"
+    ],
+    "network": "main",
+    "log": "WARN",
+    "relay": "never",
+    "workers": 2,
+    "limits": {
+      "fetchConcurrency": 1,
+      "maxOpenFiles": 256,
+      "connection": { "inbound": 8, "outbound": 8 }
+    },
+    "seedingPolicy": { "default": "block" }
+  }
+}

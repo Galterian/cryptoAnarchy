@@ -229,9 +229,9 @@ const groupOfDef = (id) => S.catalogById?.get(id)?.group || 'Other';
 
 // ---- tabs ----
 const loaded = {};
-const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, projects: renderProjects, governance: renderGovernanceTab, network: renderNetwork };
+const RENDER = { wallet: renderWallet, market: renderMarket, barter: renderBarter, map: renderMap, histogram: renderHistogram, pools: renderPools, hashgraph: renderHashgraph, projects: renderProjects, governance: renderGovernanceTab, network: renderNetwork };
 // Stats = map · histogram · pools · network: one tab with its own sub-tabs; #stats opens the last one seen
-const STATS = ['map', 'histogram', 'pools', 'network'];
+const STATS = ['map', 'histogram', 'pools', 'hashgraph', 'network'];
 function showTab() {
   let t = (location.hash || '#wallet').slice(1);
   if (!$('#actDialog')?.open && S.camStop) { S.camStop(); S.camStop = null; if ($('#rcvCam')) $('#rcvCam').textContent = '📷 Scan'; }   // leaving the tab: the camera off
@@ -250,6 +250,17 @@ function showTab() {
 window.addEventListener('hashchange', showTab);
 
 function roNote() { const n = $('#roNote'); if (!n) return; n.classList.remove('flash'); void n.offsetWidth; n.classList.add('flash'); n.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+// the app's version; on the phone, a newer published APK shows a banner to download it (user 2026-12-10)
+async function showVersion() {
+  try {
+    const v = await api('version');
+    S.version = v;
+    const tag = `v${v.name || '?'}${v.code ? ` (${v.code}${v.mode === 'debug' ? ', debug' : ''})` : ''}`;
+    $('#appVersion')?.remove();
+    $('header')?.insertAdjacentHTML('beforeend', `<span id="appVersion" class="muted small" title="${v.latest ? `latest published: v${esc(v.latest.name)} (${v.latest.code}), ${esc(String(v.latest.built_at || '').slice(0, 10))}` : 'no published version seen'}">${esc(tag)}</span>`);
+    if (v.update) $('main').insertAdjacentHTML('afterbegin', `<div id="updateNote" class="ronote small">⬆ A new version is out: v${esc(v.latest.name)} (${v.latest.code}${v.latest.mode === 'release' ? '' : ', ' + esc(v.latest.mode)}) — you have v${esc(v.name)} (${v.code}). <a href="${esc(v.url)}" target="_blank" rel="noopener"><button type="button" class="small">Download the update</button></a>${v.latest.mode !== v.mode ? ' <span class="muted">(another build kind: uninstall this app first, your node home is kept only within the same signing key)</span>' : ''}</div>`);
+  } catch { /* an older node: no /api/version */ }
+}
 async function boot() {
   if (STATIC) {
     document.body.classList.add('static');
@@ -257,6 +268,7 @@ async function boot() {
     $('#tmjLink')?.remove();
   }
   const [me, state, map, catalog] = await Promise.all([api('me'), api('state'), api('map'), api('catalog').catch(() => [])]);
+  if (!STATIC) showVersion();
   S.me = me; S.state = state; S.map = map; S.catalog = catalog;
   S.catalogById = new Map(catalog.map(d => [d.id, d]));
   setupScan();
@@ -274,6 +286,7 @@ async function boot() {
   $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
   $('#myid').title = `${me.id} — my profile & ratings`;
   $('#myid').onclick = () => { if (location.hash !== '#wallet') location.hash = '#wallet'; const p = $('#profilePanel'); p.open = true; setTimeout(() => p.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
+  hgShareBadge();
   showTab();
 }
 
@@ -402,11 +415,11 @@ function setupNewProject() {
 // finishes steps (project_step) and writes or revises the plan (project_plan)
 const STEP_FLAG = { done: 'passed', in_progress: 'yellow', todo: 'fresh' };
 const meNow = () => S.actAs || S.me?.id;
-// the vouchers I marked ⇄ tradeable (user 2026-12-10), kept on this device per person: the 1.7B proposes them first
-const tradeableKey = () => `ca.tradeable.${meNow() || ''}`;
-const tradeableSet = () => { try { return new Set(JSON.parse(localStorage.getItem(tradeableKey()) || '[]')); } catch { return new Set(); } };
-const isTradeable = (id) => tradeableSet().has(id);
-function toggleTradeable(id) { const s = tradeableSet(), on = !s.has(id); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(tradeableKey(), JSON.stringify([...s])); } catch {} return on; }
+// the vouchers I marked ⇄ expendable (user 2026-12-10, first called tradeable), kept on this device per person: the 1.7B proposes them first
+const expendableKey = () => `ca.expendable.${meNow() || ''}`;
+const expendableSet = () => { try { return new Set(JSON.parse(localStorage.getItem(expendableKey()) ?? localStorage.getItem(`ca.tradeable.${meNow() || ''}`) ?? '[]')); } catch { return new Set(); } };
+const isExpendable = (id) => expendableSet().has(id);
+function toggleExpendable(id) { const s = expendableSet(), on = !s.has(id); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(expendableKey(), JSON.stringify([...s])); } catch {} return on; }
 function planHtml(pl, { project, lead } = {}) {
   if (!pl) return '';
   const mine = project && lead && lead === meNow();
@@ -524,7 +537,7 @@ async function renderWallet() {
   if (S.demo && !S.me.wallet.joined_at && persons.length) sel.value = S.me.rules.start_pack.genesis?.find(g => S.names.has(g)) || persons[0].id;
   { const v = new URLSearchParams(location.search).get('view'); if (v && persons.some(p => p.id === v)) sel.value = v; }
   const note = () => { S.actAs = S.demo && S.me.can_play ? sel.value || null : null;
-    $('#actNote').textContent = S.demo ? (S.me.can_play ? `Demo sandbox: acts are signed as ${sel.value ? sel.selectedOptions[0].textContent.split(' · ')[0] : 'this node'} and kept in memory until the node restarts.` : 'Demo: read-only.') : 'Acts are always signed with this node’s own key.'; };
+    $('#actNote').textContent = S.demo ? (S.me.can_play ? `Demo sandbox: acts are signed as ${sel.value ? sel.selectedOptions[0].textContent.split(' · ')[0] : 'this node'} and saved in the demo sandbox (published to its demo branches).` : 'Demo: read-only.') : 'Acts are always signed with this node’s own key.'; };
   sel.onchange = async () => { note(); await drawWallet(sel.value || null); drawFields($('#actType').value); };
   note();
   await drawWallet(sel.value || null);
@@ -602,7 +615,7 @@ async function drawWallet(id) {
     { h: '', f: h => (h.obligation
       ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: the Infrastructure station (the site) confirms them — all, or the part done so far">done</button> <button class="small" data-otrade="${esc(h.id)}" title="barter these owed hours for other infrastructure work that suits me better (person to person)">trade</button>`
       : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use/burn</button>${h.gsp === 'good' && h.stocked_at?.length ? ` <button class="small" data-home="${esc(h.id)}" title="${isConsumable(h.def) ? 'take it at the Barter station: food is eaten — the voucher burns (asks first)' : 'take it home from the Barter station: my voucher burns and the station issues me its own (traceable)'}">take at station</button>` : ''}`)
-      + (h.obligation ? '' : ` <button class="small tradeable${isTradeable(h.id) ? ' on' : ''}" data-tradeable="${esc(h.id)}" title="tradeable: the station's 1.7B proposes it first when I only say what I want in a Shopping barter">⇄</button>`)
+      + (h.obligation ? '' : ` <button class="small expendable${isExpendable(h.id) ? ' on' : ''}" data-expendable="${esc(h.id)}" title="expendable: the station's 1.7B proposes it first when I only say what I want in a Shopping barter">⇄</button>`)
       + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
   ] : [
     { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
@@ -620,7 +633,7 @@ async function drawWallet(id) {
   onData('otrade', b => tradeObligation(vouchers.find(x => x.id === b.dataset.otrade)));
   // at the Barter station (user 2026-12-09): food taken there is eaten — the voucher burns, after a confirmation; a
   // durable good goes home and the station issues me its own voucher of it
-  onData('tradeable', b => { const on = toggleTradeable(b.dataset.tradeable); b.classList.toggle('on', on); });
+  onData('expendable', b => { const on = toggleExpendable(b.dataset.expendable); b.classList.toggle('on', on); if ($('#actType')?.value === 'wish' && $('#actFields .exptags')) wishTags(); });
   onData('home', b => {
     const h = vouchers.find(x => x.id === b.dataset.home), at = h?.stocked_at?.[0];
     const v = { holding: b.dataset.home, units: Math.min(h?.units || 1, at?.units || 1), station: at?.station || 'any' };
@@ -1000,7 +1013,7 @@ const ACTS = {
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (a person, a group or a common pool)', 'pick:targets', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
-  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ tradeable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
+  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ expendable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
     fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station${nearestStation() ? ` (here: ${nearestStation().name})` : ''}`, 'pick:stations?', '', 'none — swap now'], ['pool', 'pool', 'pick:pools', () => `pool:${S.me.wallet.region || 'global'}`],
       ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'online: my goods are at home (I send them), goods on no shelf come to me — courier or by hand', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
     body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: stationOf(f.station) } : {}),
@@ -1025,7 +1038,7 @@ const ACTS = {
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'the good', 'pick:goods'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
-  wish: { help: 'My wish list as tags: pick items and ＋ add several, then Sign & append. × removes a wish; one I got turns gray — click it to wish it again. Offers and barter rings are matched against it.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
+  wish: { help: 'Wish list: what I want, as tags by group — ＋ adds several, then Sign & append; × removes one; one I got turns gray, click it to wish it again. Offers and barter rings are matched against it. Expendable list: my vouchers I can spare, by group — the 1.7B proposes them first in a Shopping barter (kept on this device, nothing to sign).', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
     body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
   ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring', 'pick:rings']],
     body: f => ({ ring: f.ring }), other: f => f.ring },
@@ -1072,7 +1085,7 @@ const actsForMode = () => Object.keys(ACTS).filter(k => !ACTS[k].only || ACTS[k]
 // Votes are cast on each proposal's card; a new text / rule / package proposal is drafted by the 8B in Governance.
 const ACT_HOMES = {
   // the wallet keeps only the wish list (user 2026-12-09); my vouchers' acts open from their buttons, in the modal
-  wallet: { title: 'Wish list', acts: ['wish'] },
+  wallet: { title: 'Wish/Expendable', acts: ['wish'] },
   vouchers: { title: 'My vouchers', acts: ['gsp_register', 'give', 'redeem', 'transfer'], modalOnly: true },
   market: { title: 'Offers', acts: ['offer', 'accept', 'offer_withdraw'] },
   barter: { title: 'Station', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
@@ -1081,7 +1094,7 @@ const ACT_HOMES = {
   governance: { title: 'Other proposals', acts: ['proposal'] },
   network: { title: 'Membership', acts: ['person_join', 'vouch', 'attest', 'json'] },
 };
-const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'wish list', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
+const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'Wish/Expendable', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
   offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping barter', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
   courier: 'Receive my vouchers', scanpack: 'Scan a pack (station)', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
   attest: 'attest a new Good', json: 'raw event (advanced)' };
@@ -1100,7 +1113,10 @@ function mountActs(home, type, into = null) {
   sel.innerHTML = acts.map(k => `<option>${k}</option>`).join('');
   sel.value = t;
   $('#actTitle').textContent = ACT_HOMES[home].title;
-  $('#actTags').innerHTML = acts.map(k => `<button type="button" class="chip pick${k === t ? ' on' : ''}" data-acttag="${k}">${esc(ACT_LABEL[k] || k)}</button>`).join(' ');
+  $('#actTags').innerHTML = acts.length === 1 && acts[0] === 'wish'
+    ? (() => { const s = wexShow(); return `<button type="button" class="chip pick${s.wish ? ' on' : ''}" data-wex="wish" aria-pressed="${s.wish}">Wish list</button> <button type="button" class="chip pick${s.exp ? ' on' : ''}" data-wex="exp" aria-pressed="${s.exp}">Expendable list</button>`; })()
+    : acts.map(k => `<button type="button" class="chip pick${k === t ? ' on' : ''}" data-acttag="${k}">${esc(ACT_LABEL[k] || k)}</button>`).join(' ');
+  wireWex();
   if (t !== before || !$('#actFields').childElementCount) { drawFields(t); drawFairness(); return true; }
   return false;
 }
@@ -1171,7 +1187,7 @@ async function helpSwap() {
   out.className = 'small muted'; out.textContent = give.length && want.length ? 'the station fits the units…' : 'the station asks the 1.7B…';
   const btn = $('#swapAIBtn'); btn.disabled = true;
   try {
-    const r = await post('swap-draft', { give, want, tradeable: [...tradeableSet()], text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool });
+    const r = await post('swap-draft', { give, want, expendable: [...expendableSet()], text: $('#swapAIText').value.trim(), station: f.station ? stationOf(f.station) : 'any', pool: f.pool });
     if (r.error) throw new Error(r.error);
     await prefill('swap', { give: r.draft.give, want: r.draft.want, ...(f.station ? { station: r.draft.station } : {}), pool: r.draft.pool });
     shopCheck({ ...r.draft, ...(f.station ? {} : { station: undefined }) }, $('#actResult'));
@@ -1227,9 +1243,9 @@ async function shopCheck(body, out, loc) {
   const show = (r, note = '') => {
     const sg = r.pct > 0 ? '+' : '';
     $('#shopBody').innerHTML = `<table class="shoptbl"><tr><th colspan="4">I give</th></tr>${r.lines.give.map(line).join('')}<tr><th colspan="4">I get</th></tr>${r.lines.want.map(line).join('')}</table>
-      <p>I give ${glb(r.give_value)} ⇄ I get ${glb(r.get_value)}: <b>${r.pct === null ? '—' : `${sg}${r.pct} %`}</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">not signed — let the 1.7B fit the units, or change the items</span>`}</p>
+      ${r.ledger && !r.ledger.ok ? `<p class="err">✗ the ledger would refuse it now: ${esc(r.ledger.why)}</p>` : ''}<p>I give ${glb(r.give_value)} ⇄ I get ${glb(r.get_value)}: <b>${r.pct === null ? '—' : `${sg}${r.pct} %`}</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">not signed — let the 1.7B fit the units, or change the items</span>`}</p>
       ${note}${r.problems?.length ? `<div class="muted">${r.problems.map(esc).join(' · ')}</div>` : ''}`;
-    sign.disabled = !r.fair;
+    sign.disabled = !signable(r);
   };
   const run = async (what, payload, busy) => {
     sign.disabled = true; fitB.disabled = true; msg.className = 'small muted'; msg.textContent = busy;
@@ -1241,34 +1257,82 @@ async function shopCheck(body, out, loc) {
     } catch (e) { msg.className = 'small err'; msg.textContent = e.message; return null; }
     finally { fitB.disabled = false; }
   };
+  // every try is a line in the log, shown as it runs: fit the units, then small steps (one more / one less, a small
+  // extra item on either side), then the 1.7B's own picks — until it is within the tolerance
+  let tries = 0, busy = false, last = null;
+  const signable = (r) => !!r?.fair && r.ledger?.ok !== false;
+  const first = { give: body.give || [], want: body.want || [] };
+  const pctTxt = (r) => (r.pct === null ? '—' : `${r.pct > 0 ? '+' : ''}${r.pct} %`);
+  const log = (html, cls = 'muted') => { $('#shopLog').insertAdjacentHTML('beforeend', `<li class="${cls}">${html}</li>`); const li = $('#shopLog').lastElementChild; li.scrollIntoView({ block: 'nearest' }); return li; };
+  const ways = [
+    ['fit the units', 'fit', () => ({ give: cur.give, want: cur.want })],
+    ['a small step', 'step', () => ({ give: cur.give, want: cur.want, step: true })],
+    ['a small step', 'step', () => ({ give: cur.give, want: cur.want, step: true })],
+    ['a small step', 'step', () => ({ give: cur.give, want: cur.want, step: true })],
+    ['the 1.7B picks what I give for what I want', 'give', () => ({ give: [], want: first.want })],
+    ['a small step', 'step', () => ({ give: cur.give, want: cur.want, step: true })],
+    ['the 1.7B picks what I get for what I give', 'get', () => ({ give: first.give, want: [] })],
+    ['a small step', 'step', () => ({ give: cur.give, want: cur.want, step: true })],
+  ];
+  async function balance(maxTries = 8) {
+    if (busy) return;
+    busy = true; sign.disabled = true; fitB.disabled = true;
+    try {
+      for (let k = 0; k < maxTries; k++) {
+        const [label, kind, way] = ways[tries % ways.length], p = way();
+        tries++;
+        if (!(p.give.length || p.want.length) || (kind === 'step' && !(p.give.length && p.want.length))) continue;
+        const li = log(`⏳ try ${tries}: ${esc(label)}…`);
+        let r;
+        try { r = await post('swap-draft', { ...p, expendable: [...expendableSet()], station: cur.station || 'any', pool: cur.pool }); if (r.error) throw new Error(r.error); }
+        catch (e) { li.className = 'err'; li.innerHTML = `✗ try ${tries}: ${esc(label)} — ${esc(e.message)}`; continue; }
+        const who = r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'station' ? 'by rule (no 1.7B)' : '';
+        const better = !last || signable(r) || (!signable(last) && (r.ledger?.ok !== false && last.ledger?.ok === false || Math.abs(r.pct ?? 1e9) < Math.abs(last.pct ?? 1e9)));
+        li.className = signable(r) ? 'ok' : better ? '' : 'muted';
+        li.innerHTML = `${signable(r) ? '✓' : better ? '→' : '·'} try ${tries}: ${esc(label)}${who ? ` — ${who}` : ''}: ${esc(r.why || 'done')} · <b>${pctTxt(r)}</b>${signable(r) ? ` — within ±${r.tolerance_pct} %, the ledger takes it` : r.ledger && !r.ledger.ok ? ` — the ledger: ${esc(r.ledger.why)}` : better ? '' : ' (not nearer, kept the last)'}${r.llm_error ? ` <span class="muted">${esc(r.llm_error.slice(0, 60))}</span>` : ''}`;
+        if (better && r.draft.give.length && r.draft.want.length) { cur = { ...cur, give: r.draft.give, want: r.draft.want }; last = r; show(r); }
+        if (signable(last)) break;
+      }
+      if (!signable(last)) log(last?.fair ? `within ±${last.tolerance_pct} %, but the ledger would refuse it — ✨ Retry goes on, or change the items` : `still outside ±${last?.tolerance_pct ?? 10} % — ✨ Retry goes on, or change the items`, 'err');
+    } finally { busy = false; fitB.disabled = false; sign.disabled = !signable(last); fitB.textContent = '✨ Retry (1.7B)'; }
+  }
   $('#shopBody').innerHTML = '';
+  $('#shopLog').innerHTML = '';
+  fitB.textContent = '✨ balance it (1.7B)';
+  fitB.onclick = () => balance();
   if (!d.open) d.showModal();
   const r0 = await run('measure', { ...cur, measure: true, no_llm: true }, 'measuring both sides…');
-  if (r0) show(r0);
-  if (r0 && !r0.fair && cur.give?.length && cur.want?.length) await fitIt(`outside ±${r0.tolerance_pct} % — try 1: the units fitted…`);
-  let tries = 0;
-  const first = { give: body.give || [], want: body.want || [] };
-  const ways = [
-    ['the units fitted', () => ({ give: cur.give, want: cur.want })],
-    ['the 1.7B picks what I give for what I want', () => ({ give: [], want: first.want })],
-    ['the 1.7B picks what I get for what I give', () => ({ give: first.give, want: [] })],
-  ].filter(([, f]) => { const p = f(); return p.give.length || p.want.length; });
-  async function fitIt(busy) {
-    const [label, way] = ways[tries % ways.length];
-    tries++;
-    const r = await run('fit', { ...way(), tradeable: [...tradeableSet()], station: cur.station || 'any', pool: cur.pool }, busy || `try ${tries}: ${label}…`);
-    fitB.textContent = '✨ Retry (1.7B)';
-    if (!r) { msg.className = 'small err'; msg.textContent = `try ${tries} (${label}): ${msg.textContent}`; return; }
-    if (r.draft.give.length && r.draft.want.length) cur = { ...cur, give: r.draft.give, want: r.draft.want };
-    const who = r.source === '1.7b' ? '✨ the 1.7B' : r.source === 'fit' ? 'fitted' : 'by rule';
-    show(r, `<div class="small ${r.fair ? 'ok' : 'err'}">try ${tries} · ${label} — ${who}: ${esc(r.why || '')} (${r.pct > 0 ? '+' : ''}${r.pct} %)${r.fair ? '' : ' — Retry tries another way'}${r.llm_error ? ` <span class="muted">${esc(r.llm_error.slice(0, 60))}</span>` : ''}</div>`);
-  }
-  fitB.textContent = '✨ fit the units (1.7B)';
-  fitB.onclick = () => fitIt();
+  if (r0) { last = r0; show(r0); log(`measured: ${pctTxt(r0)}${signable(r0) ? ` — within ±${r0.tolerance_pct} %, the ledger takes it: ready to sign` : r0.ledger && !r0.ledger.ok ? ` — the ledger would refuse it (${esc(r0.ledger.why)}), balancing…` : ` — outside ±${r0.tolerance_pct} %, balancing…`}`, signable(r0) ? 'ok' : ''); }
+  if (r0 && !signable(r0)) await balance();
   sign.onclick = async () => { if (sign.disabled) return; d.close(); const { station, ...rest } = cur; await submitAct('swap', station ? cur : rest, undefined, out, loc); };
   $('#shopBack').onclick = () => d.close();
 }
 
+// what a signed act did, in words (the green note)
+function actDone(type, b = {}) {
+  const hn = (id) => esc(holdingName(id)), dn = (d) => esc(defName(d?.id || d));
+  const list = (xs, f) => (xs || []).map(f).join(', ');
+  switch (type) {
+    case 'swap': return `${list(b.give, g => `${hn(g.holding)} ×${g.units}`)} → ${list(b.want, w => `${dn(w.def)} ×${w.units}`)} ${b.station ? 'packed for the station' : 'traded'}`;
+    case 'redeem': return `${hn(b.holding)} ×${b.units} ${b.station ? 'packed for pick-up' : 'redeemed'}`;
+    case 'pickup': return `${(b.items || [b]).length} voucher${(b.items || [b]).length === 1 ? '' : 's'} packed to take home`;
+    case 'courier': return `delivery ${esc(String(b.status || '').replace('_', ' ') || 'updated')}`;
+    case 'offer': return `offer of ${hn(b.holding)} ×${b.units} posted`;
+    case 'accept': return 'offer taken: traded';
+    case 'give': return `${hn(b.holding)} ×${b.units} given`;
+    case 'wish': return b.units ? `${dn(b.def)} ×${b.units} wished` : `${dn(b.def)} off the wish list`;
+    case 'vote': return `voted ${b.value > 0 ? '+' : ''}${b.value}`;
+    case 'rate': return 'trade rated';
+    default: return esc(ACT_LABEL[type] || type);
+  }
+}
+function toast(html, cls = 'ok') {
+  let box = $('#toasts');
+  if (!box) { document.body.insertAdjacentHTML('beforeend', '<div id="toasts"></div>'); box = $('#toasts'); }
+  box.insertAdjacentHTML('beforeend', `<div class="toast ${cls}">${html}</div>`);
+  const t = box.lastElementChild;
+  setTimeout(() => { t.classList.add('gone'); setTimeout(() => t.remove(), 400); }, 6000);
+}
 async function submitAct(type, body, other_parent, out, loc) {
   out.className = 'small muted'; out.textContent = 'signing…';
   try {
@@ -1278,6 +1342,7 @@ async function submitAct(type, body, other_parent, out, loc) {
     out.textContent = r.applied === false ? `signed ${h}, but the ledger rejected it: ${r.why}` : `appended ${h}${r.sandbox ? ' (sandbox)' : ''}`
       + (r.acked ? ` — the station ${r.acked.name} confirmed it` : r.waits_for_scan ? ' — packed: it waits for the station to scan its QR' : '')
       + (r.answered ? ` — ${r.answered.name} took it (${r.answered.units} unit${r.answered.units === 1 ? '' : 's'}) and handed over what you asked for` : r.unanswered === 'unfair' ? ' — the demo members find it unfair (you ask more than ~15 % over what you give, at market values); it stays open' : type === 'offer' && r.sandbox && r.applied !== false ? ' — no demo member has that free to give; it stays open (try something common, e.g. bread or hours)' : '');
+    if (r.applied !== false) { toast(`${actDone(type, body)} successfully — appended ${h}${r.sandbox ? ' (sandbox)' : ''}${r.waits_for_scan ? ' · it waits for the station to scan its QR' : ''}`); if ($('#actDialog').open) $('#actDialog').close(); }
     if (['swap', 'redeem', 'pickup'].includes(type) && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
   } catch (e) {
@@ -1427,8 +1492,10 @@ async function openSwapQr(hash) {
     // nothing moves at signing: the station scans the pack (user 2026-12-10). The sandbox can play that scan.
     $('#qrTest')?.remove();
     if (S.demo && S.me.can_play && v.pending?.status === 'pending') {
-      $('#qrClose').insertAdjacentHTML('beforebegin', '<button id="qrTest" type="button" title="sandbox: play the station scanning this pack">Test: Scan Done</button> ');
+      $('#qrClose').insertAdjacentHTML('beforebegin', '<button id="qrTest" type="button" class="testbtn" title="testing-station function (demo sandbox only): plays the station scanning this pack — a real node never shows it">🧪 TEST · Scan Done</button> ');
       $('#qrTest').onclick = async () => {
+        // a testing-station function: confirm it first (user 2026-12-10)
+        if (!confirm('🧪 Testing-station function\n\nThis is NOT a real station scan: it plays a demo station scanning this pack, so its vouchers move now. It exists only in the demo sandbox.\n\nSimulate the station scan?')) return;
         $('#qrMsg').textContent = 'the station scans it…';
         const r = await post('sandbox/scan-done', { hash }).catch(e => ({ why: e.message }));
         if (r.by) { $('#qrMsg').textContent = `scanned by the station ${r.name} — unpacked`; $('#qrTest').remove(); refresh(); } else $('#qrMsg').textContent = `not done: ${r.why}`;
@@ -1800,7 +1867,7 @@ function wantHelpers() {
     if (!sb.classList.contains('hidden') && sb.dataset.of === 'wish') { sb.classList.add('hidden'); return; }
     sb.dataset.of = 'wish';
     sb.innerHTML = ws.length ? `<div class="small">${ws.map(x => `<label class="check"><input type="checkbox" checked data-wdef="${esc(x.v)}" data-wunits="${x.units}"> ${esc(x.l)}</label>`).join(' ')}</div><button type="button" class="small" id="wishAdd">add the ticked ones</button>`
-      : '<span class="muted small">no wishes yet — add them in the Wallet’s Wish list</span>';
+      : '<span class="muted small">no wishes yet — add them in the Wallet’s Wish/Expendable</span>';
     sb.classList.remove('hidden');
     if ($('#wishAdd')) $('#wishAdd').onclick = () => { const p = $$('[data-wdef]:checked', sb); p.forEach(c => addDef(c.dataset.wdef, Number(c.dataset.wunits) || 1)); sb.classList.add('hidden'); $('#wantOut').textContent = `${p.length} from my wishes`; };
   };
@@ -1841,14 +1908,26 @@ function wishTags() {
   const w = actWallet(), on = w.wishes || [], got = (w.wishes_got || []).filter(g => !on.some(x => x.def === g.def));
   S.wishStage = S.wishStage || [];
   const nm = (def) => esc(defName(def));
-  $('#actFields').innerHTML = `<div class="wide wishtags">
-      <div class="tags">${on.map(x => `<span class="wtag on" title="wished${x.max_price ? ` · at most ${nf.format(x.max_price / 100)} gL each` : ''}">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="remove it from my wish list">×</button></span>`).join('')}
-        ${got.map(x => `<span class="wtag got" data-wre="${esc(x.def)}" data-wun="${x.units}" title="got it ${day(x.at)} — click to wish it again">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="forget it">×</button></span>`).join('')}
-        ${on.length || got.length ? '' : '<span class="muted small">no wishes yet — add some below</span>'}</div>
-      <div class="row"><select id="wishDef"><option value="">— an item —</option>${defOptions()}</select> <input id="wishUnits" value="1" size="3" inputmode="numeric" title="units"> <button type="button" class="small" id="wishStage">＋ add</button></div>
-      <div class="tags" id="wishNew">${S.wishStage.map((x, i) => `<span class="wtag new">${nm(x.def.id)} ×${x.units}<button type="button" class="x" data-wun-stage="${i}" title="not this one">×</button></span>`).join('')}</div>
+  // one row per group (user 2026-12-10: "they should be listed one after another in groups. the + button may choose from
+  // that group. I don't want to scroll through everything each time")
+  const groups = [...new Set([...[...on.map(x => x.def), ...got.map(x => x.def), ...S.wishStage.map(x => x.def.id)].map(groupOfDef), ...(S.wishOpen || [])])];
+  const allGroups = [...new Set(S.catalog.map(d => d.group || 'Other'))].sort();
+  const inGroup = (g) => S.catalog.filter(d => (d.group || 'Other') === g);
+  const row = (g) => `<div class="wgroup" data-wgroup="${esc(g)}"><span class="wglabel">${esc(g)}</span>
+      ${on.filter(x => groupOfDef(x.def) === g).map(x => `<span class="wtag on" title="wished${x.max_price ? ` · at most ${nf.format(x.max_price / 100)} gL each` : ''}">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="remove it from my wish list">×</button></span>`).join('')}
+      ${got.filter(x => groupOfDef(x.def) === g).map(x => `<span class="wtag got" data-wre="${esc(x.def)}" data-wun="${x.units}" title="got it ${day(x.at)} — click to wish it again">${nm(x.def)} ×${x.units}<button type="button" class="x" data-wdel="${esc(x.def)}" title="forget it">×</button></span>`).join('')}
+      ${S.wishStage.map((x, i) => [x, i]).filter(([x]) => groupOfDef(x.def.id) === g).map(([x, i]) => `<span class="wtag new" title="not signed yet">${nm(x.def.id)} ×${x.units}<button type="button" class="x" data-wun-stage="${i}" title="not this one">×</button></span>`).join('')}
+      ${inGroup(g).length ? `<span class="wadd"><button type="button" class="wplus" data-wplus title="add a ${esc(g)} item">＋</button><span class="wpop hidden"><input data-wfind placeholder="type to filter ${esc(g)}…" autocomplete="off"> <input data-wunits value="1" size="2" inputmode="numeric" title="units"><span class="wlist">${inGroup(g).map(d => `<button type="button" class="witem" data-wpick="${esc(d.repo)}/${esc(d.id)}" data-wname="${esc(d.name.toLowerCase())}">${esc(d.name)} <small class="gl">(≈ ${nf.format(d.ref_value / 100)} gL)</small></button>`).join('')}</span></span></span>` : ''}</div>`;
+  const show = wexShow();
+  $('#actFields').innerHTML = `<div class="wide wishtags${show.wish ? '' : ' hidden'}"><h4 class="wsec">Wish list</h4>
+      ${groups.map(row).join('') || '<div class="muted small">no wishes yet — pick a group below</div>'}
+      <div class="wgroup"><span class="wglabel muted">another group</span><select id="wishGroup"><option value="">＋ a group…</option>${allGroups.filter(g => !groups.includes(g)).map(g => `<option>${esc(g)}</option>`).join('')}</select></div>
       <div id="wishOut" class="small"></div>
-    </div>`;
+    </div>${expendableHtml()}`;
+  $('#actFields .exptags')?.classList.toggle('hidden', !show.exp);
+  $('#actForm [type=submit]')?.classList.toggle('hidden', !show.wish);   // only wishes are signed
+  $$('#actTags [data-wex]').forEach(b => { const on = show[b.dataset.wex]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  wireExpendable();
   const box = $('#actFields .wishtags'), out = $('#wishOut');
   const one = async (body, note) => {
     out.className = 'small muted'; out.textContent = note;
@@ -1866,14 +1945,58 @@ function wishTags() {
     else if (un) { S.wishStage.splice(Number(un.dataset.wunStage), 1); wishTags(); }
     else if (re) one({ def: defOf(re.dataset.wre), units: Number(re.dataset.wun) || 1 }, 'wishing it again…');
   });
-  $('#wishStage').onclick = () => {
-    const v = $('#wishDef').value, units = Math.trunc(Number($('#wishUnits').value));
-    if (!v) { out.className = 'small err'; out.textContent = 'pick an item'; return; }
+  const stage = (wrap, v) => {
+    const units = Math.trunc(Number($('[data-wunits]', wrap).value));
+    if (!v) { out.className = 'small err'; out.textContent = 'pick an item of the group'; return; }
     if (!(units >= 1)) { out.className = 'small err'; out.textContent = 'units ≥ 1'; return; }
     const [repo, ...id] = v.split('/');
     S.wishStage = [...S.wishStage.filter(x => x.def.id !== id.join('/')), { def: { repo, id: id.join('/') }, units }];
+    out.className = 'small muted'; out.textContent = `${S.wishStage.length} to sign — Sign & append`;
     wishTags();
   };
+  $$('.wadd', box).forEach(w => {
+    const pop = $('.wpop', w), find = $('[data-wfind]', w);
+    $('[data-wplus]', w).onclick = () => { $$('.wpop', box).forEach(p => p !== pop && p.classList.add('hidden')); pop.classList.toggle('hidden'); if (!pop.classList.contains('hidden')) find.focus(); };
+    find.oninput = () => { const q = find.value.trim().toLowerCase(); $$('.witem', w).forEach(b => b.classList.toggle('hidden', !!q && !b.dataset.wname.includes(q))); };
+    find.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); const b = $$('.witem', w).find(x => !x.classList.contains('hidden')); if (b) stage(w, b.dataset.wpick); } else if (ev.key === 'Escape') pop.classList.add('hidden'); };
+    $$('.witem', w).forEach(b => { b.onclick = () => stage(w, b.dataset.wpick); });
+  });
+  $('#wishGroup').onchange = () => { const g = $('#wishGroup').value; if (!g) return; S.wishOpen = [...new Set([...(S.wishOpen || []), g])]; wishTags(); $(`[data-wgroup="${CSS.escape(g)}"] [data-wplus]`)?.click(); };
+}
+// the Expendable list (user 2026-12-10: "The expendable list will also have groups and similar interface to the Wish
+// list"): my vouchers I can spare, by group; ＋ picks from my vouchers of that group, × takes one off. On this device.
+function wireWex() {
+  $$('#actTags [data-wex]').forEach(b => { b.onclick = () => { const s = wexShow(); s[b.dataset.wex] = !s[b.dataset.wex]; if (!s.wish && !s.exp) s[b.dataset.wex === 'wish' ? 'exp' : 'wish'] = true; try { localStorage.setItem('ca.wexShow', JSON.stringify(s)); } catch {} if ($('#actType').value === 'wish') wishTags(); }; });
+}
+function wexShow() { try { return { wish: true, exp: false, ...JSON.parse(localStorage.getItem('ca.wexShow') || '{}') }; } catch { return { wish: true, exp: false }; } }
+function expendableHtml() {
+  const mine = (actWallet().holdings || []).filter(h => h.units > 0 && !h.obligation), marked = expendableSet();
+  const groups = [...new Set([...mine.filter(h => marked.has(h.id)).map(h => groupOfDef(h.def)), ...(S.expOpen || [])])];
+  const allGroups = [...new Set(mine.map(h => groupOfDef(h.def)))].sort();
+  const row = (g) => { const inG = mine.filter(h => groupOfDef(h.def) === g), free = inG.filter(h => !marked.has(h.id));
+    return `<div class="wgroup" data-xgroup="${esc(g)}"><span class="wglabel">${esc(g)}</span>
+      ${inG.filter(h => marked.has(h.id)).map(h => `<span class="wtag xp" title="expendable: the 1.7B offers it first">${esc(h.name || defName(h.def))} ×${h.units}<button type="button" class="x" data-xdel="${esc(h.id)}" title="not expendable">×</button></span>`).join('')}
+      ${free.length ? `<span class="wadd"><button type="button" class="wplus" data-xplus title="mark one of my ${esc(g)} vouchers expendable">＋</button><span class="wpop hidden"><input data-xfind placeholder="type to filter my ${esc(g)}…" autocomplete="off"><span class="wlist">${free.map(h => `<button type="button" class="witem" data-xpick="${esc(h.id)}" data-xname="${esc(String(h.name || defName(h.def)).toLowerCase())}">${esc(h.name || defName(h.def))} ×${h.units}</button>`).join('')}</span></span></span>` : ''}</div>`; };
+  return `<div class="wide exptags"><h4 class="wsec">Expendable list <span class="muted small">— my vouchers I can spare; the 1.7B proposes them first (kept on this device, nothing to sign)</span></h4>
+      ${groups.map(row).join('') || '<div class="muted small">nothing marked yet — pick a group below, or ⇄ on a voucher</div>'}
+      ${allGroups.some(g => !groups.includes(g)) ? `<div class="wgroup"><span class="wglabel muted">another group</span><select id="expGroup"><option value="">＋ a group…</option>${allGroups.filter(g => !groups.includes(g)).map(g => `<option>${esc(g)}</option>`).join('')}</select></div>` : ''}
+    </div>`;
+}
+function wireExpendable() {
+  const box = $('#actFields .exptags');
+  if (!box) return;
+  const redraw = () => { const old = $('#actFields .exptags'); old.outerHTML = expendableHtml(); $('#actFields .exptags').classList.toggle('hidden', !wexShow().exp); wireExpendable(); };
+  const set = (id, on) => { if (expendableSet().has(id) !== on) toggleExpendable(id); };
+  box.addEventListener('click', (ev) => { const del = ev.target.closest('[data-xdel]'); if (del) { set(del.dataset.xdel, false); redraw(); } });
+  $$('.wadd', box).forEach(w => {
+    const pop = $('.wpop', w), find = $('[data-xfind]', w);
+    $('[data-xplus]', w).onclick = () => { $$('.wpop', box).forEach(p => p !== pop && p.classList.add('hidden')); pop.classList.toggle('hidden'); if (!pop.classList.contains('hidden')) find.focus(); };
+    find.oninput = () => { const q = find.value.trim().toLowerCase(); $$('.witem', w).forEach(b => b.classList.toggle('hidden', !!q && !b.dataset.xname.includes(q))); };
+    find.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); const b = $$('.witem', w).find(x => !x.classList.contains('hidden')); if (b) { set(b.dataset.xpick, true); redraw(); } } else if (ev.key === 'Escape') pop.classList.add('hidden'); };
+    $$('.witem', w).forEach(b => { b.onclick = () => { set(b.dataset.xpick, true); redraw(); }; });
+  });
+  const gsel = $('#expGroup', box);
+  if (gsel) gsel.onchange = () => { const g = gsel.value; if (!g) return; S.expOpen = [...new Set([...(S.expOpen || []), g])]; redraw(); $(`[data-xgroup="${CSS.escape(g)}"] [data-xplus]`)?.click(); };
 }
 async function wishSign(out) {
   const staged = S.wishStage || [];
@@ -1881,11 +2004,12 @@ async function wishSign(out) {
   out.className = 'small muted'; out.textContent = `signing ${staged.length}…`;
   const bad = [];
   for (const x of staged) {
-    try { const r = await post('act', { type: 'wish', body: x }); if (r.applied === false) bad.push(`${defName(x.def.id)}: ${r.why}`); } catch (e) { bad.push(`${defName(x.def.id)}: ${e.message}`); }
+    try { const r = await post('act', { type: 'wish', body: x }); if (r.applied === false) bad.push(`${defName(x.def.id)}: ${r.why}`); } catch (e) { bad.push(`${defName(x.def.id)}: ${/Failed to fetch|NetworkError|Load failed/.test(e.message) ? 'the node does not answer (is it running? restarted?)' : e.message}`); }
   }
   S.wishStage = [];
   out.className = bad.length ? 'small err' : 'small ok';
   out.textContent = bad.length ? bad.join(' · ') : `${staged.length} wish${staged.length === 1 ? '' : 'es'} appended`;
+  if (!bad.length) { toast(`${staged.map(x => `${esc(defName(x.def.id))} ×${x.units}`).join(', ')} wished successfully — appended (${staged.length})`); if ($('#actDialog').open) $('#actDialog').close(); }
   await refresh();
   if ($('#actType').value === 'wish') drawFields('wish');
 }
@@ -1986,8 +2110,11 @@ function drawForMine(m, { takeV, isGift, lacks }) {
   const mineV = (actWallet().holdings || []).map(h => ({ ...h, units: Math.max(0, freeUnits(h)) })).filter(h => h.units > 0 && !h.obligation && h.gsp !== 'promise' && (h.gsp !== 'good' || h.minted) && unit(h) > 0);
   const forMe = (o) => o.seller !== me && (!o.to || o.to === me) && o.units_left > 0;
   const gets = (o) => `${esc(o.title || defName(o.def))} ×${o.per || 1} ${glb(takeV(o) * (o.per || 1))} <span class="muted small">from ${esc(o.seller_name)}</span>`;
-  const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => takeV(b) - takeV(a));
-  const wished = new Set((m.wishes || []).filter(w => w.who === me).map(w => w.def));
+  const wished = new Set([...(m.wishes || []).filter(w => w.who === me).map(w => w.def), ...(actWallet().wishes || []).map(w => w.def)]);
+  const exp = expendableSet(), expDefs = new Set(mineV.filter(h => exp.has(h.id)).map(h => h.def));
+  const isWish = (o) => wished.has(o.def), paysExp = (o) => (o.want || []).some(x => expDefs.has(x.def));
+  const tags = (wish, xp) => `${wish ? '<span class="flag fresh">my wish</span> ' : ''}${xp ? '<span class="flag xp">my expendable</span> ' : ''}`;
+  const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => (isWish(b) - isWish(a)) || (paysExp(b) - paysExp(a)) || takeV(b) - takeV(a));
   const counter = (o) => {
     const k = o.per || 1, V = takeV(o) * k;
     let best = null;
@@ -1995,28 +2122,28 @@ function drawForMine(m, { takeV, isGift, lacks }) {
       if (h.def === o.def) continue;
       const n = Math.max(1, Math.ceil(V / unit(h) - 1e-9));
       if (n > h.units) continue;
-      const over = (n * unit(h)) / V;
-      if (!best || over < best.over) best = { h, n, k, over };
+      const over = (n * unit(h)) / V, xp = exp.has(h.id);
+      if (!best || (xp && !best.xp && over <= 1.6) || (xp === best.xp && over < best.over)) best = { h, n, k, over, xp };
     }
     return best;
   };
   const lacking = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && lacks(o))
-    .sort((a, b) => (wished.has(b.def) - wished.has(a.def)) || (a.at < b.at ? 1 : -1))
-    .map(o => ({ o, c: counter(o) })).filter(x => x.c && x.c.over <= 1.6).slice(0, 12);
-  const gifts = m.offers.filter(o => forMe(o) && isGift(o)).slice(0, 6);
+    .map(o => ({ o, c: counter(o) })).filter(x => x.c && x.c.over <= 1.6)
+    .sort((a, b) => (isWish(b.o) - isWish(a.o)) || (!!b.c.xp - !!a.c.xp) || (a.o.at < b.o.at ? 1 : -1)).slice(0, 12);
+  const gifts = m.offers.filter(o => forMe(o) && isGift(o)).sort((a, b) => isWish(b) - isWish(a)).slice(0, 6);
   const asked = new Set(m.offers.flatMap(o => (o.want || []).map(x => x.def)));
-  const idle = mineV.filter(h => !asked.has(h.def));
+  const idle = mineV.filter(h => !asked.has(h.def)).sort((a, b) => exp.has(b.id) - exp.has(a.id));
   S.counters = new Map(lacking.map(x => [x.o.id, x]));
   const row = (html) => `<div class="trade">${html}</div>`;
   $('#forMine').innerHTML = (!mineV.length ? '<div class="empty">no vouchers to barter yet — register what you make, do or give (Wallet → gsp_register)</div>' : '')
     + `<h4>Take now <span class="muted small">(${takeNow.length}: they want what I hold)</span></h4>`
-    + (takeNow.length ? `<div class="scroll short">${takeNow.slice(0, 30).map(o => row(`<span>I give ${o.want.map(x => `${x.units}× ${esc(defName(x.def))}`).join(' + ')}</span> <span class="muted">→</span> <span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}</div>`
+    + (takeNow.length ? `<div class="scroll short">${takeNow.slice(0, 30).map(o => row(`${tags(isWish(o), paysExp(o))}<span>I give ${o.want.map(x => `${x.units}× ${esc(defName(x.def))}`).join(' + ')}</span> <span class="muted">→</span> <span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}</div>`
       : '<div class="muted small">nobody asks for what I hold right now — offer mine instead, below</div>')
     + `<h4>I lack what it wants — offer mine instead <span class="muted small">(to that seller, worth at least what I get${S.demo ? '; the demo person answers at once' : ''})</span></h4>`
-    + (lacking.length ? lacking.map(({ o, c }) => row(`${wished.has(o.def) ? '<span class="flag fresh">my wish</span> ' : ''}<span>I get ${gets(o)}</span> <span class="muted small">(it wants ${esc(lacks(o))})</span> <span class="muted">⇄</span> <span>I offer ${c.n}× ${esc(c.h.name || defName(c.h.def))} ${glb(unit(c.h) * c.n)}</span> <button class="small" data-counter="${esc(o.id)}">offer mine</button>`)).join('')
+    + (lacking.length ? lacking.map(({ o, c }) => row(`${tags(isWish(o), c.xp)}<span>I get ${gets(o)}</span> <span class="muted small">(it wants ${esc(lacks(o))})</span> <span class="muted">⇄</span> <span>I offer ${c.n}× ${esc(c.h.name || defName(c.h.def))} ${glb(unit(c.h) * c.n)}</span> <button class="small" data-counter="${esc(o.id)}">offer mine</button>`)).join('')
       : '<div class="muted small">no counter-offer fits what I hold</div>')
-    + (gifts.length ? `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.map(o => row(`<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}` : '')
-    + (idle.length ? `<h4>Nobody asks for these <span class="muted small">— offer them, or find a ring at the <a href="#barter">Station</a></span></h4><div class="small">${idle.map(h => `${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '');
+    + (gifts.length ? `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.map(o => row(`${tags(isWish(o), false)}<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}` : '')
+    + (idle.length ? `<h4>Nobody asks for these <span class="muted small">— offer them, or find a ring at the <a href="#barter">Station</a></span></h4><div class="small">${idle.map(h => `${tags(false, exp.has(h.id))}${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '');
 }
 onData('counter', b => {
   const x = S.counters?.get(b.dataset.counter);
@@ -2701,7 +2828,7 @@ function renderGovernance(st, props) {
       </div>
       <details class="small"><summary class="muted">${votes.length} votes${minus.length ? ` · ${minus.length} minus, with comments` : ''}</summary>
         ${votes.map(v => `<div><span class="mono ${v.value < 0 ? 'err' : 'ok'}">${v.value > 0 ? '+' : ''}${v.value}</span> ${who(v.who)} <span class="muted">power ${Math.round((v.power || 1) * 100) / 100} · ${day(v.at)}</span>${v.comment ? ` — ${esc(v.comment)}` : ''}</div>`).join('')}</details>
-      ${p.status === 'open' && mine && G.one_vote ? `<div class="row small"><span class="muted">my vote</span> <b class="mono ${mine.value < 0 ? 'err' : 'ok'}">${mine.value > 0 ? '+' : ''}${mine.value}</b> <span class="muted">· ${day(mine.at)} · final (one vote each)</span>${mine.comment ? ` — ${esc(mine.comment)}` : ''}</div>`
+      ${p.status === 'open' && mine ? `<div class="row small ok voted">✓ Already voted with <b class="mono">${mine.value > 0 ? '+' : ''}${mine.value}</b> <span class="muted">· ${day(mine.at)}</span>${mine.comment ? ` — ${esc(mine.comment)}` : ''}</div>`
       : p.status === 'open' ? `<div class="row voteform" data-prop="${esc(p.id)}">
         <label>my vote <input type="range" min="${G.vote_min ?? -6}" max="${G.vote_max ?? 6}" step="1" value="${mine ? mine.value : 3}"> <b class="mono vval">${mine ? mine.value : 3}</b></label>
         <input class="vcomment" placeholder="comment (needed for a minus vote)" size="34" value="${esc(mine?.comment || '')}">
@@ -2753,6 +2880,218 @@ function renderRejected(st) {
 }
 
 // =============================================================================================== network
+// =============================================================================================== hashgraph
+// the regional HashGraph each one holds (user 2026-12-10): not only Radicle keeps it — every person holds their own
+// events, the other side of each trade and the info of the vouchers they hold; imaginary boxes of each trade between
+// the participants, one lane per person
+const regionName = (r) => REGION[r] || r || 'global';
+async function hgShareBadge() {
+  const a = $('#myHg');
+  if (!a) return;
+  try {
+    const h = await api(`hashgraph?for=${encodeURIComponent(S.me.id)}`);
+    S.hg = h;
+    if (!h.share.total) { a.classList.add('hidden'); return; }   // outside the demo: nothing of a region yet
+    const pc = h.piece;
+    a.textContent = `🧩 ${h.share.pct} % of ${regionName(h.share.region)}'s HashGraph${pc ? (pc.pct >= h.share.pct ? ' · stored' : ` · ${pc.pct} % stored`) : ''}`;
+    a.title = `I hold ${h.share.held} of the ${h.share.total} events of ${regionName(h.share.region)}: ${h.share.own} my own, ${h.share.linked} of the people I traded with, ${h.share.vouchers} of my vouchers' history${pc ? `\non this drive: ${pc.stored} events (${pc.verified} signatures verified), updated ${String(pc.updated_at || '—').replace('T', ' ').slice(0, 16)}` : '\nnot stored on this node'}`;
+    a.classList.remove('hidden');
+  } catch { a.classList.add('hidden'); }
+}
+// my piece of the regional HashGraph (user 2026-12-10): what I keep, in parts; one board — a lane per person (me, the
+// people I traded with, the others), along it their events as boxes with their text, each joined to what it names.
+// Click a box: the history of the vouchers that event involves. By month: my vouchers' history (its part box), a
+// partner's voucher info (that part box, or double-click a name)
+const PIECE = [
+  { k: 'own', c: '#e0b44c', t: 'my own events', d: 'everything I signed' },
+  { k: 'linked', c: '#3987e5', t: 'the other side of my trades', d: 'offers I took, takes of my offers, station acks' },
+  { k: 'vouchers', c: '#3fb27f', t: 'my vouchers’ history', d: 'registration and every move of what I hold — click: by month' },
+  { k: 'partners', c: '#a77be0', t: 'my partners’ voucher info', d: 'what the people I traded with hold — click: by month' },
+];
+const PIECE_C = Object.fromEntries(PIECE.map(p => [p.k, p.c]));
+const EV_LABEL = { gsp_register: 'registers', offer: 'offers', accept: 'takes', take: 'takes', give: 'gives', ring: 'ring', ring_sign: 'signs ring', swap: 'swaps', swap_ack: 'station ack', station_stock: 'stocks', pickup: 'picks up', redeem: 'uses', burn: 'burns', move: 'moves', produce: 'produces', attest: 'attests', wish: 'wishes', vote: 'votes', proposal: 'proposes', delivery: 'delivers', rate: 'rates', start_pack: 'joins', join: 'joins' };
+const evLabel = (t) => EV_LABEL[t] || String(t || '').replace(/_/g, ' ');
+function pieceSummary(share, piece) {
+  const cake = share.cake || {};
+  const boxes = PIECE.map(L => `<div class="cbox${L.k === 'vouchers' || L.k === 'partners' ? ' click' : ''}" data-part="${L.k}" style="border-color:${L.c}"><i style="background:${L.c}"></i><b>${cake[L.k] || 0}</b> ${esc(L.t)}<div class="muted">${esc(L.d)}</div></div>`).join('');
+  const stored = piece?.stored ? `<div class="cbox stored"><b>💾 ${piece.stored}</b> on this drive<div class="muted">${piece.verified === piece.stored ? 'all signatures verified' : `${piece.verified} verified`} · ${esc(String(piece.updated_at || '').replace('T', ' ').slice(5, 16))}</div></div>` : '';
+  return `<div class="cboxes"><div class="cbox head"><b>${share.held}</b> of ${share.total} events of ${esc(regionName(share.region))} · <b>${share.pct} %</b><div class="muted">my piece of its HashGraph</div></div>${boxes}${stored}</div>`;
+}
+const qty = (n, u, unit) => `<b>${esc(n)}</b>${u != null ? ` ×${u}${unit ? ` ${esc(unit)}` : ''}` : ''}`;
+function evText(e) {
+  const main = e.what ? qty(e.what, e.units, e.unit) : e.units != null ? `×${e.units}` : '';
+  const items = e.items.map(i => qty(i.name, i.units, i.unit)).join(', ') + (e.more ? ` <span class="muted">+${e.more}</span>` : '');
+  const sub = e.type === 'vote' && e.value != null ? `vote ${e.value > 0 ? '+' : ''}${e.value}`
+    : e.items.length ? `${{ give: '⇄', want: 'wants', inputs: 'from' }[e.list] || '·'} ${items}`
+    : e.to ? `→ ${esc(nameOf(e.to))}` : '';
+  return { main, sub };
+}
+function pieceBoardHtml(g, wallets, me) {
+  if (!g?.events?.length) return '<div class="empty">no events in my piece yet</div>';
+  // a lane per author: me, the people I traded with, then the others by how many of their events are here
+  const partners = new Set((wallets || []).filter(w => !w.me).map(w => w.id));
+  const MAXL = 14, lanes = [...g.lanes].sort((a, b) => (b.id === me) - (a.id === me) || partners.has(b.id) - partners.has(a.id) || b.events - a.events);
+  const top = lanes.slice(0, MAXL), restN = lanes.length - top.length, li = new Map(top.map((l, i) => [l.id, i]));
+  const laneOf = (a) => (li.has(a) ? li.get(a) : top.length), rows = top.length + (restN ? 1 : 0);
+  // my lane has two rows of boxes, the others one; laneY: where each lane starts
+  const BW = 150, BH = 52, GAP = 6, CW = BW + 14, T = 16;
+  const slotsOf = (ln) => (top[ln]?.id === me ? 2 : 1), LHs = [...Array(rows).keys()].map(ln => slotsOf(ln) * (BH + GAP) + GAP);
+  const laneY = LHs.reduce((a, h, i) => (a.push(i ? a[i - 1] + LHs[i - 1] : T), a), []);
+  // the columns, in time order: an event joins the current column while its lane has a free slot and what it names is
+  // already in an earlier column
+  const cols = [], pos = new Map();
+  for (const e of g.events) {
+    const ln = laneOf(e.author);
+    let c = cols.at(-1);
+    const free = c ? [...Array(slotsOf(ln)).keys()].find(s => !c.used.has(`${ln}:${s}`)) : undefined;
+    if (!c || free === undefined || e.refs.some(r => c.hs.has(r))) { c = { used: new Set(), hs: new Set() }; cols.push(c); }
+    const slot = [...Array(slotsOf(ln)).keys()].find(s => !c.used.has(`${ln}:${s}`));
+    c.used.add(`${ln}:${slot}`); c.hs.add(e.h);
+    pos.set(e.h, { x: 8 + (cols.length - 1) * CW, y: laneY[ln] + GAP + slot * (BH + GAP) });
+  }
+  const W = 16 + cols.length * CW, H = laneY[rows - 1] + LHs[rows - 1];
+  let edges = '', boxes = '', month = '', ci = -1;
+  for (const e of g.events) {
+    const p = pos.get(e.h), m = String(e.at).slice(0, 7), col = (p.x - 8) / CW;
+    if (col !== ci) { ci = col; if (m !== month) { month = m; boxes += `<div class="tcm" style="left:${p.x - 5}px">${m}</div>`; } }
+    for (const r of e.refs) {
+      const q = pos.get(r);
+      if (!q) continue;
+      const x0 = q.x + BW, y0 = q.y + BH / 2, x1 = p.x, y1 = p.y + BH / 2, mx = (x0 + x1) / 2;
+      edges += `<path d="M${x0},${y0} C${mx},${y0} ${mx},${y1} ${x1},${y1}" class="pe" data-a="${e.h}" data-b="${r}" stroke="${PIECE_C[e.cat] || '#888'}"/>`;
+    }
+    const { main, sub } = evText(e), mine = e.author === me;
+    const tip = `${String(e.at).replace('T', ' ').slice(0, 16)} · ${nameOf(e.author)} ${evLabel(e.type)}${e.what ? ` ${e.what}` : ''}${e.units != null ? ` ×${e.units}` : ''} — click: the history of its vouchers`;
+    boxes += `<div class="eb${mine ? ' me' : partners.has(e.author) ? ' pa' : ''}" data-h="${e.h}" style="left:${p.x}px;top:${p.y}px;width:${BW}px;height:${BH}px;border-left-color:${PIECE_C[e.cat] || '#888'}" title="${esc(tip)}">
+      <div class="ebh">${esc(day(e.at).slice(5))} · ${!li.has(e.author) ? `<b>${esc(nameOf(e.author))}</b> ` : ''}${esc(evLabel(e.type))}</div><div class="ebt">${main || '&nbsp;'}</div>${sub ? `<div class="ebs">${sub}</div>` : ''}</div>`;
+  }
+  const names = [...top, ...(restN ? [{ id: '', name: `+${restN} more`, events: null }] : [])].map((l, i) => {
+    const c = l.id === me ? ' me' : partners.has(l.id) ? ' pa' : '';
+    return `<div class="tln${c}" style="top:${laneY[i]}px;height:${LHs[i]}px"${l.id ? ` data-who="${esc(l.id)}" title="double-click: ${esc(l.name)}’s vouchers by month"` : ''}>${esc(l.name)}${l.id === me ? ' (me)' : ''}<span class="muted">${l.events == null ? 'people' : `${l.events} event${l.events === 1 ? '' : 's'}${partners.has(l.id) ? ' · traded with me' : ''}`}</span></div>`;
+  }).join('');
+  const bands = [...top, ...(restN ? [{}] : [])].map((l, i) => `<div class="tlb${l.id === me ? ' me' : partners.has(l.id) ? ' pa' : ''}" style="top:${laneY[i]}px;height:${LHs[i]}px;width:${W}px"></div>`).join('');
+  return `<div class="pbwrap"><div class="tcnames" style="height:${H}px">${names}</div><div class="pgscroll"><div class="tcboard pboard" style="width:${W}px;height:${H}px">${bands}<svg class="pgraph" width="${W}" height="${H}">${edges}</svg>${boxes}</div></div></div>
+    <div class="muted small">${g.shown < g.total ? `the latest ${g.shown} of the ${g.total} events of my piece` : `all ${g.total} events of my piece`}, oldest left — scroll sideways · the colour of a box is the part of my piece it belongs to · each line joins an event to what it names · click a box for the history of its vouchers · double-click a name for that person’s vouchers by month</div>
+    <div id="pgDetail" class="small pgdetail muted">click an event</div>`;
+}
+function wirePieceBoard(g, me) {
+  const board = $('.pboard');
+  if (!board) return;
+  const byH = new Map(g.events.map(e => [e.h, e]));
+  board.addEventListener('click', (ev) => {
+    const b = ev.target.closest('.eb');
+    if (!b) return;
+    const e = byH.get(b.dataset.h);
+    board.querySelectorAll('.on').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    board.querySelectorAll(`.pe[data-a="${e.h}"], .pe[data-b="${e.h}"]`).forEach(x => x.classList.add('on'));
+    const linked = g.events.filter(x => x.refs.includes(e.h) || e.refs.includes(x.h));
+    linked.forEach(x => board.querySelector(`.eb[data-h="${x.h}"]`)?.classList.add('on'));
+    const L = PIECE.find(p => p.k === e.cat), { main, sub } = evText(e);
+    $('#pgDetail').classList.remove('muted');
+    $('#pgDetail').innerHTML = `${who(e.author)} <b>${esc(evLabel(e.type))}</b> ${main} ${sub} · ${esc(String(e.at).replace('T', ' ').slice(0, 16))} · <span style="color:${L?.c}">${esc(L?.t || '')}</span> · ${shortHash(e.h)}
+      ${linked.length ? `<br>linked: ${linked.map(x => `${esc(nameOf(x.author))} ${esc(evLabel(x.type))}${x.what ? ` ${esc(x.what)}` : ''}`).join(' · ')}` : ''}`;
+    eventVoucherModal(e.h);
+  });
+  $('.tcnames')?.addEventListener('dblclick', (ev) => { const l = ev.target.closest('[data-who]'); if (l) voucherModal({ who: l.dataset.who, me }); });
+  $('.pgscroll').scrollLeft = 1e6;
+}
+function wirePieceSummary(h, me) {
+  $$('#hgHead .cbox.click').forEach(b => b.addEventListener('click', () => {
+    const partners = (h.wallets || []).filter(w => !w.me).map(w => w.id);
+    if (b.dataset.part === 'vouchers') voucherModal({ who: me, me });
+    else if (partners.length) voucherModal({ who: partners[0], me, people: partners });
+  }));
+}
+/** the history of the vouchers one event involves (click a box): each voucher, who holds it now, every event naming it */
+async function eventVoucherModal(hash) {
+  let dlg = $('#hgModal');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'hgModal'; dlg.className = 'hgmodal'; document.body.appendChild(dlg); dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); }
+  dlg.innerHTML = '<div class="muted">loading…</div>';
+  if (!dlg.open) dlg.showModal();
+  let v;
+  try { v = await api(`hashgraph/vouchers?event=${encodeURIComponent(hash)}`); }
+  catch (e) { dlg.innerHTML = `<div class="err">${esc(e.message)}</div><div class="row"><button id="hgmClose">close</button></div>`; $('#hgmClose').onclick = () => dlg.close(); return; }
+  const ev = v.event;
+  const body = v.vouchers.length ? v.vouchers.map(it => `<div class="hgmv"><div class="hgmvh"><b>${esc(it.title)}</b> <span class="muted small">${esc(it.group)} · registered by ${esc(it.issuer)}</span></div>
+      <div class="small">held now: ${it.holders.length ? it.holders.map(x => `${esc(x.name)} ×${x.units}${it.unit ? ` ${esc(it.unit)}` : ''}`).join(', ') : '<span class="muted">nobody (used up)</span>'}</div>
+      ${it.events.map(e => `<div class="hgme${e.this ? ' this' : ''}"><span>${esc(String(e.at).slice(0, 16).replace('T', ' '))}</span> <b>${esc(e.author_name)}</b> ${esc(evLabel(e.type))}${e.units != null ? ` ×${e.units}` : ''}${e.to ? ` → ${esc(e.to)}` : ''}${e.this ? ' ◂ this' : ''}</div>`).join('')}</div>`).join('')
+    : '<div class="empty">this event names no voucher</div>';
+  dlg.innerHTML = `<div class="row"><h3 style="margin:0">The vouchers of this event <span class="muted small">— ${ev ? `${esc(ev.author_name)} ${esc(evLabel(ev.type))} · ${esc(String(ev.at).replace('T', ' ').slice(0, 16))}` : ''}</span></h3><button id="hgmClose" style="margin-left:auto">✕</button></div>
+    <div class="muted small">${v.vouchers.length} voucher${v.vouchers.length === 1 ? '' : 's'} involved — each with its whole history, oldest first</div><div class="hgmbody">${body}</div>`;
+  $('#hgmClose').onclick = () => dlg.close();
+}
+/** a person's vouchers that had activity in one month, grouped; month chips to move, person chips for my partners */
+async function voucherModal({ who: id, month = null, me, people = null }) {
+  let dlg = $('#hgModal');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'hgModal'; dlg.className = 'hgmodal'; document.body.appendChild(dlg); dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); }
+  dlg.innerHTML = '<div class="muted">loading…</div>';
+  if (!dlg.open) dlg.showModal();
+  let v;
+  try { v = await api(`hashgraph/vouchers?who=${encodeURIComponent(id)}${month ? `&month=${encodeURIComponent(month)}` : ''}`); }
+  catch (e) { dlg.innerHTML = `<div class="err">${esc(e.message)}</div><div class="row"><button id="hgmClose">close</button></div>`; $('#hgmClose').onclick = () => dlg.close(); return; }
+  const mine = id === me, title = mine ? 'My vouchers’ history' : `${esc(nameOf(id))}’s voucher info`;
+  const peopleChips = people ? `<div class="hgmchips">${people.map(p => `<button class="chip${p === id ? ' on' : ''}" data-p="${esc(p)}">${esc(nameOf(p))}</button>`).join('')}</div>` : '';
+  const monthChips = `<div class="hgmchips">${v.months.slice(0, 14).map(m => `<button class="chip${m.month === v.month ? ' on' : ''}" data-m="${m.month}">${m.month} <small>${m.events}</small></button>`).join('')}</div>`;
+  const body = v.groups.length ? v.groups.map(g => `<div class="hgmg"><div class="wbgt">${esc(g.group)}</div>${g.items.map(it => `<div class="hgmv"><div class="hgmvh">${qty(it.title, it.units, it.unit)} <span class="muted small">held now</span></div>
+      ${it.events.map(e => `<div class="hgme"><span>${esc(String(e.at).slice(5, 16).replace('T', ' '))}</span> <b>${esc(e.author_name)}</b> ${esc(evLabel(e.type))}${e.units != null ? ` ×${e.units}` : ''}${e.to ? ` → ${esc(e.to)}` : ''}</div>`).join('')}</div>`).join('')}</div>`).join('')
+    : `<div class="empty">no voucher of ${mine ? 'mine' : esc(nameOf(id))} had activity in ${esc(v.month || 'this period')}</div>`;
+  dlg.innerHTML = `<div class="row"><h3 style="margin:0">${title} <span class="muted small">— ${v.active} of ${v.held} vouchers ${mine ? 'I' : 'they'} hold had activity in <b>${esc(v.month || '—')}</b></span></h3><button id="hgmClose" style="margin-left:auto">✕</button></div>
+    ${peopleChips}${monthChips}<div class="hgmbody">${body}</div>`;
+  $('#hgmClose').onclick = () => dlg.close();
+  dlg.querySelectorAll('[data-m]').forEach(b => b.onclick = () => voucherModal({ who: id, month: b.dataset.m, me, people }));
+  dlg.querySelectorAll('[data-p]').forEach(b => b.onclick = () => voucherModal({ who: b.dataset.p, month: v.month, me, people }));
+}
+/** what this node keeps of my piece on its drive: events, verified signatures, when it was brought up to date */
+function pieceHtml(h) {
+  const pc = h.piece;
+  if (!pc) return `<div class="muted small">${STATIC ? 'a snapshot: nothing is stored here' : 'this node keeps no piece (ca serve keeps one)'}</div>`;
+  if (!pc.stored) return '<div class="muted small">nothing stored yet <button id="hgPieceNow" class="small">⟳ store it now</button></div>';
+  const okAll = pc.verified === pc.stored;
+  return `<div class="small hgpiece">💾 on this drive: <b>${pc.stored}</b> events — <span class="${okAll ? 'ok' : 'err'}">${pc.verified} of ${pc.stored} signatures verified</span>, ${pc.regional} of ${esc(regionName(pc.region))}'s ${pc.total} (<b>${pc.pct} %</b>) · updated ${esc(String(pc.updated_at || '').replace('T', ' ').slice(0, 16))}, every 10 min <button id="hgPieceNow" class="small">⟳ update now</button> <code class="muted">${esc(pc.file)}</code></div>${radicleHtml(pc)}`;
+}
+/** where the piece came from: Radicle, only its authors' branches, each single-branch at depth 1 (src/piece-sync.mjs) */
+function radicleHtml(pc) {
+  return radicleFetchHtml(pc) + radicleNodeHtml(pc.radicle_node);
+}
+/** this device's own Radicle node (src/radicle-node.mjs): its NID, its peers, what it last put on my branch */
+function radicleNodeHtml(n) {
+  if (!n) return '';
+  if (!n.running) return `<div class="muted small">🛰 my Radicle node: not running${n.error ? ` (${esc(n.error)})` : ''}</div>`;
+  const peers = (n.sessions || []).filter(s => s.connected);
+  const l = n.last?.ledger;
+  return `<div class="small hgpiece">🛰 my Radicle node <code>${esc(String(n.nid).slice(0, 14))}…</code> — ${peers.length} peer${peers.length === 1 ? '' : 's'} connected${peers.length ? ` (${peers.map(s => esc(s.nid === 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT' ? 'OCI seed' : String(s.addr))).join(', ')})` : ''}, ${n.doors} Door${n.doors === 1 ? '' : 's'} seen${n.demo ? ' · demo: reading only' : l ? ` · my branch at #${l.seq ?? '—'}${l.appended ? ` (+${l.appended} now)` : ''}` : ''}${n.error ? ` · <span class="err">${esc(n.error)}</span>` : ''}</div>`;
+}
+function radicleFetchHtml(pc) {
+  if (!pc.radicle_on) return '<div class="muted small">📡 not fetched from Radicle (ca serve --no-piece-sync)</div>';
+  const r = pc.radicle;
+  if (pc.radicle_running && !r) return '<div class="muted small">📡 fetching my piece from Radicle…</div>';
+  if (!r) return `<div class="small ${pc.radicle_error ? 'err' : 'muted'}">📡 ${pc.radicle_error ? `Radicle not reached: ${esc(pc.radicle_error)}` : 'not fetched from Radicle yet'}</div>`;
+  const all = r.covered === r.of;
+  return `<div class="small hgpiece">📡 from Radicle: <b class="${all ? 'ok' : ''}">${r.covered} of ${r.of}</b> events of my piece${r.local_only ? ` (<span title="my acts not pushed to Radicle yet">${r.local_only} only here</span>)` : ''} — <b>${r.branches}</b> of ${r.remote_branches} branches, ${r.via === 'node' ? `through my own Radicle node (${r.followed} namespace${r.followed === 1 ? '' : 's'} followed, not the whole HashGraph)` : 'each <code>--single-branch --depth 1</code>'}, ${(r.bytes / 1048576).toFixed(1)} MB, ${r.fetched} changed this time, ${(r.ms / 1000).toFixed(1)} s · ${esc(String(r.at).replace('T', ' ').slice(0, 16))}${pc.radicle_running ? ' · fetching…' : ''}${pc.radicle_error ? ` · <span class="err">last try: ${esc(pc.radicle_error)}</span>` : ''}</div>`;
+}
+async function renderHashgraph(region) {
+  const me = S.me.id;
+  const h = region && region !== S.hg?.region ? await api(`hashgraph?for=${encodeURIComponent(me)}&region=${encodeURIComponent(region)}`) : S.hg || await api(`hashgraph?for=${encodeURIComponent(me)}`);
+  if (!region) S.hg = h;
+  const regs = [...new Set([h.share.region, h.region, ...Object.keys(REGION)])];
+  $('#hgHead').innerHTML = `${pieceSummary(h.share, h.piece)}${pieceHtml(h)}`;
+  $('#hgGraph').innerHTML = pieceBoardHtml(h.graph, h.wallets, me);
+  wirePieceBoard(h.graph, me);
+  wirePieceSummary(h, me);
+  $('#hgSel').innerHTML = `<select id="hgRegion">${regs.map(r => `<option value="${esc(r)}"${r === h.region ? ' selected' : ''}>${esc(regionName(r))} · ${esc(r)}</option>`).join('')}</select>`;
+  $('#hgPieceNow')?.addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = '⟳ updating…';
+    try { await post('hashgraph/piece', {}); S.hg = null; await hgShareBadge(); await renderHashgraph(); } catch (err) { e.target.textContent = `not updated: ${err.message}`; }
+  });
+  $('#hgRegion').onchange = (e) => renderHashgraph(e.target.value).catch(err => { $('#hgPeople').innerHTML = `<div class="empty">${esc(err.message)}</div>`; });
+  $('#hgPeople').innerHTML = table([
+    { h: 'who', f: p => `${p.id === me ? '<b>' : ''}${who(p.id)}${p.id === me ? '</b> <span class="flag">me</span>' : ''}` },
+    { h: 'holds', f: p => `<span class="hgbar"><i style="width:${Math.min(100, p.pct)}%"></i></span> <b>${p.pct} %</b>` },
+    { h: 'events', n: 1, f: p => p.held }, { h: 'own', n: 1, f: p => p.own }, { h: 'other side', n: 1, f: p => p.linked }, { h: 'vouchers’ history', n: 1, f: p => p.vouchers }, { h: 'partners’ vouchers', n: 1, f: p => p.partners },
+  ], h.people, 'nobody lives here yet');
+}
+
 async function renderNetwork() {
   const n = await api('network');
   const live = n.live;

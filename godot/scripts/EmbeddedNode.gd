@@ -8,6 +8,9 @@ signal node_log(line: String, is_err: bool)
 signal node_exited(code: int)
 
 const PORT := 7457
+## The repos this phone's Radicle node seeds (scope followed: only the namespaces it follows) — tools/publish/rids.json,
+## kept equal by tools/radicle-node-check.mjs.
+const RADICLE_RIDS := "rad:zNEavLHkv46nHkbVnAk1asJNkMcb,rad:z2MHRZGtvjKb63fWWWNwUa3PMbr1Z"
 
 ## http://127.0.0.1:<port>/ once the node listens; "" before (and forever without the plugin).
 var node_url := ""
@@ -29,11 +32,29 @@ func _ready() -> void:
 	_plugin.connect("node_exit", _on_node_exit)
 	var home := ProjectSettings.globalize_path("user://ca-home")
 	DirAccess.make_dir_recursive_absolute(home)
+	var env := {"CA_HOME": home, "CA_PORT": str(PORT), "CA_DEVICE": "phone"}
+	env.merge(_start_radicle(home))
 	# The node project ships in the AAR (assets/nodejs-project/, tools/android/stage-node.sh); CaNode extracts it
 	# into filesDir on the first launch after each install.
-	var rc: int = _plugin.startNode("mobile-entry.mjs", {"CA_HOME": home, "CA_PORT": str(PORT), "CA_DEVICE": "phone"})
+	var rc: int = _plugin.startNode("mobile-entry.mjs", env)
 	active = rc == 0
 	print("[EmbeddedNode] startNode rc=%d" % rc)
+
+
+## The phone as an active Radicle node (user 2026-12-10), the CaRadicle plugin: its key is this person's identity.pem,
+## so its NID is their id. Started before the cryptoAnarchy node, which finds it through RAD_HOME/bridge.json and runs
+## the bundled git (gitBin) to read what it replicated. → the env for the cryptoAnarchy node ({} without the plugin).
+func _start_radicle(home: String) -> Dictionary:
+	if not Engine.has_singleton("CaRadicle"):
+		print("[EmbeddedNode] CaRadicle plugin not available: no Radicle node on this phone")
+		return {}
+	var rad: Object = Engine.get_singleton("CaRadicle")
+	var nid: String = rad.start("cryptoanarchy-phone", RADICLE_RIDS, home.path_join("identity.pem"))
+	if nid.begins_with("error:"):
+		push_warning("[EmbeddedNode] Radicle node: %s" % nid)
+		return {}
+	print("[EmbeddedNode] Radicle node ", nid)
+	return {"RAD_HOME": rad.home(), "PATH": "%s:%s" % [rad.gitBin(), OS.get_environment("PATH")]}
 
 
 func _on_node_ready(port: int) -> void:

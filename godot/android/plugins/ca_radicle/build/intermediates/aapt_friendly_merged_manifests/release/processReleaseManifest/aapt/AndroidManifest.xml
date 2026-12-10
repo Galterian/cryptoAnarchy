@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ Merged into the app manifest by Godot's gradle build: the permissions and the ForegroundService CaRadiclePlugin
+     starts. INTERNET and ACCESS_NETWORK_STATE are in the app manifest already; re-declared so this plugin is
+     self-contained.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="net.cryptoanarchy.radicle" >
+
+    <uses-sdk android:minSdkVersion="24" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application>
+
+        <!--
+             Own process: the in-process Rust node can abort without taking Godot (and the cryptoAnarchy node) down,
+             and each start() gets a fresh runtime.
+        -->
+        <service
+            android:name="net.cryptoanarchy.radicle.CaRadicleService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:process=":radicle" />
+    </application>
+
+</manifest>

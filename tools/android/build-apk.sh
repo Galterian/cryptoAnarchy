@@ -5,7 +5,11 @@
 #
 #   bash tools/android/build-apk.sh             debug APK  → dist/android/cryptoanarchy-debug.apk
 #   bash tools/android/build-apk.sh --release   release APK (needs GODOT_ANDROID_KEYSTORE_RELEASE_{PATH,USER,PASSWORD},
-#                                               cryptoAnarchy's own keystore; there is no debug-key fallback)
+#                                               cryptoAnarchy's own keystore; there is no debug-key fallback —
+#                                               tools/android/make-release-keystore.sh makes it once, its env file is sourced)
+#   … [--name patch|minor|major]                every build: version code + 1 (godot/android/version.json), version name =
+#                                               package.json (bumped first with --name); dist/android/version.json for
+#                                               the app's update check (tools/android/version.py)
 #
 # Needs: /home/galt/godot-android/env.sh (JDK 17, Android SDK + NDK, the debug keystore env vars), Godot $GODOT_VER
 # and its export templates. Signing settings come from the environment per call, never the editor settings.
@@ -18,23 +22,35 @@ GODOT="${GODOT:-$HOME/godot-android/$GODOT_VER/Godot_v${GODOT_VER}-stable_linux.
 TEMPLATES="$HOME/.local/share/godot/export_templates/${GODOT_VER}.stable"
 PLUGINS="godot/android/plugins"
 
-MODE=debug; PRESET="Android"
-if [[ "${1-}" == "--release" ]]; then
-  MODE=release; PRESET="Android Release"
+MODE=debug; PRESET="Android"; NAME_BUMP=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release) MODE=release; PRESET="Android Release" ;;
+    --name) NAME_BUMP="$2"; shift ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac; shift
+done
+if [[ $MODE == release ]]; then
+  KSENV="$HOME/.config/cryptoanarchy/release-keystore.env"
+  [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH-}" && -f "$KSENV" ]] && source "$KSENV"
   : "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:?set GODOT_ANDROID_KEYSTORE_RELEASE_PATH/_USER/_PASSWORD (the cryptoAnarchy release keystore)}"
 fi
 OUT="$(pwd)/dist/android"; APK="$OUT/cryptoanarchy-$MODE.apk"
 mkdir -p "$OUT"
+# 0. the version: code + 1, name from package.json — into both export presets and (stage-node.sh) the app's build.json
+echo "[build] version $(python3 tools/android/version.py bump "$MODE" ${NAME_BUMP:+--name "$NAME_BUMP"})"
 
 [[ -f "$TEMPLATES/android_source.zip" ]] || { echo "[build] Godot $GODOT_VER export templates missing in $TEMPLATES"; exit 1; }
-if [[ "$(cat godot/android/.build_version 2>/dev/null)" != "${GODOT_VER}.stable" ]]; then
+if [[ "$(cat godot/android/.build_version 2>/dev/null)" != "${GODOT_VER}.stable" || "$(cat godot/android/.build_plugins 2>/dev/null)" != "ca_node,ca_webview,ca_radicle" ]]; then
   python3 tools/android/port-template.py "${GODOT_VER}.stable"
 fi
 
 # 1. the plugins: libnode.so, the staged node, Godot's lib, then the two AARs
 [[ -f "$PLUGINS/ca_node/src/main/jniLibs/arm64-v8a/libnode.so" ]] || bash tools/android/fetch-libnode.sh
 bash tools/android/stage-node.sh
-for p in ca_node ca_webview; do
+# the phone's own Radicle node (godot/android/radicle-node/build.sh: radicle-node + git, cross-compiled once)
+[[ -f "$PLUGINS/ca_radicle/src/main/jniLibs/arm64-v8a/libca_radicle_node_ffi.so" && -f "$PLUGINS/ca_radicle/src/main/jniLibs/arm64-v8a/libgit.so" ]] || bash godot/android/radicle-node/build.sh
+for p in ca_node ca_webview ca_radicle; do
   mkdir -p "$PLUGINS/$p/libs"
   [[ -f "$PLUGINS/$p/libs/godot-lib.template_release.aar" ]] || unzip -q -j -o "$TEMPLATES/android_source.zip" libs/release/godot-lib.template_release.aar -d "$PLUGINS/$p/libs"
   echo "[build] $p.aar"
@@ -60,4 +76,6 @@ grep -v -E "^(error: failed to read response from server)$" "$LOG" | tail -40 ||
 rm -f "$LOG"
 [[ -f "$APK" ]] || { echo "[build] export failed (open godot/ in the editor: Project > Export > Android lists the missing setting)"; exit 1; }
 ls -lh "$APK"
-echo "[build] install: adb install -r '$APK'"
+(cd .. && python3 tools/android/version.py stamp "$APK" "$MODE")
+echo "[build] install: adb install -r '$APK'   publish: bash tools/android/publish-apk.sh --apply$([[ $MODE == debug ]] && echo " --debug")"
+[[ $MODE == release ]] && echo "[build] a phone with the debug build installed needs it uninstalled once (another signing key)" || true

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { simulate } from './simulate.mjs';
 import { openNode } from '../src/node.mjs';
+import { startServer } from '../src/server.mjs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { makeEvent } from '../src/events.mjs';
@@ -81,7 +82,12 @@ if (tom && seller && st) {
   const sw = phone.act('swap', { give: [{ holding: tom.id, units: Math.min(k, tom.owners.get(phoneId)) }], want: [{ def: { repo: seller.h.def.repo, id: seller.h.def.id }, units: 1 }], station: 'any' });
   sync();
   ok(phone.state().S.pending_swaps.get(sw.event._hash)?.status === 'pending' && !host.state().events.some(e => e.type === 'station_ack' && e.body.swap === sw.event._hash), 'signing alone moves nothing: the swap waits for the station to scan it');
-  const done = phone.scanDone(sw.event._hash);
+  // the page's "Test: Scan Done" button: POST /api/sandbox/scan-done (user 2026-12-10: "not done: st is not defined")
+  const srv = await startServer(phone, { port: 0, host: '127.0.0.1' });
+  if (!srv.listening) await new Promise(r => srv.once('listening', r));
+  const done = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/sandbox/scan-done`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hash: sw.event._hash }) })).json();
+  srv.close();
+  ok(done.by && !done.error && done.swap, `Test: Scan Done over HTTP: the station acks it (${done.error || done.why || done.name})`);
   const s3 = sync();
   const ack = host.state().events.find(e => e.type === 'station_ack' && e.body.swap === sw.event._hash);
   ok(o.applied && sw.applied && done.by && ack && phone.state().events.some(e => e._hash === ack._hash) && s3 && phone.state().S.pending_swaps.get(sw.event._hash)?.status !== 'pending', `a swap at a public station: the host acks it with the station's key; the phone sees it done (${o.why || sw.why || (ack ? 'acked' : 'no ack')})`);
@@ -104,6 +110,24 @@ ok(adv.applied && after === before + 1 && (host.state().S.package_log || []).fil
   ok(r.sandbox && r.id === pid && r.rev === (before?.rev || 0) + 1 && after?.display_name === 'Phone Tester' && after.interests[0] === 'skateboards',
     `a demo profile edit shows at once (rev ${before?.rev} → ${after?.rev}, ${after?.display_name})`);
   ok(refs() === refs0, 'a demo profile edit never commits to the Profiles repo on disk');
+}
+// every sandbox act reaches Radicle (user 2026-12-10: "Each state change … should have a corresponding commit in
+// radicle"): it is saved, published for the people it touched, then no longer unpublished; a restart loads it back
+{
+  const file = path.join(tmp('sbx'), 'sandbox-events.json'), calls = [];
+  const publishDemo = async (demo, handles) => { calls.push({ n: demo.events.length, handles }); return { ok: true }; };
+  const a = openNode({ ...base, home: tmp('pub'), as: 'phone', answers: false, sandboxFile: file, publishDemo });
+  const pid = a.selfId(), d0 = a.state().S.holdings;
+  const hh = [...d0.values()].find(h => (h.owners.get(pid) || 0) > 0 && !h.obligation && h.gsp === 'good' && h.minted);
+  const w = a.act('wish', { def: { repo: 'goods', id: 'good_bread_loaf' }, units: 2 });
+  ok(w.applied && a.isSandbox(w.event._hash), 'a new sandbox act is not on Radicle yet');
+  await new Promise(r => setTimeout(r, 9000));
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  ok(calls.length >= 1 && calls[0].handles.includes('phone') && calls[0].n === base.events.length + 1, `published for the people it touched (${JSON.stringify(calls.map(c => c.handles))})`);
+  ok(!a.isSandbox(w.event._hash) && saved.events.length === 1 && saved.published.length === 1, 'then it is on Radicle (its links work) and saved as published');
+  const b = openNode({ ...base, home: tmp('pub2'), as: 'phone', answers: false, sandboxFile: file });
+  ok(b.state().events.length === base.events.length + 1 && b.state().S.wishes.get(pid)?.get('good_bread_loaf')?.units === 2 && !b.isSandbox(w.event._hash), 'a restart loads the saved sandbox back');
+  ok(!!hh, 'the phone has goods');
 }
 console.log(fails ? `${fails}/${checks} peer checks FAILED` : `all peer checks passed (${checks})`);
 process.exit(fails ? 1 : 0);

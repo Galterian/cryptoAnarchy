@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the stock Godot Android build template into godot/android/build and add cryptoAnarchy's two plugins
+"""Install the stock Godot Android build template into godot/android/build and add cryptoAnarchy's plugins (CaNode, CaWebView, CaRadicle)
 (the same steps as chaosD6's _tools/port_android_template.py, without its deep link and Firebase parts):
   - AndroidManifest.xml: the v2 plugin <meta-data> (the headless export skips .gdap injection)
   - build.gradle: force-include the plugin AARs + a resources/ srcDir
@@ -20,6 +20,7 @@ BUILD = os.path.join(ROOT, "godot/android/build")
 PLUGINS = [
     ("CaNode", "net.cryptoanarchy.node.CaNodePlugin", "ca_node"),
     ("CaWebView", "net.cryptoanarchy.webview.CaWebViewPlugin", "ca_webview"),
+    ("CaRadicle", "net.cryptoanarchy.radicle.CaRadiclePlugin", "ca_radicle"),
 ]
 
 
@@ -97,6 +98,9 @@ def main():
         with open(os.path.join(d, ".build_version"), "w") as f:
             f.write(version + "\n")
     open(os.path.join(BUILD, ".gdignore"), "w").close()
+    # build-apk.sh re-ports when the plugin list changes, not only the Godot version
+    with open(os.path.join(os.path.dirname(BUILD), ".build_plugins"), "w") as f:
+        f.write(",".join(d for _, _, d in PLUGINS) + "\n")
     services = os.path.join(BUILD, "resources/META-INF/services")
     os.makedirs(services, exist_ok=True)
     with open(os.path.join(services, "org.godotengine.godot.plugin.GodotPlugin"), "w") as f:
