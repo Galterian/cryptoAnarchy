@@ -16,11 +16,4 @@ godot/android/radicle-node/src/
 godot/android/radicle-node/git-src/
 godot/android/plugins/ca_radicle/build/*
 godot/android/plugins/ca_radicle*
-godot/android/plugins/ca_radicle/.gradle/buildOutputCleanup/buildOutputCleanup.lock
-godot/android/plugins/ca_radicle/.gradle/8.11.1/executionHistory/executionHistory.lock
-godot/android/plugins/ca_radicle/.gradle/file-system.probe
-godot/android/plugins/ca_radicle/.gradle/8.11.1/executionHistory/executionHistory.bin
-godot/android/plugins/ca_radicle/.gradle/8.11.1/executionHistory/executionHistory.lock
-godot/android/plugins/ca_radicle/.gradle/8.11.1/fileHashes/fileHashes.bin
-godot/android/plugins/ca_radicle/.gradle/8.11.1/fileHashes/fileHashes.lock
-godot/android/plugins/ca_radicle/.gradle/buildOutputCleanup/buildOutputCleanup.lock
+

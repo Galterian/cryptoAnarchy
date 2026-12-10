@@ -23,7 +23,9 @@ const SEED = '92-5-138-121.sslip.io';
 const explorer = (rid) => `/nodes/${SEED}/${rid}`;
 // the APK is not on Firebase (the Spark plan refuses executables, 2026-12-09): it is a link to cryptoAnarchy's own
 // server, uploaded there by tools/android/publish-apk.sh
-const APK_URL = process.env.CA_APK_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-debug.apk';
+// — the release APK, never the debug one (user 2026-12-11), with the version last built here
+const APK_URL = process.env.CA_APK_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-release.apk';
+const APK_V = (() => { try { const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'android', 'version.json'), 'utf8')); return v.mode === 'release' ? v : null; } catch { return null; } })();
 const PLAY = 'https://play.google.com/store/apps/details?id=net.cryptoanarchy.app';
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const gl = (minor) => `${(minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} gL`;
@@ -67,7 +69,7 @@ ${body}
           <span class="btn-ico">⬇</span>
           <span class="btn-txt">
             <span class="btn-lead">Download APK</span>
-            <span class="btn-sub">Direct install (sideload) · test build</span>
+            <span class="btn-sub">Direct install (sideload) · release${APK_V ? ` v${esc(APK_V.name)}` : ''}</span>
           </span>
         </a>
         <a class="btn-app play" href="${PLAY}" target="_blank" rel="noreferrer noopener">
@@ -80,8 +82,9 @@ ${body}
       </div>
     </div>
     <div class="footer-fine">
-      The APK (net.cryptoanarchy.app, Android 7+, arm64) is a debug-signed test build. Installing from untrusted sources must be enabled
-      once in Android settings. The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
+      The APK (net.cryptoanarchy.app, Android 7+, arm64) is the release build, signed with cryptoAnarchy's own key; the app tells you when
+      a newer one is out. Installing from untrusted sources must be enabled once in Android settings. An earlier debug build
+      must be uninstalled once (another signing key). The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
       cryptoAnarchy is a separate project from chaosD6 and shares only this site.
     </div>
   </footer>
@@ -215,27 +218,42 @@ const rulesPage = page('cryptoAnarchy — the rules', `    <h1 class="page-title
       the critiques and their answers: <a href="${explorer(RIDS.cryptoAnarchy)}/tree/main/docs/SOLUTIONS.md">docs/SOLUTIONS.md</a>.</p>
 `);
 
-// ---- architecture
+// ---- architecture (updated 2026-12-11: barter, stations, the device as a Radicle node, Doors, HashGraph pieces, 1.7B)
 const arch = page('cryptoAnarchy — architecture', `    <h1 class="page-title">Architecture</h1>
     <p class="page-sub">No server owns the economy. Every node keeps the events, verifies their signatures and folds them into the same state;
-      the transports only carry events. The always-online node on OCI is one peer among others: it seeds the repos and hosts the 8B gateway.</p>
+      the transports only carry events. Every device is a node of its own; the always-online node on OCI is one more peer: it seeds the repos
+      and hosts the gateways to the models.</p>
 
     <h2 class="page-title lvl2" id="layers">Layers</h2>
     <table class="ca-table"><thead><tr><th>layer</th><th>what</th><th>where</th></tr></thead><tbody>
       <tr><td>Events</td><td>Every act is a signed, located event (<code>ca.event/1</code>: type, author, seq, self_parent, other_parent, at, loc, body, ed25519 sig), a HashGraph: each author's own chain plus links to the events it answers.</td><td><code>src/events.mjs</code></td></tr>
-      <tr><td>Fold</td><td>A pure, deterministic function from all events to the state: holdings, offers, trades, rings, pools, ratings, proposals, deliveries. Invariant: drift 0.</td><td><code>src/economy.mjs</code></td></tr>
-      <tr><td>Durable store</td><td>Radicle repos: the HashGraph (one branch per person), Profiles, and five data repos of definitions. Pushed by <code>ca sync</code>.</td><td><a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">HashGraph</a></td></tr>
-      <tr><td>Live tiers</td><td>libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache; events arrive live before Radicle brings them.</td><td><code>src/live.mjs</code></td></tr>
-      <tr><td>Matching</td><td>The matcher (offers ↔ wishes, rings, packs) and the 8B (Qwen3-8B, local or the OCI gateway), which only proposes; every proposal is validated against the ledger.</td><td><code>src/matcher.mjs</code>, <code>src/assistant.mjs</code></td></tr>
-      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, rings, map, supply chains, projects, governance), the Godot client, and the Android app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
+      <tr><td>Fold</td><td>A pure, deterministic function from all events to the state: holdings, offers, trades, rings, packs, pools, stations, deliveries, ratings, proposals. No clock, no randomness, no network inside. Invariant: drift 0.</td><td><code>src/economy.mjs</code></td></tr>
+      <tr><td>Barter</td><td>Nothing is traded in any currency (<code>settlement: ${esc(T.settlement || 'barter')}</code>). Holdings are vouchers — goods, services, project effort, industry effort, infrastructure participation — bartered by offers and wishes, multi-party rings (up to ${T.ring_max_legs ?? 6} parties) and packs, or given. The golden Lion is only the measure, shown in small brackets. A barter must be within ±${T.barter_tolerance_pct ?? 15} %.</td><td><code>rules/economy.json</code></td></tr>
+      <tr><td>Stations</td><td>Shopping barter: at a station I give vouchers to a pool and take others from it, within ±${T.station_tolerance_pct ?? 10} %. Nothing moves until the station scans the signed QR; online barters are delivered by courier or by hand within ${T.delivery_days ?? 1}–${T.delivery_max_days ?? 7} days.</td><td><code>src/economy.mjs</code></td></tr>
+      <tr><td>Durable store</td><td>Radicle repos: the HashGraph (one branch per person), Profiles, and five data repos of definitions. Each node signs and pushes its own branches to its own Radicle node, which announces them.</td><td><a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">HashGraph</a></td></tr>
+      <tr><td>Live tiers</td><td>libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache: events arrive live before Radicle brings them, and each node's signed <b>Door</b> record (its Radicle addresses, 1 h) lets peers find each other.</td><td><code>src/live.mjs</code></td></tr>
+      <tr><td>Matching</td><td>The matcher (offers ↔ wishes, rings, packs). Two models only propose, and every proposal is validated against the ledger: the 8B (Qwen3-8B) plans projects and proposals; the 1.7B (Qwen3-1.7B) drafts my offer and my station swap — it picks the items, the node computes the units within the tolerance, or says what I wrote is OK as it is. Both show their steps live; local first, else the OCI gateway.</td><td><code>src/matcher.mjs</code>, <code>src/assistant.mjs</code>, <code>src/offer-draft.mjs</code></td></tr>
+      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, and the Android app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
     </tbody></table>
 
     <h2 class="page-title lvl2" id="nodes">Nodes</h2>
     <ul class="ca-list">
-      <li><b>Desktop node</b>: <code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch, the web UI on 127.0.0.1:7457.</li>
-      <li><b>Phone node</b>: the Android app (<code>net.cryptoanarchy.app</code>) runs the same node under nodejs-mobile inside the app and shows its web UI full screen. Built with Godot 4.5 and two plugins of its own (CaNode, CaWebView).</li>
-      <li><b>Always-online node</b> (OCI): seeds the Radicle repos and gateways the 8B; it has no authority over the state.</li>
+      <li><b>Desktop node</b>: <code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch, the web UI on 127.0.0.1:7457, next to the stock Radicle node.</li>
+      <li><b>Phone node</b>: the Android app (<code>net.cryptoanarchy.app</code>, release-signed) runs the same node under nodejs-mobile and shows its web UI full screen, with its own in-app Radicle node (radicle-node 1.10, its NID is the person's key) and git. Built with Godot 4.5 and three plugins of its own (CaNode, CaWebView, CaRadicle). It tells you when a newer release is out.</li>
+      <li><b>Always-online node</b> (OCI): seeds the Radicle repos and gateways the 8B and the 1.7B; it is just a peer and has no authority over the state.</li>
     </ul>
+
+    <h2 class="page-title lvl2" id="sync">How devices sync</h2>
+    <ol class="ca-list">
+      <li><b>Discovery only</b> goes over libp2p, Nostr and Gun: every node publishes its signed Door (<code>cryptoanarchy-door/1</code>), every 5 minutes.</li>
+      <li>On a Door the node connects to that peer's Radicle node, follows it, and fetches and announces each repo <b>node to node</b> — my other devices first, then the people of my piece, then the others.</li>
+      <li><b>Selective replication</b>: a node seeds only the namespaces it follows — its own, its partners' and the OCI seed's — not the whole network.</li>
+    </ol>
+
+    <h2 class="page-title lvl2" id="piece">My piece of the HashGraph</h2>
+    <p class="page-sub">The HashGraph is guaranteed by Radicle and by each person: each keeps their own events, the other side of their trades, the full history
+      of the vouchers they hold and their partners' voucher info. The node stores this piece as signed, verified events and refreshes it every 10 minutes;
+      the app shows how much of the region's HashGraph it holds.</p>
 
     <h2 class="page-title lvl2" id="trace">Supply chains</h2>
     <p class="page-sub">A product is made of vouchers: <code>produce</code> uses up actual holdings, so every voucher has its provenance tree down to the raw materials —
