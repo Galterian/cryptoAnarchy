@@ -138,6 +138,9 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
   ok(r.source === '1.7b' && /c1: good_honey_jar/.test(asked?.messages[1].content || '') && /public barter station/.test(asked?.messages[0].content || ''), `the station's 1.7B picks from what the pool holds (${r.error || r.why})`);
   ok(r.draft?.give[0].units === 8 && r.draft.want[0].def.id === 'good_honey_jar' && r.draft.want[0].units === 2 && r.pct === 0 && r.tolerance_pct === 10 && r.problems.some(p => /9 → 8/.test(p)),
     `9 loaves (2700) do not fit 2 jars (2400, −11 %): it proposes 8 for 2, even (${JSON.stringify(r.draft)} ${r.problems})`);
+  // user 2026-12-11: this way came back without its lines — the check window failed to draw it and Sign & append lost its click
+  ok(r.lines?.give?.[0]?.units === 8 && r.lines.want?.[0]?.name && r.lines.want[0].units === 2 && r.give_value === r.lines.give.reduce((a, x) => a + x.value, 0),
+    `what the station proposes for what I bring carries its lines, like every other way (${JSON.stringify(r.lines)})`);
   const sw = w2.emit('ana', 'swap', r.draft, { loc: SOF });
   ok(!fold2().rejected.some(e => e.hash === sw._h), 'the proposal is a valid swap');
   const m = await draftSwap({ S: S2, person: x.id, catalog, give: [{ holding: bread, units: 4 }] });

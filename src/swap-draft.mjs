@@ -208,9 +208,9 @@ export async function draftSwap({ S, person, catalog, give = [], want = [], expe
   const fit = stationFit({ give: mine, picks: picks.map(c => ({ d: c.d, units: c.units, value: valueOf(S, c.d.id) })), tol });
   if (!fit.fits) problems.push(`the nearest the pool can do is ${fit.off > 0 ? '+' : ''}${Math.round(fit.off * 1000) / 10} % (the station keeps within ±${tolPct} %)`);
   for (const m of mine) { const g = fit.give.find(x => x.holding === m.holding); if (!g || g.units < m.units) problems.push(`${m.h.title}: ${m.units} → ${g?.units || 0} (so the station stays within ±${tolPct} %)`); }
-  return {
-    source, why, problems, ms: Date.now() - t0, ...(llmError ? { llm_error: llmError } : {}),
-    draft: { give: fit.give.map(g => ({ holding: g.holding, units: g.units })), want: fit.want.map(w => ({ def: { repo: w.p.d.repo, id: w.p.d.id }, units: w.units })), station: station || 'any', pool: P },
-    give_value: fit.G, get_value: fit.W, pct: Math.round(fit.off * 1000) / 10, tolerance_pct: tolPct, fair: fit.fits,
-  };
+  // through result() like every other way, so it carries its lines (user 2026-12-11: without them the check could not
+  // draw this try, and Sign & append was left without its click)
+  const g = fit.give.map(x => ({ ...mine.find(m => m.holding === x.holding), units: x.units })).filter(x => x.h);
+  const wt = fit.want.map(w => ({ d: w.p.d, units: w.units, unit: valueOf(S, w.p.d.id) }));
+  return { ...result(source, g, wt, llmError ? { llm_error: llmError } : {}), why };
 }

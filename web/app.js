@@ -1272,7 +1272,8 @@ async function shopCheck(body, out, loc) {
   const line = (x) => `<tr><td>${esc(x.name)}</td><td class="num">×${x.units}</td><td class="num">${glb(x.unit)}</td><td class="num">${glb(x.value)}</td></tr>`;
   const show = (r, note = '') => {
     const sg = r.pct > 0 ? '+' : '';
-    $('#shopBody').innerHTML = `<table class="shoptbl"><tr><th colspan="4">I give</th></tr>${r.lines.give.map(line).join('')}<tr><th colspan="4">I get</th></tr>${r.lines.want.map(line).join('')}</table>
+    const L = r.lines || { give: [], want: [] };
+    $('#shopBody').innerHTML = `<table class="shoptbl"><tr><th colspan="4">I give</th></tr>${L.give.map(line).join('')}<tr><th colspan="4">I get</th></tr>${L.want.map(line).join('')}</table>
       ${r.ledger && !r.ledger.ok ? `<p class="err">✗ the ledger would refuse it now: ${esc(r.ledger.why)}</p>` : ''}<p>I give ${glb(r.give_value)} ⇄ I get ${glb(r.get_value)}: <b>${r.pct === null ? '—' : `${sg}${r.pct} %`}</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">not signed — let the 1.7B fit the units, or change the items</span>`}</p>
       ${note}${r.problems?.length ? `<div class="muted">${r.problems.map(esc).join(' · ')}</div>` : ''}`;
     sign.disabled = !signable(r);
@@ -1331,9 +1332,14 @@ async function shopCheck(body, out, loc) {
         if (better && r.draft.give.length && r.draft.want.length) { cur = { ...cur, give: r.draft.give, want: r.draft.want }; last = r; show(r); }
         if (signable(last)) break;
       }
+    } catch (e) { log(`✗ the check stopped: ${esc(e.message)} — ✨ Retry goes on`, 'err'); console.error(e); }
+    try {
       if (!signable(last)) log(last?.fair ? `within ±${last.tolerance_pct} %, but the ledger would refuse it — ✨ Retry goes on, or change the items` : `still outside ±${last?.tolerance_pct ?? 10} % — ✨ Retry goes on, or change the items`, 'err');
     } finally { busy = false; fitB.disabled = false; fitB.classList.remove('busy'); sign.disabled = !signable(last); fitB.textContent = last ? '✨ Retry (1.7B)' : fitLabel; }
   }
+  // Sign & append belongs to this window from the start (user 2026-12-11: "Clicking it does nothing" — it was attached only
+  // after balancing, and a try that failed to draw left it without one, or with an older window's)
+  sign.onclick = async () => { if (sign.disabled) return; d.close(); const { station, ...rest } = cur; await submitAct('swap', station ? cur : rest, undefined, out, loc); };
   $('#shopBody').innerHTML = '';
   $('#shopLog').innerHTML = '';
   fitB.textContent = '✨ balance it (1.7B)';
@@ -1342,7 +1348,6 @@ async function shopCheck(body, out, loc) {
   const r0 = await run('measure', { ...cur, measure: true, no_llm: true }, 'measuring both sides…');
   if (r0) { last = r0; show(r0); log(`measured: ${pctTxt(r0)}${signable(r0) ? ` — within ±${r0.tolerance_pct} %, the ledger takes it: ready to sign` : r0.ledger && !r0.ledger.ok ? ` — the ledger would refuse it (${esc(r0.ledger.why)}), balancing…` : ` — outside ±${r0.tolerance_pct} %, balancing…`}`, signable(r0) ? 'ok' : ''); }
   if (r0 && !signable(r0)) await balance();
-  sign.onclick = async () => { if (sign.disabled) return; d.close(); const { station, ...rest } = cur; await submitAct('swap', station ? cur : rest, undefined, out, loc); };
   $('#shopBack').onclick = () => d.close();
 }
 
