@@ -21,7 +21,8 @@ const num = (x, lo, hi) => { const v = Number(x); return Number.isFinite(v) && v
  * A recipe, checked and normalised (the same on every node: used by the fold, so no catalog, clock or network here;
  * `resolve(ref)` — the catalog's — is optional and only lets an id given as a string become a { repo, id } ref).
  *   { product: { name, unit, labour_hours, inputs }, units_per_share, roles: [{ role, count }],
- *     parts: [{ id, name, labour_hours, role?, inputs }] }   inputs: [{ def: { repo, id } | part: 'p1' | raw: name, units }]
+ *     parts: [{ id, name, labour_hours, role?, deliver_days?, inputs }] }   deliver_days: how long the part travels to where it is used
+ *   an input may have its own deliver_days (to the workshop) and source_days (to find or order a raw material)   inputs: [{ def: { repo, id } | part: 'p1' | raw: name, units }]
  * → { recipe } or { error }
  */
 export function normRecipe(r, { resolve = null } = {}) {
@@ -42,7 +43,11 @@ export function normRecipe(r, { resolve = null } = {}) {
       else if (x.def && typeof x.def === 'object' && typeof x.def.id === 'string') ref = { def: { repo: txt(x.def.repo, 20), id: txt(x.def.id, 60) } };
       else if (typeof x.raw === 'string' && txt(x.raw, 60)) ref = { raw: txt(x.raw, 60) };
       if (!ref) return { error: `recipe: ${where} input: def, part or raw` };
-      xs.push({ ...ref, units });
+      const dd = x.deliver_days == null ? null : num(x.deliver_days, 0, 60), sd = x.source_days == null ? null : num(x.source_days, 0, 60);
+      if (x.deliver_days != null && dd === null) return { error: `recipe: ${where} input deliver_days 0..60` };
+      if (x.source_days != null && sd === null) return { error: `recipe: ${where} input source_days 0..60` };
+      const sup = txt(x.supply, 40);   // which supply (orange box) it comes with, when a part has more than one
+      xs.push({ ...ref, units, ...(dd != null ? { deliver_days: Math.round(dd * 10) / 10 } : {}), ...(sd != null ? { source_days: Math.round(sd * 10) / 10 } : {}), ...(sup ? { supply: sup } : {}) });
     }
     return { xs };
   };
@@ -54,7 +59,9 @@ export function normRecipe(r, { resolve = null } = {}) {
     if (lh === null) return { error: `recipe: ${id} labour_hours 0..1000` };
     const i = inputs(p.inputs, id);
     if (i.error) return i;
-    out.parts.push({ id, name, labour_hours: lh, ...(txt(p.role, 40) ? { role: txt(p.role, 40) } : {}), inputs: i.xs });
+    const dd = p.deliver_days == null ? null : num(p.deliver_days, 0, 60);
+    if (p.deliver_days != null && dd === null) return { error: `recipe: ${id} deliver_days 0..60` };
+    out.parts.push({ id, name, labour_hours: lh, ...(txt(p.role, 40) ? { role: txt(p.role, 40) } : {}), ...(dd != null ? { deliver_days: Math.round(dd * 10) / 10 } : {}), inputs: i.xs });
   }
   const pr = r.product || {};
   const pname = txt(pr.name, 60);
@@ -80,9 +87,10 @@ export function normRecipe(r, { resolve = null } = {}) {
 
 /** The recipe as defs (`recipe:<id>`), on top of the catalog: what plannedTree expands. */
 function recipeCatalog(catalog, recipe) {
-  const toInput = (x) => (x.part ? { def: { repo: 'recipe', id: x.part }, units: x.units } : x.raw ? { def: { repo: 'raw', id: x.raw }, units: x.units } : { def: x.def, units: x.units });
+  const dd = (x) => ({ ...(x.deliver_days != null ? { deliver_days: x.deliver_days } : {}), ...(x.source_days != null ? { source_days: x.source_days } : {}), ...(x.supply ? { supply: x.supply } : {}) });
+  const toInput = (x) => (x.part ? { def: { repo: 'recipe', id: x.part }, units: x.units, ...dd(x) } : x.raw ? { def: { repo: 'raw', id: x.raw }, units: x.units, ...dd(x) } : { def: x.def, units: x.units, ...dd(x) });
   const own = new Map([['product', { id: 'recipe:product', repo: 'recipe', name: recipe.product.name, gsp: 'good', role: recipe.product.role, proposed: true, raw: { inputs: recipe.product.inputs.map(toInput), labour_hours: recipe.product.labour_hours } }],
-    ...recipe.parts.map(p => [p.id, { id: `recipe:${p.id}`, repo: 'recipe', name: p.name, gsp: 'good', role: p.role, proposed: true, raw: { inputs: p.inputs.map(toInput), labour_hours: p.labour_hours } }])]);
+    ...recipe.parts.map(p => [p.id, { id: `recipe:${p.id}`, repo: 'recipe', name: p.name, gsp: 'good', role: p.role, proposed: true, raw: { inputs: p.inputs.map(toInput), labour_hours: p.labour_hours, ...(p.deliver_days != null ? { deliver_days: p.deliver_days } : {}) } }])]);
   return {
     resolve(ref) {
       if (ref?.repo === 'recipe') return own.get(ref.id) || null;
@@ -117,8 +125,20 @@ function whoMakes(n, people, top) {
   return makers.length ? makers : people;
 }
 
-/** → { bars, start, end, days, promised_days, late_days, hours, workers, people: [{ name, role, hours, parts }], raw: [{def, name, units, proposed?}], parts, truncated, product, proposed? } or null */
-export function plannedTree(catalog, template, { shares = 1, start = null, party = null, hoursPerDay = 6, sourceDays = 2, maxParts = 120, recipe = null } = {}) {
+/** What someone holds now, by def id (from the fold's state): a catalog part on hand is brought ready-made, not made. */
+export function availableIn(S) {
+  const out = new Set();
+  for (const h of S?.holdings?.values?.() || []) if (h.def?.id && h.gsp !== 'promise' && [...(h.owners?.values?.() || [])].some(u => u > 0)) out.add(h.def.id);
+  return out;
+}
+
+/** deliverDays: a part made in another workshop (its makers' roles are not the next part's) travels that long to it, as the
+ *  parts of the bicycle chain come from different regions (user 2026-12-11: "leave a few days for delivering the parts");
+ *  the raw materials and ready parts travel from their supplier to the workshop too, after they are found (sourceDays).
+ *  available: the def ids someone holds (availableIn) — a catalog part on hand is brought ready-made; one nobody has is
+ *  made from its raw materials, a new part (user 2026-12-11: "in case a one-step product is not available").
+ *  → { bars, start, end, days, promised_days, late_days, hours, workers, people: [{ name, role, hours, parts }], raw: [{def, name, units, proposed?}], parts, truncated, product, proposed? } or null */
+export function plannedTree(catalog, template, { shares = 1, start = null, party = null, hoursPerDay = 6, sourceDays = 2, deliverDays = 2, maxParts = 120, recipe = null, available = null } = {}) {
   const t = template?.raw ? template : catalog.resolve(template);
   const cat = recipe ? recipeCatalog(catalog, recipe) : catalog;
   const product = recipe ? cat.resolve({ repo: 'recipe', id: 'product' }) : (t?.raw?.promise?.delivers ? catalog.resolve(t.raw.promise.delivers) : null);
@@ -127,17 +147,21 @@ export function plannedTree(catalog, template, { shares = 1, start = null, party
   const people = partyOf(roles, party || t?.raw?.party?.max_party);
   const perShare = recipe ? recipe.units_per_share : (Number(t?.raw?.promise?.units_per_share) || 1);
   let parts = 0, truncated = false;
-  const expand = (d, units, depth, path, seen) => {
+  const expand = (d, units, depth, path, seen, edgeDays, edgeSource, supply) => {
     parts++;
     const raw = d.raw || {}, inputs = Array.isArray(raw.inputs) ? raw.inputs : [];
-    const brought = depth > 1 && !inputs.length && d.repo !== 'recipe';   // a catalog item with no inputs is brought, not made by the party (the product itself is made)
-    const node = { part: path, def: d.id, repo: d.repo, name: d.name, gsp: d.gsp, role: d.role, proposed: !!d.proposed, units: Math.ceil(units - 1e-9), hours: brought ? 0 : (Number(raw.labour_hours) || 0) * units, depth, children: [] };
-    if (seen.has(d.id)) return node;   // a recipe that loops: stop there
+    // a catalog item with no inputs is brought, not made by the party (the product itself is made); so is a catalog part someone has
+    const ready = depth > 1 && d.repo !== 'recipe' && inputs.length > 0 && !!available?.has(d.id);
+    const brought = depth > 1 && d.repo !== 'recipe' && (!inputs.length || ready);
+    const node = { part: path, def: d.id, repo: d.repo, name: d.name, gsp: d.gsp, role: d.role, proposed: !!d.proposed, given: edgeDays ?? raw.deliver_days, src: edgeSource ?? null, supply: supply || null, ready,
+      fresh: !brought && inputs.length > 0 && (!!d.proposed || (!!available && d.repo !== 'recipe' && !available.has(d.id))),   // a new part: nobody has one yet
+      missing: !inputs.length && !d.proposed && !!available && !available.has(d.id), units: Math.ceil(units - 1e-9), hours: brought ? 0 : (Number(raw.labour_hours) || 0) * units, depth, children: [] };
+    if (seen.has(d.id) || brought) return node;   // a recipe that loops: stop there; a ready part is not taken apart
     for (const [i, x] of inputs.entries()) {
       if (parts >= maxParts) { truncated = true; break; }
       const c = cat.resolve(x.def);
       if (!c) continue;
-      node.children.push(expand(c, (Number(x.units) || 0) * units, depth + 1, `${path}.${i}`, new Set([...seen, d.id])));
+      node.children.push(expand(c, (Number(x.units) || 0) * units, depth + 1, `${path}.${i}`, new Set([...seen, d.id]), x.deliver_days, x.source_days, x.supply));
     }
     return node;
   };
@@ -148,17 +172,20 @@ export function plannedTree(catalog, template, { shares = 1, start = null, party
   const walk = (n, parent) => { n.parent = parent; all.push(n); n.children.forEach(c => walk(c, n)); };
   walk(root, null);
   const tail = new Map();
-  const tailOf = (n) => { if (!tail.has(n)) tail.set(n, (n.children.length || n.hours ? n.hours / hoursPerDay : sourceDays) + (n.parent ? tailOf(n.parent) : 0)); return tail.get(n); };
+  const tailOf = (n) => { if (!tail.has(n)) tail.set(n, (n.children.length || n.hours ? n.hours / hoursPerDay : (n.src ?? sourceDays)) + (n.parent ? (n.given ?? deliverDays) : 0) + (n.parent ? tailOf(n.parent) : 0)); return tail.get(n); };
+  const rolesOf = new Map(all.map(n => [n, new Set(whoMakes(n, people, n === root).map(p => p.role))]));
   const free = new Map(people.map(p => [p.name, 0])), work = new Map(people.map(p => [p.name, { hours: 0, parts: 0 }]));
   const organiser = people.find(p => ORGANISER.test(p.role));
   const done = new Set(), left = new Set(all);
   while (left.size) {
     const ready = [...left].filter(n => n.children.every(c => done.has(c)));
     const n = ready.sort((a, b) => tailOf(b) - tailOf(a))[0];
-    const at = Math.max(0, ...n.children.map(c => c.end));
+    const at = Math.max(0, ...n.children.map(c => c.arrive));
     if (!n.children.length && !n.hours) {                       // a raw material: brought
-      n.start = at; n.end = at + sourceDays; n.who = organiser ? [organiser.name] : [];
-      n.days = sourceDays;
+      const sd = n.src ?? sourceDays;   // the days to find or order it: the recipe input's own, else sourceDays
+      n.start = at; n.end = at + sd; n.who = organiser ? [organiser.name] : [];
+      n.days = sd;
+      if (n.parent) n.deliver = n.given != null ? n.given : deliverDays;   // from the supplier to the workshop
     } else if (!n.hours) {                                      // put together, no work hours given
       n.start = n.end = at; n.who = []; n.days = 0;
     } else {
@@ -174,7 +201,9 @@ export function plannedTree(catalog, template, { shares = 1, start = null, party
       n.end = Math.max(...team.map(p => Math.max(at, free.get(p.name)) + each));
       for (const p of team) { free.set(p.name, Math.max(at, free.get(p.name)) + each); const w = work.get(p.name); w.hours += n.hours / team.length; w.parts++; }
       n.who = team.map(p => p.name); n.days = Math.round((n.end - n.start) * 10) / 10;
+      if (n.parent) n.deliver = n.given != null ? n.given : team.some(p => rolesOf.get(n.parent).has(p.role)) ? 0 : deliverDays;   // the recipe's own days first
     }
+    n.arrive = n.end + (n.deliver || 0);
     done.add(n); left.delete(n);
   }
   const total = Math.ceil(root.end - 1e-9), promised = Number(t?.raw?.promise?.deliver_days) || null;
@@ -185,8 +214,8 @@ export function plannedTree(catalog, template, { shares = 1, start = null, party
   let hours = 0;
   for (const n of all) {
     hours += n.hours;
-    bars.push({ part: n.part, name: n.name, def: n.def, gsp: n.gsp, depth: n.depth, parent: n.parent ? n.parent.part : 'project', start: at(n.start), end: at(n.end), units: n.units, hours: Math.round(n.hours * 10) / 10, days: n.days, produced: n.children.length > 0, planned: true, who: n.who, ...(n.proposed ? { proposed: true } : {}) });
-    if (!n.children.length) { const r = raw.get(n.def) || raw.set(n.def, { def: n.def, name: n.name, units: 0, ...(n.proposed ? { proposed: true } : {}) }).get(n.def); r.units += n.units; }
+    bars.push({ part: n.part, name: n.name, def: n.def, gsp: n.gsp, depth: n.depth, parent: n.parent ? n.parent.part : 'project', start: at(n.start), end: at(n.end), units: n.units, hours: Math.round(n.hours * 10) / 10, days: n.days, produced: n.children.length > 0 || n.hours > 0, planned: true, who: n.who, ...(n.deliver ? { deliver_days: n.deliver, arrive: at(n.arrive) } : {}), ...(n.proposed ? { proposed: true } : {}), ...(n.fresh ? { new_part: true } : {}), ...(n.supply ? { supply: n.supply } : {}), ...(n.ready ? { ready: true } : {}), ...(n.missing ? { missing: true } : {}) });
+    if (!n.children.length && !n.hours) { const r = raw.get(n.def) || raw.set(n.def, { def: n.def, name: n.name, units: 0, ...(n.proposed ? { proposed: true } : {}) }).get(n.def); r.units += n.units; }
   }
   return { bars, hops: [], stages: [], start: at(0), end: at(Math.max(total, promised || 0)), days: total, promised_days: promised, late_days: promised ? Math.max(0, total - promised) : 0,
     hours: Math.round(hours * 10) / 10, workers: people.length, people: people.map(p => ({ name: p.name, role: p.role, hours: Math.round(work.get(p.name).hours * 10) / 10, parts: work.get(p.name).parts })),

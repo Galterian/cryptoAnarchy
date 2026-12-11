@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { liveValid } from './live.mjs';
-import { foldLedger, verifiedKeys, rememberVerified } from './economy.mjs';
+import { foldLedger, verifiedKeys, rememberVerified, shelfCan } from './economy.mjs';
 import { readPieceRepo } from './piece-sync.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { appendEvents, readAllEvents, lastEventOf, branchFor } from './hashgraph-store.mjs';
@@ -201,11 +201,23 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     if (!keySeed || !['swap', 'redeem', 'pickup'].includes(e.type) || !e.body?.station) return null;
     const { events, profiles: P, S } = state();
     if (S.pending_swaps?.get(e._hash || eventHash(e))?.status !== 'pending') return null;
-    const stations = [...new Set(events.filter(x => x.type === 'station_ack').map(x => x.author))].filter(id => id !== e.author && !reserved.has(id) && id !== selfId() && demoIdentity(id));
+    // the stations: who acked before, and every shelf that holds stock (user 2026-12-11: the eggs sat at stations that never acked)
+    const stations = [...new Set([...events.filter(x => x.type === 'station_ack' || x.type === 'station_stock').map(x => x.author), ...[...(S.stock?.values() || [])].flatMap(m => [...m.keys()])])].filter(id => id !== e.author && !reserved.has(id) && id !== selfId() && demoIdentity(id));
     const me = P.get(e.author), dist = (id) => { const h = P.get(id)?.home; return me?.home && h ? Math.hypot(h.lat - me.home.lat, h.lon - me.home.lon) : 9; };
-    const pick = e.body.station === 'any' ? stations.sort((a, b) => dist(a) - dist(b)) : stations.filter(id => id === e.body.station);
+    // 'any': the stations whose shelf holds the goods (or the same goods) first, then the nearest (user 2026-12-11)
+    const items = e.type === 'swap' ? [] : Array.isArray(e.body.items) ? e.body.items : [{ holding: e.body.holding, units: e.body.units }];
+    const serves = (id) => items.every(it => S.holdings.get(it.holding)?.obligation || shelfCan(S, it.holding, id, it.units));
+    const pick = e.body.station === 'any' ? stations.sort((a, b) => serves(b) - serves(a) || dist(a) - dist(b)) : stations.filter(id => id === e.body.station);
     const h = e._hash || eventHash(e);
-    let why = pick.length ? '' : 'no such station';
+    const who = (id) => P.get(id)?.handle || id.slice(0, 10);
+    let why = pick.length ? '' : !stations.length ? 'no demo station has acked anything yet'
+      : e.body.station === e.author ? "a station acks someone else's pack"
+      : `the station ${who(e.body.station)} is not a demo station (it is ${e.body.station === selfId() || e.body.station === identity.id ? 'me' : reserved.has(e.body.station) ? 'a played person' : 'not one that acks'}): it scans the QR itself — pick another station or any`;
+    const mine = items.every(it => (S.holdings.get(it.holding)?.owners.get(e.author) || 0) >= it.units);   // else the ack says: not enough units
+    if (e.body.station === 'any' && items.length && mine && pick.length && !serves(pick[0])) {   // no one shelf holds the whole pack: say where each is
+      const at = (it) => { const h = S.holdings.get(it.holding); const ids = stations.filter(id => shelfCan(S, it.holding, id, it.units)); return `${h?.title || 'a voucher'} ×${it.units}: ${ids.length ? ids.slice(0, 4).map(who).join(', ') : 'no station'}`; };
+      return { why: `no one station holds the whole pack — ${items.map(at).join(' · ')}. A pack is taken at one station: split it` };
+    }
     for (const st of pick.slice(0, 3)) {
       const r = sandboxSign(st, 'station_ack', { [e.type]: h }, { other_parent: h });
       if (r.applied) return { by: st, name: P.get(st)?.handle || st, event: r.event._hash };

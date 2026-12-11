@@ -18,11 +18,11 @@
 //   plan: { template, title, shares, days, asks: [{ def, name, units, value }], ask_value, share_value, fair, steps, fits, recipe?,
 //           needs: [{ what, kind, why }], questions: [string], assumptions: [string], why, events: [gsp_register body, offer body (holding: the register event's hash, filled in on signing)] }
 import { askJson } from './llm.mjs';
-import { normRecipe, plannedTree, RECIPE_LIMITS } from './project-tree.mjs';
+import { normRecipe, plannedTree, availableIn, RECIPE_LIMITS } from './project-tree.mjs';
 
 export const NEED_KINDS = ['material', 'tool', 'skill', 'people', 'permission', 'place', 'information', 'catalog'];
 
-const INPUTS = { type: 'array', maxItems: RECIPE_LIMITS.inputs, items: { type: 'object', required: ['use', 'units'], properties: { use: { type: 'string', description: 'a part id (p1 …), a catalog id from the list, or the short name of a raw material the list lacks' }, units: { type: 'number', description: 'per one unit of what it goes into' } } } };
+const INPUTS = { type: 'array', maxItems: RECIPE_LIMITS.inputs, items: { type: 'object', required: ['use', 'units'], properties: { use: { type: 'string', description: 'a part id (p1 …), a catalog id from the list, or the short name of a raw material the list lacks' }, units: { type: 'number', description: 'per one unit of what it goes into' }, deliver_days: { type: 'number', description: 'days it travels from its supplier or workshop to where it is used (0 on the spot)' }, source_days: { type: 'number', description: 'a raw material: days to find or order it (2 when not said)' } } } };
 
 export const PLAN_SCHEMA = {
   type: 'object', required: ['template', 'title', 'shares', 'asks', 'steps'],
@@ -46,7 +46,7 @@ export const PLAN_SCHEMA = {
         product: { type: 'object', required: ['name', 'inputs'], properties: { name: { type: 'string', maxLength: 60 }, unit: { type: 'string', maxLength: 20 }, labour_hours: { type: 'number', description: 'assembly hours per unit' }, role: { type: 'string' }, inputs: INPUTS } },
         units_per_share: { type: 'integer', minimum: 1, maximum: 100 },
         roles: { type: 'array', maxItems: RECIPE_LIMITS.roles, items: { type: 'object', required: ['role', 'count'], properties: { role: { type: 'string', maxLength: 40 }, count: { type: 'integer', minimum: 1, maximum: 20 } } } },
-        parts: { type: 'array', maxItems: RECIPE_LIMITS.parts, items: { type: 'object', required: ['id', 'name', 'inputs'], properties: { id: { type: 'string', description: 'p1, p2 …' }, name: { type: 'string', maxLength: 60 }, labour_hours: { type: 'number', description: 'work hours per unit' }, role: { type: 'string', description: 'one of roles' }, inputs: INPUTS } } },
+        parts: { type: 'array', maxItems: RECIPE_LIMITS.parts, items: { type: 'object', required: ['id', 'name', 'inputs'], properties: { id: { type: 'string', description: 'p1, p2 …' }, name: { type: 'string', maxLength: 60 }, labour_hours: { type: 'number', description: 'work hours per unit' }, role: { type: 'string', description: 'one of roles' }, deliver_days: { type: 'number', description: 'days it travels to where it is used: 0 in the same workshop, more from another town or region' }, inputs: INPUTS } } },
       } },
   },
 };
@@ -62,7 +62,11 @@ list), and under questions what you would ask the person to plan it better.
 Each template delivers one product. If none delivers what the idea makes, still pick the nearest template (it carries
 the shares), set fits to false and give recipe: the product the idea makes, its parts down to raw materials (inputs per
 unit: a part id, a catalog id from the list, or the short name of a raw material the list lacks), the work hours per
-unit of each part, and the roles of the people who make them (each part names its role). Answer as JSON.`;
+unit of each part, the roles of the people who make them (each part names its role), and the days each part and each
+input travels to where it is used (deliver_days: 0 in the same workshop, 1–3 from another town, more from another
+region) — the raw materials too, from their supplier to the workshop: they are ordered in advance, and the plan leaves
+those days between the phases, as a supply chain does. A part the list does not offer, or that nobody has yet (marked
+"nobody has it"), is a new part of the recipe, made from its own raw materials. Answer as JSON.`;
 
 const WORK = 'svc_project_work_hour';
 const gl = (minor) => `${(minor / 100).toFixed(2)} gL`;
@@ -76,30 +80,45 @@ const byId = (catalog, id) => catalog.list().find(d => d.id === id) || null;
 
 /** The prompt: the templates, the defs a share may ask for (with their measure), the person's idea. */
 export function planContext({ S, catalog, text = '', maxDefs = 70 }) {
+  const have = S?.holdings ? availableIn(S) : null;
   const T = templates(catalog).map(t => `${t.id}: ${t.name} — ${t.raw?.goal || ''} (a share ≈ ${gl(shareValue(t))}; delivers ${t.raw?.promise?.delivers?.id || '—'} ×${t.raw?.promise?.units_per_share || 1} per share; ${t.raw?.funding?.min_backers || 1}..${t.raw?.party?.max_party || 20} backers)`);
   const defs = catalog.list().filter(d => (d.repo === 'goods' || d.id === WORK || d.repo === 'industry') && d.gsp !== 'promise')
     .sort((a, b) => (b.id === WORK) - (a.id === WORK) || a.id.localeCompare(b.id)).slice(0, maxDefs)
-    .map(d => `${d.id} (${d.name}, ≈ ${gl(valueOf(S, d))} per ${d.unit || 'unit'})`);
+    .map(d => `${d.id} (${d.name}, ≈ ${gl(valueOf(S, d))} per ${d.unit || 'unit'}${have && d.id !== WORK ? (have.has(d.id) ? ', someone has it' : ', nobody has it') : ''})`);
   return `Project templates:\n${T.join('\n')}\n\nWhat a share may ask for:\n${defs.join('\n')}\n\nThe person's idea: ${text || '(none: suggest a useful local project)'}`;
 }
 
 /** The steps a recipe takes, in the order of its schedule (user 2026-12-11: "does not create the products required from
  *  raw materials and does not create the raw materials if they are missing as steps"): bring the raw materials, find or
  *  make the ones the catalog lacks, make each part — who, which days — and assemble the product. */
-export function stepsOf(catalog, t, recipe, shares) {
-  const tree = plannedTree(catalog, t, { shares, recipe });
+export function stepsOf(catalog, t, recipe, shares, available = null) {
+  const tree = plannedTree(catalog, t, { shares, recipe, available });
   if (!tree) return [];
-  const d = (iso) => Date.parse(iso) / 864e5, span = (b) => `day ${Math.floor(d(b.start)) + 1}${Math.ceil(d(b.end)) > Math.floor(d(b.start)) + 1 ? `–${Math.ceil(d(b.end))}` : ''}`;
+  const d = (iso) => Date.parse(iso) / 864e5, span = (b) => `Day ${Math.floor(d(b.start)) + 1}${Math.ceil(d(b.end)) > Math.floor(d(b.start)) + 1 ? `–${Math.ceil(d(b.end))}` : ''}`;
+  const few = (xs, n = 4) => (xs.length > n ? `${xs.slice(0, n).join(', ')} +${xs.length - n} more` : xs.join(', '));
+  const who = (b) => (b.who?.length ? ` — ${b.who.length > 2 ? `${b.who.length} people` : b.who.join(', ')}` : '');
   const bars = tree.bars.filter(b => !b.project);
   const raws = bars.filter(b => !b.produced), made = bars.filter(b => b.produced).sort((a, b) => d(a.start) - d(b.start) || d(a.end) - d(b.end));
-  const sum = (xs) => { const m = new Map(); for (const b of xs) m.set(b.name, (m.get(b.name) || 0) + b.units); return [...m].map(([n, u]) => `${n} ×${u}`).join(', '); };
-  const out = [];
-  const known = raws.filter(b => !b.proposed), lacking = raws.filter(b => b.proposed);
+  const sum = (xs) => { const m = new Map(); for (const b of xs) m.set(b.name, (m.get(b.name) || 0) + b.units); return few([...m].map(([n, u]) => `${n} ×${u}`)); };
+  const out = [], at = [];
+  const known = raws.filter(b => !b.proposed && !b.missing && !b.ready), lacking = raws.filter(b => b.proposed || b.missing), ready = raws.filter(b => b.ready);
   const org = tree.people.find(p => /organi[sz]|coordinat|lead|manag/i.test(p.role))?.name;
-  if (known.length) out.push(`Bring the raw materials: ${sum(known)}${org ? ` — ${org}` : ''}, ${span(known[0])}`);
-  if (lacking.length) out.push(`Find or make what the catalog lacks: ${sum(lacking)}${org ? ` — ${org}` : ''}, ${span(lacking[0])}`);
-  for (const b of made) out.push(`${b.depth === 1 ? 'Assemble' : 'Make'} ${b.name} ×${b.units}${b.who?.length ? ` — ${b.who.join(', ')}` : ''}, ${span(b)}`);
-  return out.map(s => s.slice(0, 160));
+  const all = (xs) => ({ start: xs.reduce((a, b) => (b.start < a ? b.start : a), xs[0].start), end: xs.reduce((a, b) => (b.end > a ? b.end : a), xs[0].end) });
+  if (known.length) out.push(`${span(all(known))} · Bring the raw materials: ${sum(known)}${org ? ` — ${org}` : ''}`);
+  if (lacking.length) out.push(`${span(all(lacking))} · Find or make what the catalog lacks: ${sum(lacking)}${org ? ` — ${org}` : ''}`);
+  if (ready.length) out.push(`${span(all(ready))} · Get the ready parts someone has: ${sum(ready)}${org ? ` — ${org}` : ''}`);
+  for (const b of made) { out.push(`${span(b)} · ${b.depth === 1 ? 'Assemble' : 'Make'} ${b.name} ×${b.units}${who(b)}`); at.push(d(b.start)); }
+  // the days a part travels to its next maker, one step per arrival (user 2026-12-11: "leave a few days for delivering")
+  const trips = new Map();
+  for (const b of made.filter(b => b.deliver_days)) { const to = tree.bars.find(x => x.part === b.parent), k = `${b.parent}|${span({ start: b.end, end: b.arrive })}`; const g = trips.get(k) || trips.set(k, { to, s: b.end, e: b.arrive, xs: [] }).get(k); g.xs.push(b); }
+  // the materials, from their suppliers to the workshops: one step per arrival
+  const mats = new Map();
+  for (const b of raws.filter(b => b.deliver_days)) { const k = span({ start: b.end, end: b.arrive }); const g = mats.get(k) || mats.set(k, { s: b.end, e: b.arrive, xs: [] }).get(k); g.xs.push(b); }
+  for (const g of mats.values()) { out.push(`${span({ start: g.s, end: g.e })} · Deliver the materials to the workshops: ${sum(g.xs)}`); at.push(d(g.s) + 1e-6); }
+  for (const g of trips.values()) { out.push(`${span({ start: g.s, end: g.e })} · Deliver ${few(g.xs.map(b => `${b.name} ×${b.units}`), 3)} to ${g.to?.who?.length ? (g.to.who.length > 2 ? `the ${g.to.who.length} people making ${g.to.name}` : g.to.who.join(', ')) : g.to?.name || 'the assembly'}`); at.push(d(g.s) + 1e-6); }
+  const first = out.length - at.length, order = at.map((s, i) => i).sort((a, b) => at[a] - at[b]);
+  out.splice(first, at.length, ...order.map(i => out[first + i]));
+  return out.map(s => (s.length > 160 ? `${s.slice(0, 159)}…` : s));
 }
 
 /** Check a raw plan (from the 8B or the template) and make it signable. → { plan, problems } */
@@ -151,7 +170,8 @@ export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
     const words = (s) => key(s).split(' ').map(w => w.replace(/(es|s)$/, ''));
     const findDef = (u) => byId(catalog, u) || goods.find(d => key(d.name) === key(u)) || goods.find(d => { const a = words(d.name), b = words(u); return b.length && b.every((w, i) => a[i] === w); }) || null;
     const conv = (xs, self) => (Array.isArray(xs) ? xs : []).map(x => { const u = String(x?.use ?? x?.part ?? x?.def?.id ?? x?.raw ?? '').trim(); const pid = findPart(u); const d = pid ? null : findDef(u);
-      return pid && pid !== self ? { part: pid, units: x.units } : d && d.gsp !== 'promise' ? { def: { repo: d.repo, id: d.id }, units: x.units } : { raw: u, units: x.units }; }).filter(x => x.raw !== '');
+      const dd = { ...(x?.deliver_days != null ? { deliver_days: x.deliver_days } : {}), ...(x?.source_days != null ? { source_days: x.source_days } : {}), ...(x?.supply ? { supply: String(x.supply).slice(0, 40) } : {}) };
+      return pid && pid !== self ? { part: pid, units: x.units, ...dd } : d && d.gsp !== 'promise' ? { def: { repo: d.repo, id: d.id }, units: x.units, ...dd } : { raw: u, units: x.units, ...dd }; }).filter(x => x.raw !== '');
     const product = { ...(r0.product || {}), inputs: conv(r0.product?.inputs) };
     const parts = parts0.map(p => ({ ...p, inputs: conv(p?.inputs, p.id) }));
     // a part nothing is made of goes into the product; work hours not given: 1 h per unit
@@ -167,7 +187,7 @@ export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
       recipe = r.recipe;
       const lacks = new Set([recipe.product, ...recipe.parts].flatMap(p => p.inputs.filter(x => x.raw).map(x => x.raw)));
       needs.unshift(...[...lacks].map(m => ({ what: m, kind: 'material', why: `the recipe of ${recipe.product.name} needs it; the catalog has no such item yet` })));
-      recipeSteps = stepsOf(catalog, t, recipe, shares);
+      recipeSteps = stepsOf(catalog, t, recipe, shares, S?.holdings ? availableIn(S) : null);
     }
   }
   const fits = raw.fits === false || recipe ? false : raw.fits === true ? true : null;
@@ -228,15 +248,40 @@ const RECIPE_ONLY = { type: 'object', required: ['recipe'], properties: { recipe
 const SYSTEM_RECIPE = `You break a product down for a community workshop in a barter economy. Give the recipe of the product the
 person's idea makes: its parts down to raw materials (inputs per unit: a part id p1 …, a catalog id from the list, or the
 short name of a raw material the list lacks), the work hours per unit of each part, and the roles of the people who make
-them (each part names its role; roles with how many people). Answer as JSON.`;
+them (each part names its role; roles with how many people), and the days each part and each input travels to where it
+is used (deliver_days: 0 in the same workshop, 1–3 from another town, more from another region) — the raw materials
+too, ordered in advance and delivered from their supplier to the workshop. A part the list does not offer, or that
+nobody has yet (marked "nobody has it"), is a new part of the recipe, made from its own raw materials. Answer as JSON.`;
 
-export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl, onText = null } = {}) {
+/** A draft plan (as edited on the page) in the 8B's own words, for it to revise (user 2026-12-11: "make a draft plan, so I
+ *  may put additional remarks to 8B to update the plan"): ids for the asks, "use" strings in the recipe, and only the steps
+ *  the 8B wrote — the "Day N" steps are worked out again from the recipe. */
+export function draftFor8B(d) {
+  const nr = d?.recipe ? normRecipe(d.recipe).recipe : null;
+  const use = (x) => ({ use: x.part || x.def?.id || x.raw, units: x.units, ...(x.deliver_days != null ? { deliver_days: x.deliver_days } : {}), ...(x.source_days != null ? { source_days: x.source_days } : {}), ...(x.supply ? { supply: x.supply } : {}) });
+  const recipe = nr ? { ...nr, product: { ...nr.product, inputs: nr.product.inputs.map(use) }, parts: nr.parts.map(p => ({ ...p, inputs: p.inputs.map(use) })) } : null;
+  const s = (x, n) => String(x ?? '').slice(0, n);
+  return {
+    template: s(d?.template?.id || d?.template, 60), title: s(d?.title, 80), shares: Number(d?.shares) || 1, days: Number(d?.days) || 30,
+    asks: (Array.isArray(d?.asks) ? d.asks : []).slice(0, 6).map(a => ({ def: s(a?.def?.id || a?.def, 60), units: Number(a?.units) || 1 })),
+    steps: (Array.isArray(d?.steps) ? d.steps : []).map(x => s(x, 160)).filter(x => x && !/^Day \d/.test(x)).slice(0, 8),
+    needs: (Array.isArray(d?.needs) ? d.needs : []).slice(0, 10).map(n => ({ what: s(n?.what, 120), kind: s(n?.kind, 20) })),
+    ...(d?.fits === false || recipe ? { fits: false } : {}), ...(recipe ? { recipe } : {}),
+  };
+}
+
+export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl, onText = null, draft = null, remarks = '' } = {}) {
   const t0 = Date.now();
   const tolerance = (Number(S?.rules?.trade?.barter_tolerance_pct) || 15) / 100;
   const fallback = (error) => { const raw = templatePlan({ catalog, text }); const v = raw ? validatePlan(raw, { S, catalog, tolerance }) : { plan: null, problems: ['no project templates in the catalog'] }; return { source: 'template', ...v, ms: Date.now() - t0, ...(error ? { llm_error: error } : {}) }; };
   if (!cfg?.url) return fallback('no 8B configured');
-  const r = await askJson(cfg, { system: SYSTEM, user: planContext({ S, catalog, text }), schema: PLAN_SCHEMA, name: 'project_plan', maxTokens: 2600, onText, ...(fetchImpl ? { fetchImpl } : {}) });
-  if (r.error) return fallback(`8B: ${r.error}`);
+  const was = draft ? draftFor8B(draft) : null;
+  const user = was ? `${planContext({ S, catalog, text })}\n\nThe draft plan so far (JSON; its "Day N" steps are worked out from the recipe, so they are left out):\n${JSON.stringify(was)}\n\nThe person's remarks on the draft:\n${String(remarks || '').slice(0, 1200) || '(none)'}\n\nRevise the draft by the remarks: keep what they do not change, change what they ask (the recipe too: its parts, roles, work hours and deliver_days), and answer with the whole revised plan.`
+    : planContext({ S, catalog, text });
+  const r = await askJson(cfg, { system: SYSTEM, user, schema: PLAN_SCHEMA, name: 'project_plan', maxTokens: 2600, onText, ...(fetchImpl ? { fetchImpl } : {}) });
+  if (r.error) return was ? { source: '8b', plan: null, problems: [`8B: ${r.error} — the draft is as it was`], llm_error: r.error, ms: Date.now() - t0 } : fallback(`8B: ${r.error}`);
+  // revised without a word on the recipe: the draft's recipe stays
+  if (was?.recipe && r.json && !r.json.recipe && r.json.fits !== true) r.json = { ...r.json, fits: false, recipe: was.recipe };
   const v = validatePlan(r.json, { S, catalog, tolerance });
   if (!v.plan) {
     // an unknown template: keep what the 8B worked out (title, steps, asks, needs, questions) on the template nearest the idea
@@ -247,7 +292,7 @@ export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl
   }
   // the 8B planned on a template that does not make it and gave no recipe: ask it once more, for the recipe only
   const tpl = templates(catalog).find(x => x.id === v.plan.template.id);
-  if (!v.plan.recipe && text && !templateFits(catalog, tpl, text)) {
+  if (!v.plan.recipe && !was?.recipe && text && !templateFits(catalog, tpl, text)) {
     const r2 = await askJson(cfg, { system: SYSTEM_RECIPE, user: `${planContext({ S, catalog, text })}\n\nThe templates do not make it (the nearest, ${tpl.name}, makes ${v.plan.delivers?.id || 'something else'}): give the recipe of what the idea makes.`, schema: RECIPE_ONLY, name: 'project_recipe', maxTokens: 1600, onText, ...(fetchImpl ? { fetchImpl } : {}) });
     const v2 = !r2.error && r2.json?.recipe ? validatePlan({ ...r.json, fits: false, recipe: r2.json.recipe }, { S, catalog, tolerance }) : null;
     if (v2?.plan?.recipe) return { source: '8b', via: r.via, ...v2, problems: [...v2.problems, `${tpl.name} does not make it: the 8B drafted its own recipe`], ms: Date.now() - t0 };

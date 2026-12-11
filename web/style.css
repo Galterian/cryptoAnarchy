@@ -301,6 +301,23 @@ dialog.actdlg #actPanel { margin: 6px 0 0; }
 .planflow .pf.in, .planflow .pf.out { border-style: dashed; }
 .planflow .pf.empty { opacity: .7; }
 .planflow .pfa { align-self: center; opacity: .6; }
+.planflow .pfcol { display: flex; flex-direction: column; gap: 4px; flex: 0 1 170px; padding: 4px; border-left: 2px solid rgba(224,180,76,.45); border-radius: 4px; background: rgba(224,180,76,.04); }
+.planflow .pfcol > .pf { flex: 0 0 auto; }
+.pbchart [data-pbox] { cursor: grab; touch-action: none; }
+.pbchart .pbsize { cursor: ew-resize; }
+.pbchart .pbadd { cursor: pointer; opacity: .75; transition: opacity .12s; }
+.pbchart [data-pbox]:hover .pbadd { opacity: 1; }
+.pbchart .pbadd:hover rect { fill: #3a3a36; }
+.pbchart .pbhit { cursor: move; }
+@media (hover: none) { .pbchart .pbadd { opacity: 1; } }
+.pbchart .pbend { cursor: move; }
+.pbchart .pbend:hover { fill: #f0a030; }
+dialog.pbedit { max-width: 480px; }
+dialog.pbedit textarea { width: 100%; }
+.pbsign { margin: 6px 0; padding: 6px 8px; border: 1px solid rgba(224,180,76,.7); border-radius: 6px; background: rgba(224,180,76,.1); font-size: 13px; }
+.pbchart [data-pbox].dragging { cursor: grabbing; opacity: .8; }
+.planned .chainbox { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 8px; }
+.planflow .pfcolh { font-size: 11px; color: var(--ink-3, #8f8e86); }
 
 /* on demand (user 2026-12-09: "open on demand info … single page application … more compact", the phone the same) */
 details.panel.fold { padding: 8px 14px; }

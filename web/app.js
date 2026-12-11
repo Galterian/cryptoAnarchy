@@ -298,24 +298,25 @@ async function boot() {
 function setupNewProject() {
   const out = $('#npOut'), form = $('#npForm');
   const T = S.catalog.filter(d => d.repo === 'projects' && d.gsp === 'promise');
-  const ask = async (noLlm) => {
-    out.className = 'small muted'; out.textContent = noLlm ? 'planning…' : 'the 8B is planning… (up to a few minutes on the OCI gate)';
+  let last = null;   // the draft on the page: revised by the remarks, and back when a revision fails
+  const ask = async (noLlm, rev = null) => {
+    out.className = 'small muted'; out.textContent = noLlm ? 'planning…' : rev ? 'the 8B is revising the draft…' : 'the 8B is planning… (up to a few minutes on the OCI gate)';
     form.innerHTML = '';
     // the button shows it is working until the plan is in (user 2026-12-09: "in progress state toggled once clicked")
-    const btn = noLlm ? $('#npTpl') : $('#npPlan'), label = btn.textContent;
+    const btn = noLlm ? $('#npTpl') : $('#npPlan'), label = btn.textContent;   // (the revise button goes with the form)
     $('#npPlan').disabled = $('#npTpl').disabled = true;
     btn.classList.add('busy'); btn.textContent = noLlm ? 'planning…' : '⏳ the 8B is planning…';
     const restore = () => { btn.classList.remove('busy'); btn.textContent = label; $('#npPlan').disabled = $('#npTpl').disabled = false; };
-    const t0 = Date.now(), tick = noLlm ? null : setInterval(() => { out.textContent = `the 8B is planning… ${Math.round((Date.now() - t0) / 1000)} s (the OCI gate takes minutes; up to 30)`; }, 1000);
+    const t0 = Date.now(), tick = noLlm ? null : setInterval(() => { out.textContent = `the 8B is ${rev ? 'revising the draft' : 'planning'}… ${Math.round((Date.now() - t0) / 1000)} s (the OCI gate takes minutes; up to 30)`; }, 1000);
     try {
-      const body = { text: $('#npIdea').value.trim(), ...(noLlm ? { no_llm: true } : {}) };
+      const body = { text: $('#npIdea').value.trim(), ...(noLlm ? { no_llm: true } : {}), ...(rev ? { draft: rev.draft, remarks: rev.remarks } : {}) };
       const r = noLlm ? await post('project-plan', body) : await postStream('project-plan', body, (pj) => {
         const rc = pj?.recipe && typeof pj.recipe === 'object' ? [pj.recipe.product?.name ? `${pj.recipe.product.name} — made of:` : null, ...(Array.isArray(pj.recipe.parts) ? pj.recipe.parts : []).map(x => x && `${x.name || x.id || '…'}${x.role ? ` (${x.role})` : ''}${x.labour_hours ? ` · ${x.labour_hours} h each` : ''}`)].filter(Boolean) : [];
         form.innerHTML = liveView({ ...pj, recipe_lines: rc }, [['title', 'title'], ['template', 'template'], ['recipe_lines', 'its own recipe (no template makes it)'], ['steps', 'the plan'], ['needs', 'it needs'], ['assumptions', 'it assumed'], ['questions', 'it asks you'], ['asks', 'each backer brings']]);
       });
-      if (!r.plan) { out.className = 'small err'; out.textContent = (r.problems || []).join('; ') || 'no plan'; return; }
+      if (!r.plan) { out.className = 'small err'; out.textContent = (r.problems || []).join('; ') || 'no plan'; if (rev && last) drawPlan(last.p, last.problems, rev.remarks); return; }
       out.className = 'small muted';
-      out.textContent = r.plan.recipe ? `the 8B's plan with its own recipe for ${r.plan.recipe.product.name} — no template makes it; ${r.plan.template.name} carries only the shares (${Math.round(r.ms / 1000)} s)` : r.source === '8b+template' ? `the 8B's plan on the nearest template, checked (${Math.round(r.ms / 1000)} s)` : r.source === '8b' ? `the 8B's plan, checked (${Math.round(r.ms / 1000)} s)` : `the template's plan${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
+      out.textContent = rev ? `the draft, revised by the 8B by your remarks — check it, add more remarks, or start it (${Math.round(r.ms / 1000)} s)` : r.plan.recipe ? `the 8B's plan with its own recipe for ${r.plan.recipe.product.name} — no template makes it; ${r.plan.template.name} carries only the shares (${Math.round(r.ms / 1000)} s)` : r.source === '8b+template' ? `the 8B's plan on the nearest template, checked (${Math.round(r.ms / 1000)} s)` : r.source === '8b' ? `the 8B's plan, checked (${Math.round(r.ms / 1000)} s)` : `the template's plan${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
       if (noLlm) {
         const words = $('#npIdea').value.toLowerCase().split(/[^a-zа-я0-9]+/).filter(x => x.length > 2);
         const score = (x) => words.filter(w => `${x.name} ${x.goal}`.toLowerCase().includes(w)).length;
@@ -327,10 +328,12 @@ function setupNewProject() {
     } catch (e) {
       out.className = 'small err';
       out.textContent = /failed to fetch|networkerror|load failed/i.test(e.message) ? `lost the connection to this node after ${Math.round((Date.now() - t0) / 1000)} s — is it still running? (the template's plan answers at once)` : e.message;
+      if (rev && last) drawPlan(last.p, last.problems, rev.remarks);
     } finally { if (tick) clearInterval(tick); restore(); }
   };
-  const drawPlan = (p, problems) => {
-    form.innerHTML = `<div class="kv">
+  const drawPlan = (p, problems, remarks = '') => {
+    last = { p, problems };
+    form.innerHTML = `<div class="small muted">📝 a draft — nothing is signed until <b>Start the project</b>. Edit it here, or tell the 8B what to change below.</div><div class="kv">
       <span class="k">template</span><div><select name="np_t">${T.map(t => `<option value="${esc(t.id)}" ${t.id === p.template.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}${(S.savedTpl || []).length ? `<optgroup label="from finished projects">${S.savedTpl.map(x => `<option value="${esc(x.id)}">${esc(x.name)} — ${x.delivered ? 'delivered' : 'all steps done'} ${day(x.done_at)}</option>`).join('')}</optgroup>` : ''}</select> <span id="npTplNote" class="muted small"></span></div>
       <span class="k">title</span><input name="np_title" value="${esc(p.title)}" maxlength="80">
       <span class="k">backers (shares)</span><input name="np_shares" value="${p.shares}" size="4" inputmode="numeric">
@@ -347,7 +350,10 @@ function setupNewProject() {
     <h4>What it needs in addition <span class="muted small">one per line — kind: what (material, tool, skill, people, permission, place, information)</span></h4>
     <textarea name="np_needs" rows="3" class="wide">${esc((p.needs || []).map(n => `${n.kind}: ${n.what}`).join('\n'))}</textarea>
     ${p.assumptions?.length ? `<h4>It assumed</h4><ul class="small muted">${p.assumptions.map(a => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}
-    ${p.questions?.length ? `<h4>It asks you</h4><div class="small">${p.questions.map((q, i) => `<label class="wide">${esc(q)} <input data-npq="${i}" placeholder="my answer"></label>`).join('')}<div class="row"><button type="button" class="small" id="npReplan">answer &amp; plan again (8B)</button></div></div>` : ''}
+    ${p.questions?.length ? `<h4>It asks you</h4><div class="small">${p.questions.map((q, i) => `<label class="wide">${esc(q)} <input data-npq="${i}" placeholder="my answer"></label>`).join('')}</div>` : ''}
+    <h4>Remarks for the 8B <span class="muted small">what to change — it revises this draft (with your edits above) and keeps the rest</span></h4>
+    <textarea name="np_remarks" rows="3" class="wide" placeholder="e.g. the decks come from a workshop in Plovdiv, 5 days away · two woodworkers, not one · no paint, the boards stay natural · 20 backers">${esc(remarks)}</textarea>
+    <div class="row"><button type="button" id="npRevise">✨ update the draft (8B)</button> <span class="small muted">${p.questions?.length ? 'your answers above go with the remarks' : ''}</span></div>
     ${problems.length ? `<div class="small">checked: ${problems.map(esc).join(' · ')}</div>` : ''}
     <div class="row"><button id="npStart">Start the project</button> <span id="npRes" class="small"></span></div>`;
     const box = $('[data-rows="np_want"] .rowbox', form);
@@ -370,22 +376,37 @@ function setupNewProject() {
       $('#npTplNote').textContent = sv ? `the plan of “${sv.name}”, finished ${day(sv.done_at)}` : `${t.raw?.milestones?.length ? 'its milestones loaded' : 'no milestones in this template'}${t.raw?.goal ? ` — ${t.raw.goal}` : ''}`;
     };
     // the supply chain it stands for, from the catalog's recipes (user 2026-12-09): redrawn with the template and the shares
-    const drawTree = async () => {
+    const hist = [];   // the recipes before each schedule change, for undo
+    const drawTree = async (edited) => {
       const v = $('[name=np_t]', form).value, sv = (S.savedTpl || []).find(x => x.id === v), tid = sv ? sv.base.id : v;
       const shares = Math.max(1, Number($('[name=np_shares]', form).value) || 1);
       const recipe = p.recipe && $('[name=np_recipe]', form)?.checked ? p.recipe : null;
       const r = await (recipe ? post('project-tree', { template: tid, shares, recipe }) : api(`project-tree?template=${encodeURIComponent(tid)}&shares=${shares}`)).catch(e => ({ error: e.message }));
-      $('#npTree').innerHTML = plannedHtml(r, { open: true });
+      if (edited === true && r.error && hist.length) { p.recipe = hist.pop(); alert(`the recipe: ${r.error}`); return drawTree(true); }
+      if (edited === true && r.steps) {   // the plan's "Day" steps follow the new schedule; the other steps stay where they are
+        const ta = $('[name=np_steps]', form), keep = ta.value.split('\n').map(x => x.trim()).filter(x => x && !/^Day \d/.test(x));
+        ta.value = [...keep.slice(0, 1), ...r.steps, ...keep.slice(1)].slice(0, 16).join('\n');
+      }
+      const ed = recipe && !r.error ? { recipe, onRecipe: (rc) => { hist.push(p.recipe); p.recipe = rc; return drawTree(true); }, undo: hist.length ? () => { p.recipe = hist.pop(); drawTree(true); } : null } : null;
+      $('#npTree').innerHTML = plannedHtml(r, { open: true, edit: ed, why: p.recipe ? 'tick “the 8B\'s own recipe” above to change them' : 'this plan is the template\'s, from the catalog — plan with the 8B for a recipe of its own' });
     };
     $('[name=np_t]', form).onchange = (ev) => { loadTpl(ev.target.value); drawTree(); };
     $('[name=np_shares]', form).addEventListener('change', drawTree);
     if ($('[name=np_recipe]', form)) $('[name=np_recipe]', form).onchange = drawTree;
     if (p.loadTemplate) loadTpl(p.loadTemplate);
     drawTree();
-    if ($('#npReplan', form)) $('#npReplan', form).onclick = () => {
-      const qa = p.questions.map((q, i) => [q, $(`[data-npq="${i}"]`, form).value.trim()]).filter(([, a]) => a);
-      if (qa.length) $('#npIdea').value = `${$('#npIdea').value.trim()}\n${qa.map(([q, a]) => `${q} — ${a}`).join('\n')}`.trim();
-      ask(false);
+    // the draft as it is on the page, with the remarks and the answers, to the 8B
+    $('#npRevise', form).onclick = () => {
+      const qa = (p.questions || []).map((q, i) => [q, $(`[data-npq="${i}"]`, form)?.value.trim()]).filter(([, a]) => a);
+      const remarks = [$('[name=np_remarks]', form).value.trim(), ...qa.map(([q, a]) => `${q} — ${a}`)].filter(Boolean).join('\n');
+      if (!remarks) { $('[name=np_remarks]', form).focus(); $('[name=np_remarks]', form).placeholder = 'write what the 8B should change first'; return; }
+      const tv = $('[name=np_t]', form).value, sv = (S.savedTpl || []).find(x => x.id === tv);
+      const draft = { template: sv ? sv.base.id : tv, title: $('[name=np_title]', form).value.trim(), shares: Number($('[name=np_shares]', form).value) || p.shares, days: Number($('[name=np_days]', form).value) || p.days,
+        asks: $$('.rowpair', box).map(r => ({ def: r.querySelector('[data-r=def]').value.split('/')[1], units: Number(r.querySelector('[data-r=units]').value) })).filter(x => x.def && x.units > 0),
+        steps: $('[name=np_steps]', form).value.split('\n').map(x => x.trim()).filter(Boolean),
+        needs: $('[name=np_needs]', form).value.split('\n').map(x => x.trim()).filter(Boolean).map(x => { const m = /^([a-z_]{1,20})\s*:\s*(.+)$/i.exec(x); return m ? { kind: m[1].toLowerCase(), what: m[2] } : { kind: 'information', what: x }; }),
+        fits: p.fits, ...(p.recipe && $('[name=np_recipe]', form)?.checked ? { recipe: p.recipe } : {}) };
+      ask(false, { draft, remarks });
     };
     $('#npStart').onclick = async () => {
       const tv = $('[name=np_t]', form).value, sv = (S.savedTpl || []).find(x => x.id === tv);
@@ -444,20 +465,27 @@ function planFlow(t) {
   const brought = new Map();
   for (const b of t.backed || []) for (const l of b.legs) { const k = l.def || l.name; const x = brought.get(k) || brought.set(k, { name: l.name, units: 0, from: new Set(), holding: l.holding }).get(k); x.units += l.units; x.from.add(b.name || b.id); }
   const inBox = brought.size ? `<div class="pf in"><div class="pfh">brought by ${(t.backed || []).length} backer${t.backed.length === 1 ? '' : 's'}</div>${[...brought.values()].map(x => `<div><a class="trace" data-tree="${esc(x.holding)}">${esc(x.name)}</a> ×${x.units}</div>`).join('')}</div>` : '<div class="pf in empty"><div class="pfh">backers</div><div class="muted">none yet — their materials and work hours come in here</div></div>';
-  const steps = (pl?.steps || []).map(s => `<div class="pf ${s.status}${s.i === pl.current ? ' current' : ''}" title="${esc(s.note || '')}"><div class="pfh">${s.i + 1}. ${s.status === 'done' ? '✓ done' : s.status === 'in_progress' ? '⏳ in progress' : 'to do'}</div><div>${esc(s.text)}</div>${s.done_at ? `<div class="muted">${day(s.done_at)}</div>` : s.started_at ? `<div class="muted">since ${day(s.started_at)}</div>` : ''}</div>`);
+  const box = (s) => `<div class="pf ${s.status}${s.i === pl.current ? ' current' : ''}" title="${esc(s.note || '')}"><div class="pfh">${s.i + 1}. ${s.status === 'done' ? '✓ done' : s.status === 'in_progress' ? '⏳ in progress' : 'to do'}</div><div>${esc(s.text)}</div>${s.done_at ? `<div class="muted">${day(s.done_at)}</div>` : s.started_at ? `<div class="muted">since ${day(s.started_at)}</div>` : ''}</div>`;
+  // side by side (user 2026-12-11: "the supply chain is still linear"): the steps that start on the same day — the recipe's
+  // "Day 3–4 · Make …" (or an older plan's ", day 3–4") — stack in one column, worked on at the same time
+  const dayOf = (t) => { const m = /^Day (\d+)/.exec(t) || /, day (\d+)(?:–\d+)?$/.exec(t); return m ? Number(m[1]) : /^Find or make what the catalog lacks/.test(t) ? 1 : null; };
+  const cols = [];
+  for (const s of pl?.steps || []) { const dd = dayOf(s.text), c = cols.at(-1); if (dd != null && c && c.day === dd) c.steps.push(s); else cols.push({ day: dd, steps: [s] }); }
+  const steps = cols.map(c => (c.steps.length > 1 ? `<div class="pfcol"><div class="pfcolh">day ${c.day} · ${c.steps.length} side by side</div>${c.steps.map(box).join('')}</div>` : box(c.steps[0])));
   const out = `<div class="pf out"><div class="pfh">delivers</div><div>${esc(t.name)}</div><div class="muted">${t.chain?.delivered ?? ''}</div></div>`;
   return `<h4>The project <span class="muted small">${pl ? `${pl.done}/${pl.steps.length} steps done${pl.current != null ? ` · now: ${esc(pl.steps[pl.current].text)}` : ' · all done'}` : 'no plan signed yet'}</span></h4>
     <div class="planflow">${[inBox, ...steps, out].join('<span class="pfa">→</span>')}</div>`;
 }
 /** The expected supply chain of a project (src/project-tree.mjs) as the same indented timeline. */
-function plannedHtml(r, { open = false } = {}) {
+function plannedHtml(r, { open = false, plan = null, layout = 'draft', edit = null, why = '' } = {}) {
   if (!r || r.error) return r?.error ? `<div class="muted small">expected supply chain: ${esc(r.error)}</div>` : '';
   const late = r.late_days ? ` <span class="flag red">${r.late_days} d later than the ${r.promised_days} d it promises</span>` : r.promised_days ? ` <span class="muted">· promises ${r.promised_days} d</span>` : '';
   const who = (r.people || []).map(x => `<span class="chip" title="${esc(x.role)}">${esc(x.name)}: ${x.parts ? `${x.hours} h, ${x.parts} part${x.parts === 1 ? '' : 's'}` : x.hours ? `${x.hours} h` : /organi[sz]|coordinat|lead|manag/i.test(x.role) ? 'brings the materials' : 'free'}</span>`).join(' ');
-  return `<details class="planned" ${open ? 'open' : ''}><summary><b>Expected supply chain</b> <span class="small muted">${esc(r.product.name)} ×${r.product.units} · ${r.parts} parts · ${r.hours} h of work for ${r.workers} people, side by side · ${r.days} d${late}</span></summary>
+  return `<details class="planned" ${open ? 'open' : ''}><summary><b>Expected supply chain</b> <span class="small muted"><span style="color:#9b7bea">✦ new parts</span> · ${esc(r.product.name)} ×${r.product.units} · ${r.parts} parts · ${r.hours} h of work for ${r.workers} people, side by side${(r.bars || []).some(b => b.deliver_days) ? ' · <span style="color:#f0a030">🚚 days to deliver between the workshops</span>' : ''} · ${r.days} d${late}</span></summary>
     <div class="small muted">${r.proposed ? 'from the project\'s own recipe (proposed, not in the catalog)' : 'from the catalog'}: each part's inputs and work hours; raw materials to bring: ${r.raw.map(x => `${esc(x.name)} ×${x.units}${x.proposed ? ' <span class="flag yellow">not in the catalog</span>' : ''}`).join(' · ') || '—'}${r.truncated ? ' · (cut at 120 parts)' : ''}</div>
     ${who ? `<div class="small">who does what: ${who}</div>` : ''}
-    <div class="chainbox">${timeGraph(r)}</div></details>`;
+    ${pbChart(r, plan, layout, edit, why)}
+    <details><summary class="small">the same as a timeline, part by part</summary><div class="chainbox">${timeGraph(r)}</div></details></details>`;
 }
 function planEditor(p) {
   if (p.lead !== meNow()) return '';
@@ -1739,6 +1767,370 @@ function valueBuild(v) {
   return s + '</svg>';
 }
 
+// the plan as boxes on a time axis (user 2026-12-11: "the supply chain full of boxes with time schedule like a project
+// plan"): each part to make is a box from the day its work starts, its real length the bar under it, parts made at the
+// same time one above the other; the raw materials each part needs are one box before it; arrows go into what they make
+function plannedBoxes(r, plan, moved = {}, editable = false) {   // moved: box → lane, as arranged by dragging (pbDrag)
+  const bars = (r?.bars || []).filter(b => b.gsp !== 'service'), top = bars.find(b => b.project);
+  if (!top) return '';
+  const t0 = Date.parse(top.start), dd = (iso) => (Date.parse(iso) - t0) / 864e5;
+  const dayTxt = (s, e) => `Day ${Math.floor(s) + 1}${Math.ceil(e) > Math.floor(s) + 1 ? `–${Math.ceil(e)}` : ''}`;
+  const stepOf = (re) => plan?.steps?.find(st => re.test(st.text))?.status;
+  const boxes = new Map();
+  for (const b of bars) {
+    if (b.project) continue;
+    if (b.produced) { boxes.set(b.part, { key: b.part, to: b.parent, s: dd(b.start), e: dd(b.end), depth: b.depth, kind: 'product', fresh: !!b.new_part, b, status: stepOf(new RegExp(`(Make|Assemble) ${b.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ×${b.units}\\b`)) }); continue; }
+    const k = `raw:${b.parent}${b.supply ? `|${b.supply}` : ''}`, g = boxes.get(k) || boxes.set(k, { key: k, to: b.parent, supply: b.supply || '', s: Infinity, e: 0, depth: b.depth, kind: 'raw', items: [], status: stepOf(/Bring the raw materials/) }).get(k);
+    g.items.push(b); g.s = Math.min(g.s, dd(b.start)); g.e = Math.max(g.e, dd(b.end)); g.dl = Math.max(g.dl || 0, b.deliver_days || 0);
+  }
+  const list = [...boxes.values()];
+  if (!list.length) return '';
+  const end = Math.max(...list.map(x => x.e));
+  list.push({ key: 'project', s: end, e: end, depth: 0, kind: 'project', b: top });
+  const BW = 168, BH = 62, RH = 72, P = 12, TOP = 22, GAP = 10;
+  const minD = Math.max(0.05, Math.min(...list.filter(x => x.kind !== 'project').map(x => x.e - x.s)));
+  const PX = Math.max(22, Math.min(BW / minD, 220, 2600 / Math.max(1, end)));
+  const X = (d) => P + d * PX;
+  // lanes: the boxes moved by hand where they were put; then the parts earliest first (deeper first), each in the first
+  // lane free for it; then each part's materials in its own lane, just before it, when there is room
+  const lanes = [], free = (l, x0, x1) => lanes[l].every(([a, z]) => x1 + GAP <= a || z + GAP <= x0);
+  const put = (x, l) => { while (lanes.length <= l) lanes.push([]); lanes[l].push([x.x, x.x + x.w]); x.l = l; };
+  const hand = (x) => Number.isInteger(moved[x.key]) && moved[x.key] >= 0 && moved[x.key] < 60;
+  const made = list.filter(x => x.kind !== 'raw').sort((a, b) => a.s - b.s || b.depth - a.depth), at0 = new Map(made.map(x => [x.key, x]));
+  for (const x of list) { x.x = X(x.s); x.w = Math.max(BW, (x.e - x.s) * PX); }
+  for (const x of list.filter(hand)) put(x, moved[x.key]);
+  for (const x of made.filter(x => !hand(x))) { const l = lanes.findIndex((_, i) => free(i, x.x, x.x + x.w)); put(x, l < 0 ? lanes.length : l); }
+  for (const x of list.filter(x => x.kind === 'raw' && !hand(x)).sort((a, b) => (at0.get(a.to)?.l ?? 0) - (at0.get(b.to)?.l ?? 0))) {
+    const c = at0.get(x.to === 'project' ? 'project' : x.to);
+    if (c && c.x - GAP - x.x >= 120 && x.x + x.w > c.x - GAP) x.w = c.x - GAP - x.x;   // fits before its part: shorten to it
+    const l = c && free(c.l, x.x, x.x + x.w) ? c.l : lanes.findIndex((_, i) => free(i, x.x, x.x + x.w));
+    put(x, l < 0 ? lanes.length : l);
+  }
+  // no empty lanes left between them
+  const used = [...new Set(list.map(x => x.l))].sort((a, b) => a - b), lane = new Map(used.map((l, i) => [l, i]));
+  for (const x of list) { x.l = lane.get(x.l); x.y = P + TOP + x.l * RH; }
+  const W = Math.max(...list.map(x => x.x + x.w)) + P, H = P + TOP + used.length * RH;
+  let s = `<svg width="${Math.ceil(W)}" viewBox="0 0 ${Math.ceil(W)} ${H}" data-px="${PX.toFixed(2)}" role="img" aria-label="the expected supply chain, day by day" ${SVG_TXT}><rect width="${Math.ceil(W)}" height="${H}" fill="#1a1a19" rx="8"/>
+    <defs><marker id="parr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#888"/></marker></defs>`;
+  const every = PX < 30 ? 7 : PX < 60 ? 2 : 1;
+  for (let d = 0; d <= Math.ceil(end); d += every) s += `<line x1="${X(d).toFixed(1)}" y1="${P + 12}" x2="${X(d).toFixed(1)}" y2="${H - 4}" stroke="#2e2e2c"/><text x="${(X(d) + 3).toFixed(1)}" y="${P + 8}" font-size="10" fill="#888">day ${d + 1}</text>`;
+  const at = new Map(list.map(x => [x.key, x]));
+  const pill = (act, cx, cy, label, color, title, w = label.length * 6.2 + 14) => `<g class="pbadd" data-add="${act}"><title>${esc(title)}</title><rect x="${(cx - w / 2).toFixed(1)}" y="${cy - 8}" width="${w.toFixed(1)}" height="16" rx="8" fill="#1b1b1a" stroke="${color}"/><text x="${cx.toFixed(1)}" y="${cy + 3.8}" font-size="10.5" fill="${color}" text-anchor="middle" font-weight="600">${esc(label)}</text></g>`;
+  const own = (b) => (/^recipe:/.test(b?.def || '') ? b.def.slice(7) : '');
+  const ridOf = (x) => (!editable ? '' : x.kind === 'product' ? own(x.b) : x.kind === 'raw' ? own(at.get(x.to)?.b) : '');   // a materials box: the part it goes into
+  for (const x of list) {   // arrows under the boxes
+    const p = at.get(x.to === 'project' ? 'project' : x.to);
+    if (!p) continue;
+    const x1 = x.x + x.w, y1 = x.y + BH / 2, x2 = p.x - 2, y2 = p.y + BH / 2, mx = (x1 + x2) / 2;
+    const dl = x.kind === 'raw' ? x.dl : x.b?.deliver_days;
+    s += `<g class="pbarrow" data-from="${esc(x.key)}" data-to="${esc(p.key)}" data-ax1="${x1.toFixed(1)}" data-ay1="${y1}" data-ax2="${x2.toFixed(1)}" data-ay2="${y2}"><path d="M${x1.toFixed(1)},${y1} C${mx.toFixed(1)},${y1} ${mx.toFixed(1)},${y2} ${x2.toFixed(1)},${y2}" fill="none" stroke="${dl ? '#f0a030' : '#777'}" stroke-width="${dl ? 2 : 1.3}" ${dl ? 'stroke-dasharray="6 3"' : ''} marker-end="url(#parr)"/>${ridOf(x) && ridOf(p) && p.kind === 'product' ? `<path class="pbhit" d="M${x1.toFixed(1)},${y1} C${mx.toFixed(1)},${y1} ${mx.toFixed(1)},${y2} ${x2.toFixed(1)},${y2}" fill="none" stroke="transparent" stroke-width="12"/>` : ''}`;
+    if (dl) s += `<g class="pblab"><title>${x.kind === 'raw' ? `the materials travel ${dl} d to the workshop of` : `${esc(x.b.name)} ×${x.b.units} travels ${dl} d to`} ${esc(p.b?.name || 'the assembly')}</title><rect x="${(x1 + 4).toFixed(1)}" y="${y1 - 9}" width="52" height="17" rx="8" fill="#1b1b1a" stroke="#f0a030"/><text x="${(x1 + 30).toFixed(1)}" y="${y1 + 3.5}" font-size="10.5" fill="#f0a030" text-anchor="middle">🚚 ${dl} d</text></g>`;
+    s += '</g>';
+  }
+  const FLAG = { done: ['#3fae6a', '✓ done'], in_progress: ['#e0b44c', '⏳ in progress'] };
+  for (const x of list) {
+    const col = x.fresh ? KIND_COL.project : KIND_COL[x.kind], fl = FLAG[x.status], stroke = fl ? fl[0] : col;
+    const who = x.b?.who?.length ? (x.b.who.length > 2 ? `${x.b.who.length} people: ${x.b.who.join(', ')}` : x.b.who.join(' + ')) : '';
+    const lines = x.kind === 'project'
+      ? [`${x.b.name} ×${r.product?.units ?? ''}`, `delivered · day ${Math.ceil(end) || 1}`, r.late_days ? `${r.late_days} d later than promised` : r.promised_days ? `promises ${r.promised_days} d` : '']
+      : x.kind === 'raw'
+        ? [`bring for ${at.get(x.to)?.b?.name || 'the project'}${x.supply ? ` · ${x.supply}` : ''}`, x.items.map(i => `${i.name} ×${i.units}${i.ready ? ' (ready)' : ''}`).join(', '), `${dayTxt(x.s, x.e)}${x.items.some(i => i.proposed || i.missing) ? ' · not all to be had yet' : ''}`]
+        : [`${x.fresh ? '✦ new · ' : ''}${x.b.name} ×${x.b.units}`, `${dayTxt(x.s, x.e)} · ${x.b.hours} h of work`, who];
+    const tip = x.kind === 'raw' ? x.items.map(i => `${i.name} ×${i.units}${i.proposed ? ' (not in the catalog)' : i.missing ? ' (nobody has it yet)' : i.ready ? ' (ready-made, someone has it)' : ''}${i.deliver_days ? ` · ${i.deliver_days} d to the workshop` : ''}`).join('\n') : `${lines.filter(Boolean).join('\n')}${x.fresh ? '\na new part: nobody has one yet, made here from its materials' : ''}`;
+    const rid = ridOf(x);   // grips and + only where the recipe can change
+    s += `<g data-pbox="${esc(x.key)}" data-lane="${x.l}" data-x0="${x.x.toFixed(0)}" data-x1="${(x.x + x.w).toFixed(0)}"${rid ? ` data-rid="${esc(rid)}" data-dur="${(x.e - x.s).toFixed(3)}" data-kind="${x.kind}" data-s="${x.s.toFixed(3)}" data-h="${x.b?.hours ?? ''}" data-path="${esc(x.kind === 'raw' ? x.to : x.key)}"` : ''}><title>${esc(tip)}${fl ? `\n${fl[1]}` : ''}\n(drag it up or down to arrange the flow${rid ? (x.kind === 'raw' ? '; its right edge: less or more days to find the materials; click: edit them' : '; left or right: fewer or more days of delivery before it; its right edge: less or more time to make it; click: edit it') : ''})</title>
+      <rect x="${x.x.toFixed(1)}" y="${x.y}" width="${x.w.toFixed(1)}" height="${BH}" rx="7" fill="${fl ? stroke : '#242423'}" fill-opacity="${fl ? 0.16 : 1}" stroke="${stroke}" stroke-width="${x.kind === 'project' ? 2.5 : 1.2}" ${x.status === 'done' ? '' : 'stroke-dasharray="5 3"'}/>
+      <rect x="${x.x.toFixed(1)}" y="${x.y}" width="6" height="${BH}" rx="3" fill="${col}"/>
+      <rect class="pbbar" x="${x.x.toFixed(1)}" y="${x.y + BH - 4}" width="${Math.max(3, (x.e - x.s) * PX).toFixed(1)}" height="4" rx="2" fill="${col}" opacity="0.8"/>
+      ${rid ? `<rect class="pbsize" x="${(x.x + x.w - 9).toFixed(1)}" y="${x.y + 4}" width="9" height="${BH - 8}" rx="3" fill="${col}" fill-opacity="0.35"/><path d="M${(x.x + x.w - 5.5).toFixed(1)},${x.y + 22} v18 M${(x.x + x.w - 2.5).toFixed(1)},${x.y + 22} v18" stroke="#f2f2ee" stroke-width="1" opacity="0.6" pointer-events="none" class="pbgrip"/>` : ''}
+      ${lines.map((t, i) => (t ? `<text class="pbt${i}" x="${(x.x + 13).toFixed(1)}" y="${x.y + 16 + i * 15}" font-size="${i ? 10.5 : 12}" ${i ? '' : 'font-weight="600"'} fill="${i ? '#bdbdb7' : '#f2f2ee'}">${esc(clip(t, Math.floor((x.w - 18) / (i ? 5.8 : 6.6))))}${!i && fl ? ` <tspan fill="${stroke}" font-weight="400">${fl[1].slice(0, 1)}</tspan>` : ''}</text>` : '')).join('')}
+      ${rid && (rid !== 'product' || x.kind === 'raw') ? pill('remove', x.x + x.w - 22, x.y + 11, '✕', '#e8795a', x.kind === 'raw' ? 'remove this orange box and its arrows' : 'remove this part (and what only it is made of)', 20) : ''}
+      ${rid && (rid !== 'product' || x.kind === 'raw') ? pill('below', x.x + 46, x.y + BH, '⇉ parallel', col, x.kind === 'raw' ? 'a parallel clone below: the same materials once more, from a supply of their own' : 'a parallel clone below: the same part once more, made side by side, into the same place') : ''}
+      ${rid && x.kind === 'product' ? pill('material', x.x + 124, x.y + BH, '＋ material', KIND_COL.raw, 'a material for it — its orange box, if it has none') : ''}
+      ${rid && (rid !== 'product' || x.kind === 'raw') ? pill('after', x.x + x.w + 34, x.y + 10, x.kind === 'raw' ? '→ prepare' : '→ next', col, x.kind === 'raw' ? 'a sequential step: prepares these materials before the part' : 'a sequential clone after it: a next step that takes this part') : ''}
+    </g>`;
+  }
+  // the arrows' handles, over the boxes: dropped on another part, that is what it goes into
+  for (const x of list) {
+    const p = at.get(x.to);
+    if (!p || !ridOf(x) || !ridOf(p) || p.kind !== 'product') continue;
+    const x1 = x.x + x.w, y1 = x.y + BH / 2, x2 = p.x - 2, y2 = p.y + BH / 2, mx = (x1 + x2) / 2, t = 0.55, u = 1 - t;   // half way: arrows into one box meet at its end
+    const hx = u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2, hy = u * u * u * y1 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y2;
+    s += `<circle class="pbend" data-from="${esc(x.key)}" cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="7" fill="#1b1b1a" stroke="#f0a030" stroke-width="2"><title>drag it onto another part: ${esc(x.kind === 'raw' ? 'these materials go' : `${x.b.name} goes`)} there as well (Shift: there instead)\ndouble-click: a new box here, like the one it points to</title></circle>`;
+  }
+  return s + '</svg>';
+}
+// arranging the boxes (user 2026-12-11: "can I shift some boxes so it is better understandable what is the flow?"): a box
+// dragged up or down goes to that lane, kept on this device for the project (or the draft); the days stay the schedule's
+const PB = new Map();   // layout key → { r, plan, ed }
+const pbMoved = (k) => { try { return JSON.parse(localStorage.getItem(`ca.pbox.${k}`) || '{}'); } catch { return {}; } };
+// ed: { recipe, onRecipe(recipe), undo? } — the schedule can be changed (user 2026-12-11: "move the boxes horizontally (increase,
+// reduce the delivery), make them smaller / bigger (the time required)"): moved left or right, the days of delivery into a part;
+// its right edge, the work hours it takes; both into the project's recipe, so the plan's steps are worked out again
+function pbChart(r, plan, k, ed = null, why = '') {
+  PB.set(k, { r, plan, ed, why });
+  const any = Object.keys(pbMoved(k)).length;
+  return `<div class="pbchart" data-pbkey="${esc(k)}"><div class="chainbox">${plannedBoxes(r, plan, pbMoved(k), !!ed)}</div>
+    <div class="small muted"><span class="pbhint">drag a box up or down to arrange the flow${ed ? ' · left or right: fewer or more days of delivery before it · its right edge: less or more time to make it (an orange box: to find its materials) · click: edit · ⇉ parallel: a clone below · → next: a sequential clone after · ＋ material: an orange box · ✕: remove · an arrow (its line or circle): drag onto a part for a new arrow (Shift: move it), double-click its circle for a new box on it' : (why ? ` — the days stay as planned: ${esc(why)}` : ' — the days stay as planned')}</span>${ed?.undo ? ' · <a href="#" data-pbundo>↶ undo the last change</a>' : ''}${any ? ` · <a href="#" data-pbreset="${esc(k)}">back to the plan's own order</a>` : ''}</div></div>`;
+}
+const pbRedraw = (wrap) => { const k = wrap.dataset.pbkey, c = PB.get(k); if (c) wrap.outerHTML = pbChart(c.r, c.plan, k, c.ed, c.why); };
+/** A schedule edit on the recipe: { rid, path, shift } — the delivery days of every input of that part, by shift days (none
+ *  below 0); { rid, dur, resize } — its work hours, so it takes dur + resize days. → the new recipe, or null */
+function recipeEdit(rc, bars, op) {
+  const r = structuredClone(rc), p = op.rid === 'product' ? r.product : r.parts.find(x => x.id === op.rid);
+  if (!p) return null;
+  if (op.source) {   // every raw material of that part takes dur + source days to find
+    const raws = bars.filter(b => b.parent === op.path && !b.produced);
+    for (const c of raws) { const x = p.inputs[Number(c.part.split('.').at(-1))]; if (x) x.source_days = Math.max(0, Math.min(60, Math.round((op.dur + op.source) * 10) / 10)); }
+    return raws.length ? r : null;
+  }
+  if (op.shift) {
+    const kids = bars.filter(b => b.parent === op.path);
+    for (const c of kids) { const x = p.inputs[Number(c.part.split('.').at(-1))]; if (x) x.deliver_days = Math.max(0, Math.min(60, Math.round(((c.deliver_days || 0) + op.shift) * 10) / 10)); }
+    return kids.length ? r : null;
+  }
+  const k = Math.max(0.05, op.dur + op.resize) / Math.max(0.05, op.dur);
+  p.labour_hours = Math.max(0.01, Math.min(1000, Math.round(p.labour_hours * k * 100) / 100));
+  return r;
+}
+
+// editing the recipe on the chart (user 2026-12-11: "add options to edit the boxes and add new boxes, move the arrows — under
+// each box a + to clone it below, after each box a + to clone it as sequential"): a click opens the box's editor; + below,
+// a part made side by side into the same place (or, on a materials box, one more material); + after, a next step behind it;
+// an arrow's handle dropped on another box, what it goes into. The node checks the recipe (normRecipe) and refuses a broken one
+const rpart = (r, id) => (id === 'product' ? r.product : r.parts.find(p => p.id === id));
+const pbOwn = (b) => (/^recipe:/.test(b?.def || '') ? b.def.slice(7) : null);
+/** The recipe behind a box: its part (rid), the part it goes into (parent) and its place in that part's inputs. */
+function pbRef(bars, key) {
+  if (key.startsWith('raw:')) { const [path, supply = ''] = key.slice(4).split('|'), b = bars.find(x => x.part === path); return { raw: true, path, supply, rid: pbOwn(b), b, kids: bars.filter(x => x.parent === path && !x.produced && (x.supply || '') === supply) }; }
+  const b = bars.find(x => x.part === key), pb = bars.find(x => x.part === b?.parent);
+  return { path: key, rid: pbOwn(b), b, parent: pbOwn(pb), pb, index: Number(key.split('.').at(-1)) };
+}
+const pbNewId = (r) => { let i = r.parts.length + 1; while (r.parts.some(p => p.id === 'p' + i)) i++; return 'p' + i; };
+const pbName = (r, base) => { let n = base.slice(0, 56), i = 2; while (r.parts.some(p => p.name === n) || r.product.name === n) n = base.slice(0, 54) + ' ' + i++; return n; };
+/** A structural edit → the new recipe; a refusal throws, said on the page. */
+function recipeOp(rc, bars, op) {
+  const r = structuredClone(rc), ref = pbRef(bars, op.key);
+  const p = rpart(r, ref.rid);
+  if (!p) throw new Error('only the parts of the project\'s own recipe can be edited');
+  const drop = (part, idxs) => { for (const i of [...idxs].sort((a, b) => b - a)) part.inputs.splice(i, 1); };
+  const prune = () => {   // a part nothing uses any more goes too
+    for (let again = true; again;) { again = false; const used = new Set([r.product, ...r.parts].flatMap(x => x.inputs.filter(i => i.part).map(i => i.part))); const n = r.parts.length; r.parts = r.parts.filter(x => used.has(x.id)); again = r.parts.length < n; }
+  };
+  if (op.type === 'below' && ref.raw) {   // the same materials once more, a supply of their own, side by side
+    const used = new Set(p.inputs.map(x => x.supply || '')); let n = 2; while (used.has('supply ' + n)) n++;
+    p.inputs.push(...ref.kids.map(k => ({ ...p.inputs[Number(k.part.split('.').at(-1))], supply: 'supply ' + n })));
+  } else if (op.type === 'after' && ref.raw) {   // a step that prepares the materials, before the part
+    const q = { id: pbNewId(r), name: pbName(r, 'Prepare for ' + p.name), labour_hours: 0.25, ...(p.role ? { role: p.role } : {}), inputs: ref.kids.map(k => ({ ...p.inputs[Number(k.part.split('.').at(-1))] })) };
+    drop(p, ref.kids.map(k => Number(k.part.split('.').at(-1))));
+    p.inputs.push({ part: q.id, units: 1 }); r.parts.push(q);
+  } else if (op.type === 'below') {   // the same part once more, made side by side, into the same place
+    const a = rpart(r, ref.parent);
+    if (!a) throw new Error('the product itself has no place to be cloned into');
+    const q = { ...structuredClone(p), id: pbNewId(r), name: pbName(r, p.name + ' 2') };
+    r.parts.push(q); a.inputs.push({ ...a.inputs[ref.index], part: q.id });
+  } else if (op.type === 'after') {   // a next step: it takes this part and goes where it went
+    const a = rpart(r, ref.parent);
+    if (!a) throw new Error('nothing comes after the product: add a step before it');
+    const q = { id: pbNewId(r), name: pbName(r, p.name + ' — next step'), labour_hours: p.labour_hours, ...(p.role ? { role: p.role } : {}), inputs: [{ part: p.id, units: 1, deliver_days: 0 }] };
+    r.parts.push(q); a.inputs[ref.index] = { ...a.inputs[ref.index], part: q.id };
+  } else if (op.type === 'relink') {   // the arrow: what this (or these materials) go into; op.copy: into that one as well
+    const to = pbRef(bars, op.to), b = rpart(r, to.rid);
+    if (!b || to.raw) throw new Error('drop the arrow on a part to make');
+    if (ref.raw) {
+      if (to.rid === ref.rid) return null;
+      const idx = ref.kids.map(k => Number(k.part.split('.').at(-1)));
+      b.inputs.push(...idx.map(i => ({ ...p.inputs[i] }))); if (!op.copy) drop(p, idx);
+      if (!p.inputs.length) throw new Error(p.name + ' would be made of nothing');
+    } else {
+      const a = rpart(r, ref.parent);
+      if (!a || to.rid === ref.parent) return null;
+      if (to.rid === ref.rid) throw new Error('a part cannot go into itself');
+      if (op.copy && b.inputs.some(x => x.part === ref.rid)) throw new Error(b.name + ' is made of ' + p.name + ' already');
+      b.inputs.push({ ...a.inputs[ref.index] }); if (!op.copy) drop(a, [ref.index]);
+      if (!a.inputs.length) throw new Error(a.name + ' would be made of nothing');
+    }
+  } else if (op.type === 'update') {
+    const owner = ref.raw ? p : p, ownerPath = ref.raw ? ref.path : ref.path;
+    if (!ref.raw) {
+      if (op.name) p.name = op.name.slice(0, 60);
+      if (op.role !== undefined) { if (op.role) p.role = op.role.slice(0, 40); else delete p.role; }
+      if (op.hours != null) p.labour_hours = op.hours;
+      if (op.units != null && ref.parent) rpart(r, ref.parent).inputs[ref.index].units = op.units;
+      if (op.role && !r.roles.some(x => x.role === op.role)) r.roles.push({ role: op.role.slice(0, 40), count: 1 });
+    }
+    if (op.materials) {   // the materials, by name: the same ones keep their catalog item and days
+      const mine = (x) => !x.part && (x.supply || '') === (ref.raw ? ref.supply : '');   // this orange box's (a part's editor: the first supply's)
+      const leaf = owner.inputs.map((x, i) => ({ x, i, name: x.raw || bars.find(b => b.part === ownerPath + '.' + i)?.name || x.def?.id })).filter(e => mine(e.x));
+      const keep = op.materials.map(m => { const old = leaf.find(e => e.name.toLowerCase() === m.name.toLowerCase()); return old ? { ...old.x, units: m.units } : { raw: m.name, units: m.units }; });
+      owner.inputs = [...owner.inputs.filter(x => !mine(x)), ...keep.map(x => (ref.raw && ref.supply ? { ...x, supply: ref.supply } : x))];
+      if (!owner.inputs.length && ref.rid === 'product') throw new Error(owner.name + ' would be made of nothing');
+    }
+  } else if (op.type === 'insert') {   // on the arrow: a box like the part it points to, between the two
+    const tid = ref.raw ? ref.rid : ref.parent, t = rpart(r, tid);
+    if (!t) throw new Error('this arrow goes to no part of the recipe');
+    const q = { id: pbNewId(r), name: pbName(r, t.name + ' 2'), labour_hours: t.labour_hours, ...(t.role ? { role: t.role } : {}), inputs: [] };
+    if (ref.raw) { const idx = ref.kids.map(k => Number(k.part.split('.').at(-1))); q.inputs = idx.map(i => ({ ...t.inputs[i] })); drop(t, idx); }
+    else { q.inputs = [{ ...t.inputs[ref.index] }]; t.inputs.splice(ref.index, 1); }
+    t.inputs.push({ part: q.id, units: 1 }); r.parts.push(q);
+  } else if (op.type === 'material') {   // one more material for a part: its orange box, if it had none
+    if (ref.raw) throw new Error('use the + under the orange box');
+    p.inputs.push({ raw: op.name, units: op.units });
+  } else if (op.type === 'remove' && ref.raw) {   // the orange box: all of that part's materials
+    drop(p, ref.kids.map(k => Number(k.part.split('.').at(-1))));
+    if (!p.inputs.length && ref.rid === 'product') throw new Error(p.name + ' would be made of nothing: give it a part or another material first');
+  } else if (op.type === 'remove') {
+    const a = rpart(r, ref.parent);
+    if (!a) throw new Error('the product stays: remove its parts instead');
+    drop(a, [ref.index]);
+    if (!a.inputs.length && ref.parent === 'product') throw new Error(a.name + ' would be made of nothing');
+  }
+  prune();
+  return r;
+}
+// the box's editor
+function pbEditor(c, key, onDone) {
+  const ref = pbRef(c.r.bars, key), rc = c.ed.recipe, p = rpart(rc, ref.rid);
+  if (!p) return;
+  const ownerPath = ref.path, mats = p.inputs.map((x, i) => (x.part || (x.supply || '') !== (ref.raw ? ref.supply : '') ? null : (x.raw || c.r.bars.find(b => b.part === ownerPath + '.' + i)?.name || x.def?.id) + ' × ' + x.units)).filter(Boolean);
+  const a = ref.raw ? null : rpart(rc, ref.parent), per = a ? a.inputs[ref.index]?.units : null;
+  let d = document.getElementById('pbEdit');
+  if (!d) { d = document.createElement('dialog'); d.id = 'pbEdit'; d.className = 'pbedit'; document.body.append(d); }
+  const roles = [...new Set([...(rc.roles || []).map(x => x.role), ...[rc.product, ...rc.parts].map(x => x.role).filter(Boolean)])];
+  d.innerHTML = '<form method="dialog"><h4>' + (ref.raw ? 'the materials for ' + esc(p.name) : ref.rid === 'product' ? 'the product: ' + esc(p.name) : 'the part: ' + esc(p.name)) + '</h4><div class="kv">' +
+    (ref.raw ? '' : '<span class="k">name</span><input name="name" maxlength="60" value="' + esc(p.name) + '">' +
+      '<span class="k">made by</span><input name="role" list="pbRoles" maxlength="40" value="' + esc(p.role || '') + '"><datalist id="pbRoles">' + roles.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' +
+      '<span class="k">work hours, each</span><input name="hours" inputmode="decimal" value="' + p.labour_hours + '">' +
+      (per != null ? '<span class="k">per one ' + esc(a.name) + '</span><input name="units" inputmode="decimal" value="' + per + '">' : '')) +
+    '<span class="k">materials</span><textarea name="mats" rows="4" placeholder="one per line: name × units per one ' + esc(p.name) + '">' + esc(mats.join('\n')) + '</textarea></div>' +
+    '<div class="row"><button value="save">save</button> ' + (ref.raw || ref.rid === 'product' ? '' : '<button value="remove" class="small">remove this part</button> ') + '<button value="cancel" class="small">cancel</button> <span class="small err pberr"></span></div></form>';
+  d.onclose = () => {
+    if (d.returnValue !== 'save' && d.returnValue !== 'remove') return;
+    const f = d.querySelector('form'), num = (v) => { const n = Number(String(v).replace(',', '.')); return Number.isFinite(n) && n >= 0 ? n : null; };
+    const materials = f.mats.value.split('\n').map(x => x.trim()).filter(Boolean).map(x => { const m = /^(.+?)\s*[×x*]\s*([\d.,]+)\s*$/i.exec(x); return m ? { name: m[1].trim().slice(0, 60), units: num(m[2]) || 1 } : { name: x.slice(0, 60), units: 1 }; });
+    const op = d.returnValue === 'remove' ? { type: 'remove', key } : { type: 'update', key, materials, ...(ref.raw ? {} : { name: f.name.value.trim(), role: f.role.value.trim(), hours: num(f.hours.value), units: f.units ? num(f.units.value) : null }) };
+    onDone(op);
+  };
+  d.showModal();
+}
+document.addEventListener('click', (ev) => {
+  const u = ev.target.closest?.('[data-pbundo]');
+  if (u) { ev.preventDefault(); PB.get(u.closest('.pbchart').dataset.pbkey)?.ed?.undo?.(); return; }
+  const a = ev.target.closest?.('[data-pbreset]');
+  if (!a) return;
+  ev.preventDefault(); localStorage.removeItem(`ca.pbox.${a.dataset.pbreset}`); pbRedraw(a.closest('.pbchart'));
+});
+document.addEventListener('pointerdown', (ev) => {
+  const line = ev.target.closest?.('.pbchart .pbarrow'), end = ev.target.closest?.('.pbchart .pbend') || (line && ev.target.classList?.contains('pbhit') ? line.ownerSVGElement.querySelector(`.pbend[data-from="${CSS.escape(line.dataset.from)}"]`) : null);
+  if (end && ev.button <= 0) { pbRelink(ev, end); return; }
+  const g = ev.target.closest?.('.pbchart [data-pbox]');
+  if (!g || ev.button > 0) return;
+  const wrap = g.closest('.pbchart'), svg = g.ownerSVGElement, k = wrap.dataset.pbkey, c = PB.get(k);
+  const apply = (op) => {   // a structural edit: the layout starts again, the node checks the recipe
+    try { const rc = recipeOp(c.ed.recipe, c.r.bars, op); if (!rc) return; localStorage.removeItem(`ca.pbox.${k}`); const h = $('.pbhint', wrap); if (h) h.textContent = 'working out the schedule again…'; Promise.resolve().then(() => c.ed.onRecipe(rc)).catch(e => { if (h) h.textContent = `✗ ${e.message}`; }); }
+    catch (e) { const h = $('.pbhint', wrap); if (h) h.textContent = `✗ ${e.message}`; }
+  };
+  const plus = ev.target.closest('.pbadd');
+  if (plus && c?.ed) {
+    ev.preventDefault();
+    const ref = pbRef(c.r.bars, g.dataset.pbox);
+    if (plus.dataset.add === 'remove') { if (confirm(ref.raw ? `Remove the materials of ${ref.b?.name || 'it'}?` : `Remove ${ref.b?.name || 'this part'} (and what only it is made of)?`)) apply({ type: 'remove', key: g.dataset.pbox }); return; }
+    if (plus.dataset.add === 'material') { const a = prompt(`A material for ${ref.b?.name || 'it'} — name × units per one:`, 'material × 1'); if (!a) return; const m = /^(.+?)\s*[×x*]\s*([\d.,]+)\s*$/i.exec(a.trim()); apply({ type: plus.dataset.add === 'material' ? 'material' : 'below', key: g.dataset.pbox, name: (m ? m[1] : a).trim().slice(0, 60), units: m ? Number(m[2].replace(',', '.')) || 1 : 1 }); return; }
+    apply({ type: plus.dataset.add, key: g.dataset.pbox });
+    return;
+  }
+  const scale = svg.viewBox.baseVal.height / Math.max(1, svg.getBoundingClientRect().height), x0 = ev.clientX, y0 = ev.clientY, px = Number(svg.dataset.px) || 40;
+  const raw = g.dataset.kind === 'raw', can = !!(c?.ed && g.dataset.rid), sizing = can && !!ev.target.closest('.pbsize');
+  // the arrows into and out of this box follow it
+  const key = g.dataset.pbox, arrows = [...svg.querySelectorAll('.pbarrow')].filter(a => a.dataset.from === key || a.dataset.to === key);
+  const follow = (ox, oy, grow = 0) => { for (const a of arrows) { const n = (k) => Number(a.dataset[k]); let x1 = n('ax1'), y1 = n('ay1'), x2 = n('ax2'), y2 = n('ay2');
+    if (a.dataset.from === key) { x1 += ox + grow; y1 += oy; } if (a.dataset.to === key) { x2 += ox; y2 += oy; }
+    const mx = (x1 + x2) / 2; a.querySelector('path').setAttribute('d', `M${x1.toFixed(1)},${y1.toFixed(1)} C${mx.toFixed(1)},${y1.toFixed(1)} ${mx.toFixed(1)},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`);
+    a.querySelector('.pblab')?.setAttribute('transform', `translate(${(x1 - n('ax1')).toFixed(1)},${(y1 - n('ay1')).toFixed(1)})`); } };
+  const grip = g.querySelector('.pbsize'), gx0 = Number(grip?.getAttribute('x')), bar = g.querySelector('.pbbar'), b0 = Number(bar?.getAttribute('width'));
+  const tline = g.querySelector(raw ? '.pbt2' : '.pbt1'), t0 = tline?.textContent;
+  const dayTxt = (s, e) => `Day ${Math.floor(s) + 1}${Math.ceil(e) > Math.floor(s) + 1 ? `–${Math.ceil(e)}` : ''}`;
+  const box = g.querySelector('rect'), w0 = Number(box.getAttribute('width')), hint = $('.pbhint', wrap), said = hint?.textContent;
+  let dx = 0, dy = 0, axis = sizing ? 'x' : null;
+  const days = () => Math.round((dx / px) * 2) / 2;   // half days
+  ev.preventDefault();
+  g.setPointerCapture(ev.pointerId); g.classList.add('dragging');
+  const move = (e) => {
+    dx = (e.clientX - x0) * scale; dy = (e.clientY - y0) * scale;
+    if (!axis && Math.hypot(dx, dy) > 6) axis = can && !raw && Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (sizing) {
+      const w = Math.max(40, w0 + dx), dw = w - w0, dur = Number(g.dataset.dur), nd = Math.max(raw ? 0 : 0.05, dur + days()), s0 = Number(g.dataset.s);
+      box.setAttribute('width', w.toFixed(1)); follow(0, 0, dw);
+      grip?.setAttribute('x', (gx0 + dw).toFixed(1)); g.querySelector('.pbgrip')?.setAttribute('transform', `translate(${dw.toFixed(1)},0)`);
+      bar?.setAttribute('width', Math.max(3, b0 + dx).toFixed(1));
+      if (tline) tline.textContent = raw ? `${dayTxt(s0, s0 + nd)} · to find them` : `${dayTxt(s0, s0 + nd)} · ${Math.round(Number(g.dataset.h) * (nd / Math.max(0.05, dur)) * 10) / 10} h of work`;
+    }
+    else if (axis === 'x') { g.setAttribute('transform', `translate(${dx.toFixed(1)},0)`); follow(dx, 0); }
+    else if (axis === 'y') { g.setAttribute('transform', `translate(0,${dy.toFixed(1)})`); follow(0, dy); }
+    if (axis === 'x' && hint) { const d = days(), dur = Number(g.dataset.dur); hint.textContent = sizing ? `${raw ? 'finding the materials' : 'making it'}: ${Math.max(raw ? 0 : 0.05, dur + d).toFixed(1)} d (${d >= 0 ? '+' : ''}${d} d)` : `delivery before it: ${d >= 0 ? '+' : ''}${d} d`; }
+  };
+  const up = () => {
+    g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up);
+    g.classList.remove('dragging');
+    if (axis === 'x') {   // the schedule: into the recipe, then everything is worked out again
+      const d = days(), rc = d ? recipeEdit(c.ed.recipe, c.r.bars, sizing && raw ? { rid: g.dataset.rid, path: g.dataset.path, dur: Number(g.dataset.dur), source: d } : sizing ? { rid: g.dataset.rid, dur: Number(g.dataset.dur), resize: d } : { rid: g.dataset.rid, path: g.dataset.path, shift: d }) : null;
+      const reset = () => { g.removeAttribute('transform'); box.setAttribute('width', String(w0)); follow(0, 0); grip?.setAttribute('x', String(gx0)); g.querySelector('.pbgrip')?.removeAttribute('transform'); bar?.setAttribute('width', String(b0)); if (tline) tline.textContent = t0; };
+      if (!rc) { reset(); if (hint) hint.textContent = d ? 'nothing is delivered into it to move' : said; return; }
+      if (hint) hint.textContent = 'working out the schedule again…';
+      Promise.resolve().then(() => c.ed.onRecipe(rc)).catch(e => { reset(); if (hint) hint.textContent = `✗ the schedule: ${e.message}`; console.error(e); });
+      setTimeout(() => { if (wrap.isConnected && hint?.textContent === 'working out the schedule again…') { reset(); hint.textContent = '✗ no answer from this node — is it running?'; } }, 30000);
+      return;
+    }
+    if (!axis && can && !sizing) { g.removeAttribute('transform'); pbEditor(c, g.dataset.pbox, apply); return; }   // a click: its editor
+    const by = Math.round(dy / 72);   // 72: plannedBoxes' lane height
+    if (!by) { g.removeAttribute('transform'); follow(0, 0); if (hint && !can && Math.abs(dx) > 20 && Math.abs(dx) > Math.abs(dy)) hint.textContent = `the days cannot be changed here: ${c?.why || 'only a plan with its own recipe'}`; else if (hint && Math.abs(dy) > 10) hint.textContent = 'drop it at least half a row up or down to move it'; return; }
+    // every box keeps the lane it has now; the dragged one goes to the lane it was dropped on, or, when a box there is on
+    // the same days, to a new lane in between (nothing is drawn over anything)
+    const all = [...svg.querySelectorAll('[data-pbox]')], m = {}, span = (o) => [Number(o.dataset.x0), Number(o.dataset.x1)];
+    for (const o of all) m[o.dataset.pbox] = Number(o.dataset.lane);
+    const to = Math.max(0, Number(g.dataset.lane) + by), [a, z] = span(g);
+    const clash = all.some(o => o !== g && m[o.dataset.pbox] === to && span(o)[0] < z + 10 && a < span(o)[1] + 10);
+    const at = clash && by > 0 ? to + 1 : to;
+    if (clash) for (const o of all) if (o !== g && m[o.dataset.pbox] >= at) m[o.dataset.pbox]++;
+    m[g.dataset.pbox] = at;
+    localStorage.setItem(`ca.pbox.${k}`, JSON.stringify(m));
+    pbRedraw(wrap);
+  };
+  g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+});
+// an arrow's handle, dragged: its end follows the pointer; dropped on a part, a new arrow (Shift: the arrow moves); clicked
+// twice, a new box on the arrow, cloned from the part it points to
+let pbTap = null;
+function pbRelink(ev, end) {
+  const svg = end.ownerSVGElement, wrap = end.closest('.pbchart'), k = wrap.dataset.pbkey, c = PB.get(k), from = end.dataset.from;
+  const arrow = [...svg.querySelectorAll('.pbarrow')].find(a => a.dataset.from === from), path = arrow?.querySelector('path'), d0 = path?.getAttribute('d'), hint = $('.pbhint', wrap);
+  if (!c?.ed || !path) return;
+  ev.preventDefault(); end.setPointerCapture(ev.pointerId); end.style.pointerEvents = 'none';
+  const pt = (e) => { const m = svg.getScreenCTM().inverse(), q = new DOMPoint(e.clientX, e.clientY).matrixTransform(m); return q; };
+  const x1 = Number(arrow.dataset.ax1), y1 = Number(arrow.dataset.ay1);
+  const move = (e) => { const q = pt(e), mx = (x1 + q.x) / 2; path.setAttribute('d', `M${x1},${y1} C${mx},${y1} ${mx},${q.y} ${q.x},${q.y}`); end.setAttribute('cx', q.x); end.setAttribute('cy', q.y); };
+  const cx0 = end.getAttribute('cx'), cy0 = end.getAttribute('cy'), sx = ev.clientX, sy = ev.clientY;
+  const run = (op) => {
+    try { const rc = recipeOp(c.ed.recipe, c.r.bars, op); if (!rc) { pbRedraw(wrap); return; } localStorage.removeItem(`ca.pbox.${k}`); if (hint) hint.textContent = 'working out the schedule again…'; Promise.resolve().then(() => c.ed.onRecipe(rc)).catch(() => pbRedraw(wrap)); }
+    catch (er) { pbRedraw(wrap); const h = $('.pbhint', document.querySelector(`.pbchart[data-pbkey="${CSS.escape(k)}"]`) || wrap); if (h) h.textContent = `✗ ${er.message}`; }
+  };
+  const up = (e) => {
+    end.removeEventListener('pointermove', move); end.removeEventListener('pointerup', up); end.removeEventListener('pointercancel', up);
+    const inside = (g) => { const q = g.querySelector('rect').getBoundingClientRect(); return e.clientX >= q.left - 8 && e.clientX <= q.right + 8 && e.clientY >= q.top - 8 && e.clientY <= q.bottom + 8; };
+    const boxes = [...svg.querySelectorAll('[data-pbox]')].filter(inside), tgt = boxes.find(g => g.dataset.kind === 'product' && g.dataset.rid) || boxes[0];
+    end.style.pointerEvents = '';
+    if (Math.hypot(e.clientX - sx, e.clientY - sy) < 5) {   // a click, not a drag: back in place; the second click in a row inserts
+      path.setAttribute('d', d0); end.setAttribute('cx', cx0); end.setAttribute('cy', cy0);
+      const now = Date.now(), twice = pbTap && pbTap.from === from && now - pbTap.at < 450;
+      pbTap = twice ? null : { from, at: now };
+      if (twice) run({ type: 'insert', key: from }); else if (hint) hint.textContent = 'double-click the circle: a new box on this arrow · drag it onto a part: a new arrow there (Shift: the arrow moves)';
+      return;
+    }
+    if (!tgt || tgt.dataset.kind !== 'product' || !tgt.dataset.rid || tgt.dataset.pbox === from) { path.setAttribute('d', d0); pbRedraw(wrap); if (hint && tgt) hint.textContent = 'drop the arrow on a part to make'; return; }
+    run({ type: 'relink', key: from, to: tgt.dataset.pbox, copy: !e.shiftKey });
+  };
+  end.addEventListener('pointermove', move); end.addEventListener('pointerup', up); end.addEventListener('pointercancel', up);
+}
 // one row per Good / project: the bar is the time it was held, orange where it travelled (with from → to), a diamond
 // where it was made into the next part (dashed line up to that part's row), the added value at each made part
 function timeGraph(c) {
@@ -1761,6 +2153,7 @@ function timeGraph(c) {
     s += `<text x="${8 + b.depth * 12}" y="${y + 15}" font-size="11.5" fill="${col}">${esc(clip(b.name, (b.units != null ? 28 : 34) - b.depth * 2))}${b.units != null ? `<tspan fill="#8f8e86"> ×${b.units}</tspan>` : ''}</text>`;
     if (b.planned) {   // expected, not yet happened: an outline with the days and hours it takes
       s += `<rect x="${x0.toFixed(1)}" y="${y + 6}" width="${(x1 - x0).toFixed(1)}" height="${RH - 12}" rx="3" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-dasharray="4 2"><title>${esc(b.name)}${b.units != null ? ` ×${b.units}` : ''}: ${b.project ? 'the project' : b.produced ? `made in ${b.days} d (${b.hours} h of work)` : `brought in ${b.days} d`}${b.who?.length ? ` by ${esc(b.who.join(', '))}` : ''} · ${esc(String(b.start).slice(0, 10))} → ${esc(String(b.end).slice(0, 10))}</title></rect>`;
+      if (b.arrive) { const z = Math.max(X(b.arrive), x1 + 3); s += `<rect x="${x1.toFixed(1)}" y="${y + 6}" width="${(z - x1).toFixed(1)}" height="${RH - 12}" rx="3" fill="#f0a030" fill-opacity="0.35" stroke="#f0a030" stroke-dasharray="4 2"><title>${esc(b.name)}: delivered to the next maker in ${b.deliver_days} d</title></rect>`; }
       if (b.who?.length && b.produced) { const w = b.who.length > 2 ? `${b.who.length} people` : b.who.join(' + '); s += `<text x="${(x1 + 4).toFixed(1)}" y="${y + 15}" font-size="9.5" fill="#8f8e86">${esc(clip(w, 34))}</text>`; }
       if (b.parent && row.has(b.parent) && !b.project) { const py = 6 + row.get(b.parent) * RH + RH / 2; s += `<path d="M${x1.toFixed(1)},${y + RH / 2} L${x1.toFixed(1)},${py}" fill="none" stroke="${col}" stroke-dasharray="3 2" opacity="0.6"/>`; }
       return;
@@ -1785,6 +2178,31 @@ function radLinks(r, label) {
   if (!r?.explorer) return '';
   return `<a href="${esc(r.explorer)}" target="_blank" rel="noopener" title="${esc(`${r.rid} · ${r.branch} · ${r.path}`)}">${esc(label)}</a> <button class="small copy" data-copy="${esc(r.clone)}" title="${esc(r.clone)}">clone branch</button>`;
 }
+// a started project's schedule, changed on the page (pbChart) — per project: { recipe, steps, planned, hist }, until signed
+const TE = new Map();
+async function schedEdit(t, te, rc, push) {
+  const f = t.planned_for, r = await post('project-tree', { template: f.template.id, shares: f.shares, start: f.start, recipe: rc }).catch(e => ({ error: e.message }));
+  if (r.error) { alert(`the schedule: ${r.error}`); return; }
+  if (push) te.hist.push(te.recipe || t.plan.recipe);
+  Object.assign(te, { recipe: rc, steps: r.steps, planned: r });
+  TE.set(t.holding, te);
+  openTree(t.holding, { back: true });
+}
+onData('pbdiscard', (b) => { TE.delete(b.dataset.pbdiscard); openTree(b.dataset.pbdiscard, { back: true }); });
+onData('pbsign', async (b) => {
+  const holding = b.dataset.pbsign, te = TE.get(holding);
+  if (!te) return;
+  b.disabled = true; b.textContent = 'signing…';
+  try {
+    const t = await api(`voucher/${encodeURIComponent(holding)}/tree`);
+    const keep = (t.plan?.steps || []).map(s => s.text).filter(x => !/^Day \d/.test(x));
+    const steps = [...new Set([...keep.slice(0, 1), ...(te.steps || []), ...keep.slice(1)])].slice(0, 16);
+    const r = await post('act', { type: 'project_plan', body: { project: holding, steps, needs: t.plan?.needs || [], recipe: te.recipe, ...(t.plan?.goal ? { goal: t.plan.goal } : {}) } });
+    if (r.applied === false) throw new Error(r.why);
+    TE.delete(holding); loaded.projects = false;
+    openTree(holding, { back: true });
+  } catch (e) { b.disabled = false; b.textContent = 'sign the revised plan'; alert(e.message); }
+});
 async function openTree(holding, { back = false } = {}) {
   const d = $('#treeDialog');
   try {
@@ -1799,7 +2217,16 @@ async function openTree(holding, { back = false } = {}) {
     const branch = t.voucher_radicle?.branch || t.steps.find(s => s.radicle)?.radicle.branch;
     $('#treeInfo').innerHTML = `${t.parts} part${t.parts > 1 ? 's' : ''} · ${t.chain?.total_km ?? t.total_km} km of goods travel · every step is a signed event on its author's own branch${t.explorer ? ` — <a href="${esc(t.explorer)}" target="_blank" rel="noopener">${esc(branch || t.radicle_repo)}</a>` : ''}`;
     $('#treeMap').innerHTML = '';
-    $('#treeChain').innerHTML = planFlow(t) + (t.planned ? plannedHtml(t.planned, { open: (t.chain?.bars || []).length <= 2 }) : '') + (t.plan ? `<details class="small"><summary>the plan, step by step${t.lead === meNow() ? ' — mark the steps here' : ''}</summary>${planHtml(t.plan, { project: t.holding, lead: t.lead })}</details>` : '') + chainView(t);
+    const nothingYet = t.planned && (t.chain?.bars || []).length <= 2 ? '<div class="small muted">Nothing has been made or brought for it yet: the expected supply chain above is the plan — the real parts, trips and production steps show here as they are signed.</div>' : '';
+    // the lead may change the schedule (only a plan with its own recipe): kept here until signed
+    const te = TE.get(t.holding) || { hist: [] };
+    if (te.planned) t.planned = te.planned;
+    const canEdit = t.lead === meNow() && t.plan?.recipe && t.planned_for;
+    const ed = canEdit ? { recipe: te.recipe || t.plan.recipe, undo: te.hist.length ? () => { const rc = te.hist.pop(); te.hist.length ? schedEdit(t, te, rc, false) : (TE.delete(t.holding), openTree(t.holding, { back: true })); } : null,
+      onRecipe: (rc) => schedEdit(t, te, rc, true) } : null;
+    const why = canEdit ? '' : !t.plan?.recipe ? 'its plan follows the catalog\'s template, with no recipe of its own' : t.lead !== meNow() ? 'only the project\'s lead changes its schedule' : 'this node runs older code — restart it';
+    const signBar = te.recipe ? `<div class="pbsign"><b>The schedule is changed here, not signed yet.</b> <button data-pbsign="${esc(t.holding)}">sign the revised plan</button> <button class="small" data-pbdiscard="${esc(t.holding)}">discard</button> <span class="small muted">its "Day" steps follow the new schedule; a step whose text changes starts again as to do</span></div>` : '';
+    $('#treeChain').innerHTML = planFlow(t) + signBar + (t.planned ? plannedHtml(t.planned, { open: (t.chain?.bars || []).length <= 2 || !!te.recipe, plan: t.plan, layout: t.holding, edit: ed, why }) : '') + (t.plan ? `<details class="small"><summary>the plan, step by step${t.lead === meNow() ? ' — mark the steps here' : ''}</summary>${planHtml(t.plan, { project: t.holding, lead: t.lead })}</details>` : '') + (nothingYet ? `${nothingYet}<details class="small"><summary>what is signed so far</summary>${chainView(t)}</details>` : chainView(t));
     $('#treeBody').innerHTML = treeNode(t);
     $('#treeClose').onclick = () => d.close();
     if (!d.open) d.showModal();

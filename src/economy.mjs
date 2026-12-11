@@ -1456,6 +1456,34 @@ function clampStock(S, h) {
   for (const st of [...m.keys()].sort()) { if (over <= 0) break; const k = Math.min(over, m.get(st)); m.set(st, m.get(st) - k); over -= k; if (!m.get(st)) m.delete(st); }
 }
 
+// the same good off the station's shelf (user 2026-12-11: "this station holds only 0 of it. How is this possible since the
+// pool should have it since it is not a custom product"): stock is kept per voucher, but a catalog good is the same good
+// whoever's voucher it is. When the shelf holds too few of my voucher, the common pool barters me, one for one, its own
+// vouchers of that good lying on that shelf, and keeps mine (its unit is wherever mine was). A project's own product
+// (h.recipe) is not swapped. shelfPick → [{ h, units, pool? }], up to `units`; shelfSources → the same covering all, or null
+function shelfPick(S, h, station, units) {
+  const own = Math.min(units, stockAt(S, h.id, station)), out = own ? [{ h, units: own }] : [];
+  let need = units - own;
+  if (need <= 0 || h.gsp !== 'good' || h.obligation || h.recipe) return out;
+  for (const [hid, m] of S.stock || []) {
+    const H = S.holdings.get(hid);
+    let left = m.get(station) || 0;
+    if (!left || !H || H === h || H.revoked || !H.minted || H.obligation || H.recipe || H.gsp !== 'good' || H.def.id !== h.def.id) continue;
+    for (const [o, n] of H.owners) {
+      if (!isPool(o) || left <= 0 || need <= 0) continue;
+      const k = Math.min(need, left, n - reserved(S, H.id, o));
+      if (k > 0) { out.push({ h: H, units: k, pool: o }); need -= k; left -= k; }
+    }
+    if (need <= 0) break;
+  }
+  return out;
+}
+const shelfSources = (S, h, station, units) => { const out = shelfPick(S, h, station, units); return out.reduce((a, x) => a + x.units, 0) < units ? null : out; };
+const shelfCount = (S, h, station) => shelfPick(S, h, station, 1e9).reduce((a, x) => a + x.units, 0);
+// the pool takes my units of h and hands me its units of the same good from the shelf
+function poolSwapShelf(h, me, src) { moveUnits(h, me, src.pool, src.units); moveUnits(src.h, src.pool, me, src.units); }
+export const shelfCan = (S, hid, station, units) => { const h = S.holdings?.get(hid); return !!h && !!shelfSources(S, h, station, units); };
+
 function applyStock(ctx, e) {
   const { S } = ctx;
   const b = e.body, h = S.holdings.get(b.holding);
@@ -1484,7 +1512,7 @@ function applyRedeem(ctx, e) {
   if (b.station === undefined) return runRedeem(ctx, e, null);
   if (h.gsp !== 'good' && !h.obligation) return 'only Goods are picked up at a station (a service is redeemed with its provider)';
   if (typeof b.station !== 'string' || !(b.station === 'any' || ID_RE.test(b.station)) || b.station === e.author) return "redeem: station is someone else's id or 'any'";
-  if (!h.obligation && b.station !== 'any' && stockAt(S, h.id, b.station) < b.units) return `that station holds only ${stockAt(S, h.id, b.station)}`;
+  if (!h.obligation && b.station !== 'any' && !shelfSources(S, h, b.station, b.units)) return `that station holds only ${shelfCount(S, h, b.station)}`;
   const days = b.days === undefined ? 1 : b.days;
   if (!Number.isFinite(days) || days <= 0 || days > 30) return 'redeem: days 0..30';
   (S.pending_swaps || (S.pending_swaps = new Map())).set(e._hash, { id: e._hash, kind: 'redeem', e, by: e.author, station: b.station, status: 'pending', at: e.at,
@@ -1499,14 +1527,14 @@ function runRedeem(ctx, e, ack) {
   if (unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
   const station = ack ? ack.author : null;
   if (h.closed) return 'the month of this obligation is over';
-  if (station && !h.obligation && stockAt(S, h.id, station) < b.units) return `this station holds only ${stockAt(S, h.id, station)} of it`;
+  const srcs = station && !h.obligation ? shelfSources(S, h, station, b.units) : null;
+  if (station && !h.obligation && !srcs) return `this station holds only ${shelfCount(S, h, station)} of it`;
   if (b.provider !== undefined) {
     if (b.provider !== h.author) return 'provider must be the one who issued the voucher';
     if (b.provider === me) return 'the issuer cannot redeem with themselves';
   }
-  moveUnits(h, me, null, b.units);
-  if (station && !h.obligation) addStock(S, h, station, -b.units);
-  clampStock(S, h);
+  if (srcs) for (const x of srcs) { if (x.pool) poolSwapShelf(h, me, x); moveUnits(x.h, me, null, x.units); addStock(S, x.h, station, -x.units); clampStock(S, x.h); }
+  else { moveUnits(h, me, null, b.units); clampStock(S, h); }
   const value = marketOf(ctx, h.def).value * b.units;
   if (h.obligation) {
     ratings.bump(me, 'infrastructure', valuePoints(ctx.R, value, 'infrastructure'), `did ${h.title} ×${b.units} (≈ ${glText(value)} gL), confirmed by ${station}`);
@@ -1514,6 +1542,7 @@ function runRedeem(ctx, e, ack) {
   } else S.totals.redeemed = (S.totals.redeemed || 0) + value;
   if (b.provider) ratings.bump(b.provider, 'promise', 1, `delivered ${h.title} ×${b.units}`);
   (S.redemptions || (S.redemptions = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, gsp: h.gsp, units: b.units, value, station, station_ack: ack ? ack._hash : null,
+    ...(srcs?.some(x => x.pool) ? { from_shelf: srcs.map(x => ({ holding: x.h.id, units: x.units, ...(x.pool ? { pool: x.pool } : {}) })) } : {}),
     provider: b.provider || null, issuer: h.author, how: h.obligation ? 'obligation done' : station ? 'picked up' : b.provider ? 'service received' : 'consumed', at: (ack || e).at, loc: (ack || e).loc || null });
   return '';
 }
@@ -1545,7 +1574,7 @@ function applyPickup(ctx, e) {
     if (!h.minted) return `${pre}a new Good is taken only after it is attested`;
     if (!Number.isInteger(it.units) || it.units < 1 || unitsOf(h, e.author) < it.units) return `${pre}not enough units`;   // the voucher stays mine: offered units may go home too
     if (reissues(ctx.R) && unitsOf(h, e.author) - reserved(S, h.id, e.author) < it.units) return `${pre}not enough free units (an open offer holds them)`;
-    if (b.station !== 'any' && stockAt(S, h.id, b.station) < it.units) return `${pre}that station holds only ${stockAt(S, h.id, b.station)}`;
+    if (b.station !== 'any' && !shelfSources(S, h, b.station, it.units)) return `${pre}that station holds only ${shelfCount(S, h, b.station)}`;
   }
   const days = b.days === undefined ? 1 : b.days;
   if (!Number.isFinite(days) || days <= 0 || days > 30) return 'pickup: days 0..30';
@@ -1569,12 +1598,15 @@ function runPickup(ctx, e, ack) {
     if (!h || h.revoked) return `${pre}no such holding`;
     if (unitsOf(h, me) < it.units) return `${pre}not enough units`;
     if (reissues(ctx.R) && unitsOf(h, me) - reserved(S, h.id, me) < it.units) return `${pre}not enough free units (an open offer holds them)`;
-    if (stockAt(S, h.id, ack.author) < it.units) return `${pre}this station holds only ${stockAt(S, h.id, ack.author)} of it`;
+    if (!shelfSources(S, h, ack.author, it.units)) return `${pre}this station holds only ${shelfCount(S, h, ack.author)} of it`;
   }
-  items.forEach((it, i) => pickupOne(ctx, e, ack, S.holdings.get(it.holding), it.units, items.length > 1 ? `:r${i}` : ':r'));
+  items.forEach((it, i) => {
+    const h = S.holdings.get(it.holding), suffix = items.length > 1 ? `:r${i}` : ':r';
+    shelfSources(S, h, ack.author, it.units).forEach((x, j) => { if (x.pool) poolSwapShelf(h, me, x); pickupOne(ctx, e, ack, x.h, x.units, j ? `${suffix}.${j}` : suffix, x.pool ? { gave: h.id, pool: x.pool } : null); });
+  });
   return '';
 }
-function pickupOne(ctx, e, ack, h, units, suffix) {
+function pickupOne(ctx, e, ack, h, units, suffix, pooled = null) {
   const { S } = ctx;
   const me = e.author, b = { units };
   addStock(S, h, ack.author, -b.units);
@@ -1588,7 +1620,7 @@ function pickupOne(ctx, e, ack, h, units, suffix) {
     S.holdings.set(nh.id, nh);
     (h.used_in || (h.used_in = [])).push({ holding: nh.id, def: h.def.id, name: h.title, units: b.units, by: me, at: ack.at, loc: ack.loc || null, reissued: true });
   }
-  (S.pickups || (S.pickups = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: b.units, station: ack.author, station_ack: ack._hash, at: ack.at, loc: ack.loc || null, ...(nh ? { reissued: nh.id } : {}) });
+  (S.pickups || (S.pickups = [])).push({ id: e._hash, by: me, holding: h.id, def: h.def.id, units: b.units, station: ack.author, station_ack: ack._hash, at: ack.at, loc: ack.loc || null, ...(nh ? { reissued: nh.id } : {}), ...(pooled ? { pool_swap: pooled } : {}) });
 }
 
 // ---- deliveries (user 2026-12-08: "barter them online by my side in the Station: I get the goods for real … but I

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectPlanView, projectTemplates, openRingChains } from '../src/economy.mjs';
-import { plannedTree } from '../src/project-tree.mjs';
+import { plannedTree, normRecipe } from '../src/project-tree.mjs';
 import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
@@ -282,6 +282,29 @@ const why = (S, e) => S.rejected.find(r => r.hash === e._h)?.why || '';
   S = fold();
   ok(units(S, bike2, b.id) === 0 && S.stock.get(bike2).get(st.id) === 1 && units(S, honey, b.id) === 4, `re-traded later: the bicycle is on the shelf again (${why(S, sw3)})`);
   ok(invariant(S).drift === 0, 'invariant drift 0');
+}
+
+// 6b. the same good off the shelf (user 2026-12-11: "this station holds only 0 of it. How is this possible since the pool
+//     should have it since it is not a custom product"): the pool's eggs on the shelf serve my eggs voucher, one for one
+{
+  const { w, b, st, fold } = setup();
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 20 }, { loc: SOF })._h;
+  w.emit('ana', 'give', { holding: eggs, units: 12, to: POOL });
+  w.emit('station', 'station_stock', { holding: eggs, units: 12 });
+  const mine = w.emit('boris', 'gsp_register', { def: G('good_eggs_dozen'), units: 4 }, { loc: SOF })._h;
+  const tooMany = w.emit('boris', 'pickup', { holding: mine, units: 4, station: st.id });
+  const pu = w.emit('boris', 'pickup', { holding: mine, units: 2, station: st.id });
+  const ack = w.emit('station', 'station_ack', { pickup: pu._h }, { other_parent: pu._h });
+  const rd = w.emit('boris', 'redeem', { holding: mine, units: 1, station: 'any' });
+  w.emit('station', 'station_ack', { redeem: rd._h }, { other_parent: rd._h });
+  const S = fold();
+  ok(!why(S, tooMany) && S.pending_swaps.get(tooMany._h)?.status === 'pending', `a pickup of 4 waits: the shelf has 3 of them by its scan (${why(S, tooMany)})`);
+  ok(!why(S, ack) && units(S, mine, POOL) === 3 && units(S, mine, b.id) === 1, `my eggs voucher went to the pool, 2 + 1 (${why(S, ack)})`);
+  ok(S.stock.get(eggs).get(st.id) === 9 && units(S, eggs, POOL) === 9, 'the pool’s eggs left the shelf: 12 → 9');
+  ok(S.pickups.find(p => p.id === pu._h)?.pool_swap?.gave === mine && S.redemptions.find(r => r.id === rd._h)?.from_shelf?.[0]?.holding === eggs, 'traceable: which voucher went to the pool, which came off the shelf');
+  const late = w.emit('station', 'station_ack', { pickup: tooMany._h }, { other_parent: tooMany._h });
+  ok(/holds only 0|not enough units/.test(why(fold(), late)), `then too few: refused (${why(fold(), late)})`);
+  ok(invariant(fold()).drift === 0, 'invariant drift 0');
 }
 
 // 7. bartered online at the station, goods still at home (user 2026-12-08: "I have one day to send the real goods via
@@ -1134,8 +1157,48 @@ for (const on of [true, false]) {
     const lbar = (n) => lt.bars.find(x => x.name === n);
     ok(lt.hours > 0 && lt.people.filter(x => x.hours > 0).length >= 5 && overlap(lbar('deck'), lbar('wheel')) && overlap(lbar('frame'), lbar('deck')) && lt.days <= 14, `the longboard's parts are made side by side (${lt.days} d, ${lt.hours} h)`);
     const st = lv.plan.steps;
-    ok(st[0] === 'Design the longboard' && st.at(-1) === 'Distribute to the backers' && st.some(x => /^Bring the raw materials: Steel tube/.test(x)) && st.some(x => /^Find or make what the catalog lacks: .*plywood/.test(x)) && st.some(x => /^Make deck ×10 — woodworker, day/.test(x)) && st.some(x => /^Assemble Longboard ×10/.test(x)),
-      `the steps bring and make every part, who and when (${st.length} steps)`);
+    ok(st[0] === 'Design the longboard' && st.at(-1) === 'Distribute to the backers' && st.some(x => /^Day 1–2 · Bring the raw materials: Steel tube/.test(x)) && st.some(x => /^Day 1–2 · Find or make what the catalog lacks: .*plywood/.test(x)) && st.some(x => /^Day \d+–\d+ · Make deck ×10 — woodworker$/.test(x)) && st.some(x => /^Day \d+(–\d+)? · Assemble Longboard ×10/.test(x)) && st.every(x => !x.endsWith("…")),
+      `the steps bring and make every part, who and when (${st.length} steps)${process.env.DBG ? st.join(" | ") : ""}`);
+    // user 2026-12-11: "leave a few days as space for delivering the different parts from different regions"
+    const asm = lbar('Longboard'), deck = lbar('deck');
+    ok(deck.deliver_days === 2 && Date.parse(asm.start) >= Date.parse(deck.arrive) && st.some(x => /^Day \d+–\d+ · Deliver .*deck ×10.* to longboard assembler$/.test(x)) && st.findIndex(x => /Deliver .*deck/.test(x)) < st.findIndex(x => /Assemble Longboard/.test(x)),
+      `a part from another workshop travels 2 days before it is assembled, as a step (${deck.arrive?.slice(0, 10)} → ${asm.start.slice(0, 10)})`);
+    const own = normRecipe({ ...lv.plan.recipe, parts: lv.plan.recipe.parts.map(p => (p.name === 'deck' ? { ...p, deliver_days: 5 } : p.name === 'wheel' ? { ...p, deliver_days: 0 } : p)) }).recipe;
+    const lo = plannedTree(cat, G('prj_community_bikes'), { shares: 10, recipe: own }), lob = (n) => lo.bars.find(x => x.name === n);
+    ok(lob('deck').deliver_days === 5 && !lob('wheel').deliver_days && lo.days > lt.days && /deliver_days 0..60/.test(normRecipe({ ...own, parts: own.parts.map((p, i) => (i ? p : { ...p, deliver_days: 99 })) }).error),
+      `the recipe's own delivery days: 5 for the deck, none for the wheels (${lt.days} → ${lo.days} d); more than 60 is refused`);
+    // user 2026-12-11: "a buffer between bring for frame (Steel tube, Day 1–2) and frame ×10 (Day 3)": the materials travel to
+    // the workshop too; a recipe input's own deliver_days wins
+    const steel = lt.bars.find(x => x.parent === lbar('frame').part && !x.produced);
+    ok(steel.deliver_days === 2 && Date.parse(lbar('frame').start) >= Date.parse(steel.arrive) && st.findIndex(x => /· Deliver the materials to the workshops: .*Steel tube/.test(x)) < st.findIndex(x => /Make frame/.test(x)) && st.findIndex(x => /Deliver the materials/.test(x)) > st.findIndex(x => /Bring the raw materials/.test(x)),
+      `the steel is delivered to the metalworkers before the frames are made (${steel.arrive?.slice(0, 10)} → ${lbar('frame').start.slice(0, 10)})`);
+    const near = normRecipe({ ...lv.plan.recipe, parts: lv.plan.recipe.parts.map(p => (p.name === 'frame' ? { ...p, inputs: p.inputs.map(x => ({ ...x, deliver_days: 0 })) } : p)) }).recipe;
+    const ln = plannedTree(cat, G('prj_community_bikes'), { shares: 10, recipe: near });
+    ok(!ln.bars.find(x => x.parent === ln.bars.find(b => b.name === 'frame').part && !x.produced).deliver_days && lt.bars.filter(b => b.produced && b.depth > 1).every(b => b.new_part),
+      'the steel at the workshop already (deliver_days 0): no buffer; the recipe\'s own parts are new parts');
+    // user 2026-12-11: "the orange boxes have to be resizable as well": a raw material's own days to find it
+    const slow = normRecipe({ ...lv.plan.recipe, parts: lv.plan.recipe.parts.map(p => (p.name === 'deck' ? { ...p, inputs: p.inputs.map(x => ({ ...x, source_days: 6 })) } : p)) }).recipe;
+    const ls = plannedTree(cat, G('prj_community_bikes'), { shares: 10, recipe: slow }), ply = ls.bars.find(x => x.parent === ls.bars.find(b => b.name === 'deck').part && !x.produced);
+    ok(ply.days === 6 && Date.parse(ls.bars.find(b => b.name === 'deck').start) - Date.parse(lbar('deck').start) === 4 * 864e5 && /source_days 0..60/.test(normRecipe({ ...slow, parts: slow.parts.map(p => ({ ...p, inputs: p.inputs.map(x => ({ ...x, source_days: 61 })) })) }).error),
+      `the plywood takes 6 days to find, not 2: the deck starts 4 days later (${ply.days} d); more than 60 is refused`);
+    // "in case a one-step product is not available": a catalog part nobody has is made, a new part; one someone has is brought
+    const none = plannedTree(cat, G('prj_community_bikes'), { shares: 10, available: new Set() });
+    const sub = none.bars.find(b => b.produced && b.depth > 1);
+    const have = plannedTree(cat, G('prj_community_bikes'), { shares: 10, available: new Set([sub.def]) });
+    const hb = have.bars.find(b => b.def === sub.def);
+    ok(sub.new_part && hb.ready && !hb.produced && !have.bars.some(b => b.parent === hb.part) && have.bars.length < none.bars.length && !plannedTree(cat, G('prj_community_bikes'), { shares: 10 }).bars.some(b => b.new_part || b.ready),
+      `${sub.name}: nobody has one → made from its materials, a new part; someone has → brought ready (${none.bars.length} → ${have.bars.length} bars)`);
+    // user 2026-12-11: "make a draft plan, so I may put additional remarks to 8B to update the plan"
+    const seen = [];
+    const revised = { template: 'prj_community_bikes', title: 'Longboard Collective — natural', shares: 10, asks: [{ def: 'svc_project_work_hour', units: 30 }], steps: ['Design the longboard', 'Distribute to the backers'] };
+    const fake3 = async (url, { body }) => { seen.push(JSON.parse(body).messages.map(m => m.content).join('\n')); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(revised) } }] }), text: async () => '' }; };
+    const rv = await planProject({ catalog: cat, text: 'a longboard brand', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: fake3, draft: { ...lv.plan, title: 'Longboard Collective' }, remarks: 'no paint, the boards stay natural' });
+    ok(seen.length === 1 && /no paint, the boards stay natural/.test(seen[0]) && /"title":"Longboard Collective"/.test(seen[0]) && /"use":"p2"/.test(seen[0]) && !/"Day \d/.test(seen[0]),
+      'a revision sends the 8B the draft (its recipe in its own words, no "Day" steps) and the remarks');
+    ok(rv.plan?.title === 'Longboard Collective — natural' && rv.plan.recipe?.product.name === 'Longboard' && rv.plan.steps.some(x => /^Day \d+.* · Assemble Longboard/.test(x)) && rv.plan.fits === false,
+      `the 8B's revision without a word on the recipe keeps the draft's recipe and its schedule (${rv.plan?.steps.length} steps)`);
+    const gone = await planProject({ catalog: cat, text: 'a longboard brand', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: async () => { throw new Error('offline'); }, draft: lv.plan, remarks: 'x' });
+    ok(!gone.plan && /the draft is as it was/.test(gone.problems.join()), 'the 8B away while revising: no template plan over the draft');
   }
   const tp = templatePlan({ catalog: cat, text: 'I want to make a brand of mine: skateboards, partially a free board' });
   ok(tp.fits === false && tp.needs.some(n => /no template makes it/.test(n.what)), 'no 8B and no template matches: it says so');
@@ -1183,6 +1246,7 @@ for (const on of [true, false]) {
   ok(S.stock.get(ice).get(st.id) === 8 && S.stock.get(bike).get(st.id) === 1 && provenanceTree(S, bike2.id).inputs[0]?.holding === bike, 'the shelf gives them up; each new voucher traces back to the old one');
   // all or none: the station's shelf lost one of the pack's goods before the scan → the whole pack waits
   const pk2 = w.emit('ana', 'pickup', P([{ holding: ice2.id, units: 1 }, { holding: honey, units: 1 }], 'any'));
+  w.emit('station', 'station_stock', { holding: ice, units: -8 });   // the ice cream left the shelf (eaten, sold out): no same good either
   const ack2 = w.emit('station', 'station_ack', { pickup: pk2._h }, { other_parent: pk2._h });
   S = fold();
   ok(why(S, ack2) !== '' && ice2.id && units(S, ice2.id, a.id) === 2 && !S.pickups.some(x => x.id === pk2._h), `all or none: one voucher not on this shelf, nothing moves (${why(S, ack2)})`);

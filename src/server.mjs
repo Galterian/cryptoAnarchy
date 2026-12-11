@@ -23,7 +23,8 @@
 //   POST /api/swap-draft { give: [{ holding, units }], text?, station?, pool?, no_llm? }   the station proposes my swap: the 1.7B
 //        picks what the pool holds, the units keep it within the station tolerance (±5 %)
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
-//   POST /api/project-plan { text, no_llm? }   the 8B drafts a new project (validated; the template's plan when it is away)
+//   POST /api/project-plan { text, no_llm?, draft?, remarks? }   the 8B drafts a new project (validated; the template's plan when
+//                                                it is away), or revises a draft by the remarks
 //   GET  /api/llm                where the 8B is (local / OCI gate) and whether it answers /health
 //   GET  /api/voucher/:holding   my signed voucher card { card, uri, qr } (src/voucher-card.mjs) — the QR code's text
 //   GET  /api/voucher/:holding/qr.svg   the card as a QR code (share it: print, screenshot, show on the phone)
@@ -56,19 +57,19 @@ import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody } from './barter.mjs';
 import { propose } from './assistant.mjs';
-import { planProject } from './project-plan.mjs';
+import { planProject, stepsOf } from './project-plan.mjs';
 import { suitedObligations } from './obligations.mjs';
 import { draftOffer } from './offer-draft.mjs';
 import { draftSwap } from './swap-draft.mjs';
 import { draftProposal } from './proposal-draft.mjs';
 import { changeableRules } from './economy.mjs';
-import { plannedTree, normRecipe } from './project-tree.mjs';
+import { plannedTree, normRecipe, availableIn } from './project-tree.mjs';
 import { hashgraphShare, pieceGraph, voucherBoxes, voucherActivity, eventVouchers } from './hashgraph-share.mjs';
 
 // The stations: whoever acks swaps and pick-ups, with their home (to pick the one I am at). → [{ id, name, region, lat, lon, acks }]
 function stationsList(events, profiles) {
   const n = new Map();
-  for (const e of events) if (e.type === 'station_ack') n.set(e.author, (n.get(e.author) || 0) + 1);
+  for (const e of events) if (e.type === 'station_ack' || e.type === 'station_stock') n.set(e.author, (n.get(e.author) || 0) + (e.type === 'station_ack' ? 1 : 0));   // a shelf with stock is a station too
   return [...n].map(([id, acks]) => { const p = profiles.get(id); return { id, name: p?.display_name || p?.handle || id.slice(0, 10), region: p?.region || null, lat: p?.home?.lat ?? null, lon: p?.home?.lon ?? null, acks }; })
     .sort((a, b) => b.acks - a.acks);
 }
@@ -164,7 +165,8 @@ export function views(node) {
     },
     async projectPlan(b, onText = null) {
       const { S, catalog } = st();
-      return plain(await planProject({ S, catalog, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home), onText }));
+      const draft = b.draft && typeof b.draft === 'object' && JSON.stringify(b.draft).length < 40000 ? b.draft : null;   // a draft to revise by the remarks
+      return plain(await planProject({ S, catalog, text: String(b.text || '').slice(0, 600), cfg: b.no_llm ? null : llmConfig(node.home), onText, draft, remarks: String(b.remarks || '').slice(0, 1200) }));
     },
     voucher(holding, q = {}) {
       const v = voucherQr(st().S, holding, { identity: node.identity, network: process.env.CA_NETWORK || 'global', ecl: ['L', 'M', 'Q', 'H'].includes(q.ecl) ? q.ecl : 'M', scale: Math.min(Math.max(Number(q.scale) || 4, 1), 16) });
@@ -201,7 +203,8 @@ export function views(node) {
             return { ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])), ...(e && node.isSandbox?.(e._hash) ? { sandbox: true } : e ? { radicle: radicleRef(e, rid, profiles, node.demo, node.repos.hashgraph) } : {}) }; }),
           inputs: n.inputs.map(deco) }; };
       const top = deco(t);
-      return plain({ ...top, chain: supplyChain(top), plan: projectPlanView(S.holdings.get(holding)), planned: S.holdings.get(holding)?.gsp === 'promise' ? plannedTree(node.catalog(), S.holdings.get(holding).def, { shares: S.holdings.get(holding).units, start: S.holdings.get(holding).at, recipe: S.holdings.get(holding).plan?.recipe || null }) : null, lead: S.holdings.get(holding)?.author || null,
+      const ph = S.holdings.get(holding);
+      return plain({ ...top, chain: supplyChain(top), plan: projectPlanView(ph), ...(ph?.gsp === 'promise' ? { planned_for: { template: { repo: ph.def.repo, id: ph.def.id }, shares: ph.units, start: ph.at } } : {}), planned: S.holdings.get(holding)?.gsp === 'promise' ? plannedTree(node.catalog(), S.holdings.get(holding).def, { shares: S.holdings.get(holding).units, start: S.holdings.get(holding).at, recipe: S.holdings.get(holding).plan?.recipe || null, available: availableIn(S) }) : null, lead: S.holdings.get(holding)?.author || null,
         // what the backers brought into a project (materials, work hours): boxes in its supply chain
         backed: [...(S.holdings.get(holding)?.paid_with || new Map())].map(([id, legs]) => ({ id, name: name(id), legs: legs.map(l => { const x = S.holdings.get(l.holding); return { holding: l.holding, name: x?.title || x?.def?.id || l.holding.slice(0, 8), def: x?.def.id || null, units: l.units }; }) })), radicle_repo: rid, explorer: top.voucher_radicle?.branch_url || (rid ? radicleLinks({ rid, branch: authorBranch(t.issuer, { demo: node.demo, handle: profiles.get(t.issuer)?.handle }), dir: node.repos.hashgraph })?.branch_url : null) });
     },
@@ -446,7 +449,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/barter') return send(200, V.barter(q));
         if (p === '/api/proposals') return send(200, V.proposals());
         if (p === '/api/choices') return send(200, V.choices(q));
-        if (p === '/api/project-tree') return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(q.template || '') }, { shares: Math.max(1, Math.min(10000, Number(q.shares) || 1)), start: q.start || new Date().toISOString() }) || { error: 'this template names no product to make' });
+        if (p === '/api/project-tree') return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(q.template || '') }, { shares: Math.max(1, Math.min(10000, Number(q.shares) || 1)), start: q.start || new Date().toISOString(), available: availableIn(st().S) }) || { error: 'this template names no product to make' });
         if (p === '/api/projects') return send(200, V.projects());
         if (p === '/api/project-templates') return send(200, plain(projectTemplates(node.state().S)));
         if (p === '/api/events') return send(200, V.events(q));
@@ -500,7 +503,10 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/project-tree') {
           const r = b.recipe ? normRecipe(b.recipe, { resolve: (x) => node.catalog().resolve(x) }) : null;
           if (r?.error) return send(200, { error: r.error });
-          return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(b.template || '') }, { shares: Math.max(1, Math.min(10000, Number(b.shares) || 1)), start: b.start || new Date().toISOString(), recipe: r?.recipe || null }) || { error: 'this template names no product to make' });
+          // with a recipe, the plan's steps too: a schedule changed on the page (boxes moved, made longer) is the plan's again
+          const tpl = { repo: 'projects', id: String(b.template || '') }, shares = Math.max(1, Math.min(10000, Number(b.shares) || 1)), have = availableIn(st().S);
+          const tree = plannedTree(node.catalog(), tpl, { shares, start: b.start || new Date().toISOString(), recipe: r?.recipe || null, available: have });
+          return send(200, tree ? { ...tree, ...(r?.recipe ? { steps: stepsOf(node.catalog(), node.catalog().resolve(tpl), r.recipe, shares, have) } : {}) } : { error: 'this template names no product to make' });
         }
         if (p === '/api/voucher/verify') return send(200, V.verifyVoucher(b));
         if (p === '/api/swap/preview') return send(200, V.swapPreview(b));
