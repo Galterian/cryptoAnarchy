@@ -170,6 +170,13 @@ ${v.uri}`);
       // a long-running node: an error escaping one of its optional parts (live tiers, the Radicle loop, the piece sync)
       // is logged with its stack, and the node keeps serving (user 2026-12-10: the node died under a Sign & append)
       for (const ev of ['uncaughtException', 'unhandledRejection']) process.on(ev, (e) => { console.error(`!! ${ev} — the node keeps running:\n${e?.stack || e}`); node.trace?.note(`!! ${ev}: ${e?.stack || e}`); });
+      // stopped from outside (user 2026-12-11: "Terminated", no indication): say by what, when, and how much memory was left
+      for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(sig, () => {
+        const mem = (b) => `${Math.round(b / 1048576)} MB`, used = process.memoryUsage();
+        const msg = `!! stopped by ${sig}${sig === 'SIGINT' ? ' (Ctrl+C)' : sig === 'SIGHUP' ? ' (the terminal closed)' : ' (from outside: the system, WSL or a kill)'} at ${new Date().toISOString()} — this node used ${mem(used.rss)}`;
+        console.error(msg); node.trace?.note(msg); node.trace?.stop?.();
+        process.exit(sig === 'SIGINT' ? 130 : 143);
+      });
       // the desktop's trace (src/trace.mjs): requests, slow ones, a blocked event loop → <home>/serve-trace.log; --no-trace: off
       if (process.env.CA_DEVICE !== 'phone' && !has('no-trace')) {
         const { makeTrace } = await import('../src/trace.mjs');

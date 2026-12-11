@@ -336,7 +336,7 @@ function setupNewProject() {
       <span class="k">backers (shares)</span><input name="np_shares" value="${p.shares}" size="4" inputmode="numeric">
       <span class="k">open for days</span><input name="np_days" value="${p.days}" size="4" inputmode="numeric">
       <span class="k">each backer brings</span><div data-rows="np_want"><div class="rowbox"></div><button type="button" class="small" id="npAdd">+ add</button></div>
-      <span class="k">measure</span><span>a share asks ${glb(p.ask_value)} for a share of ${glb(p.share_value)} ${p.fair ? '<span class="flag passed">fair</span>' : '<span class="flag yellow">check it</span>'}${p.delivers ? ` · each backer gets ${p.delivers.per_share} × ${esc(defName(p.delivers.id))}` : ''}</span>
+      <span class="k">measure</span><span>a share asks ${glb(p.ask_value)} for a share of ${glb(p.share_value)} ${p.fair ? '<span class="flag passed">fair</span>' : '<span class="flag yellow">check it</span>'}${p.delivers ? ` · each backer gets ${p.delivers.per_share} × ${esc(p.delivers.name || defName(p.delivers.id))}` : ''}</span>
     </div>
     ${p.recipe ? `<label class="small"><input type="checkbox" name="np_recipe" checked> the 8B's own recipe for <b>${esc(p.recipe.product.name)}</b>: ${p.recipe.parts.length} parts${p.recipe.roles?.length ? `, made by ${p.recipe.roles.map(x => `${esc(x.role)} ×${x.count}`).join(', ')}` : ''} <span class="flag yellow">proposed, not in the catalog</span> <span class="muted">kept with the project; untick to plan on the template's own product</span></label>`
       : p.fits === false ? `<div class="small err">⚠ no template makes this: the supply chain below is ${esc(p.template.name)}'s, not yours — plan with the 8B to get the product's own recipe</div>` : ''}
@@ -3157,4 +3157,12 @@ async function renderNetwork() {
   };
 }
 
+// the bottom navigation on a phone, always on screen (user 2026-12-11: "hidden until scroll up. Pin it"): out of the sticky
+// header, straight under body, so no ancestor can carry it away; back into the header on a wide screen
+{
+  const tabs = document.getElementById('tabs'), header = document.querySelector('header'), after = header?.querySelector('.who');
+  const mq = matchMedia('(max-width: 640px)');
+  const place = () => { if (!tabs || !header) return; if (mq.matches) { if (tabs.parentNode !== document.body) document.body.appendChild(tabs); } else if (tabs.parentNode !== header) header.insertBefore(tabs, after || null); };
+  place(); mq.addEventListener?.('change', place);
+}
 boot().catch(e => { document.querySelector('main').innerHTML = `<div class="panel err">Cannot reach the node API: ${esc(e.message)}. Start it with <code>node bin/ca.mjs serve</code>.</div>`; });

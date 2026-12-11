@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- INTERNET and the 127.0.0.1 cleartext scope come from the ca_node plugin's manifest. -->
+    <!-- The page's QR scanner (getUserMedia), asked for when a scan starts. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

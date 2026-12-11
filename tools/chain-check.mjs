@@ -1105,6 +1105,38 @@ for (const on of [true, false]) {
   const kb = (n) => k.bars.find(x => x.name.startsWith(n));
   ok(k.proposed && k.product.name === 'Skateboard' && k.product.units === 10 && kb('Deck').units === 10 && kb('Wheel').units === 40 && !k.bars.some(b => /Bicycle/.test(b.name)) && kb('Deck').who.every(w => /deck maker/.test(w)) && overlap(kb('Deck'), kb('Truck')),
     `the skateboard's own chain, not the bicycle's: decks and trucks made side by side (${k.days} d, ${k.raw.map(x => `${x.name} ×${x.units}`).join(', ')})`);
+  {
+    // user 2026-12-11: the 8B planned a longboard as "Community bicycles", saying it fits, with no recipe — the node checks the
+    // fit itself and asks the 8B once more, for the recipe only
+    const asked = [];
+    const plan1 = { template: 'prj_community_bikes', fits: true, title: 'Longboard Collective', shares: 10, asks: [{ def: 'svc_project_work_hour', units: 30 }], steps: ['Design the longboard'] };
+    const fake2 = async (url, { body }) => { const q = JSON.parse(body); const recipeOnly = /project_recipe/.test(body); asked.push(recipeOnly ? 'recipe' : 'plan');
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(recipeOnly ? { recipe: raw } : plan1) } }] }), text: async () => '' }; };
+    const r2 = await planProject({ catalog: cat, text: 'I want to make brand of mine Longboard that is partially a free board and have all mountains wheels', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: fake2 });
+    ok(asked.join() === 'plan,recipe' && r2.plan.recipe?.product.name === 'Skateboard' && r2.plan.fits === false && r2.problems.some(p => /does not make it/.test(p)),
+      `a template that does not make it: the node asks the 8B for the recipe (${asked.join()}, ${r2.plan.recipe?.product.name})`);
+    const bikes = await planProject({ catalog: cat, text: 'bicycles for the neighbourhood', cfg: { url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(plan1) } }] }), text: async () => '' }) });
+    ok(!bikes.plan.recipe && bikes.plan.fits === true, 'bicycles on the bicycle template: it fits, no recipe asked');
+  }
+  {
+    // user 2026-12-11: the 8B named its own parts by name ("deck", "trucks", "wheels") and gave no work hours — they became
+    // raw materials, 0 h of work, nothing side by side, and "paint" became the catalog's Painting (original)
+    const lb = { product: { name: 'Longboard', inputs: [{ use: 'frame', units: 1 }, { use: 'deck', units: 1 }, { use: 'trucks', units: 2 }, { use: 'wheels', units: 8 }, { use: 'bearing', units: 16 }, { use: 'paint', units: 1 }] },
+      roles: [{ role: 'longboard assembler', count: 1 }, { role: 'metalworker', count: 2 }, { role: 'woodworker', count: 1 }, { role: 'wheel maker', count: 1 }, { role: 'mechanic', count: 1 }],
+      parts: [{ id: 'p1', name: 'frame', role: 'metalworker', inputs: [{ use: 'steel tube', units: 2 }] }, { id: 'p2', name: 'deck', role: 'woodworker', inputs: [{ use: 'plywood', units: 1 }] },
+        { id: 'p3', name: 'truck', role: 'metalworker', inputs: [{ use: 'aluminum alloy', units: 0.5 }] }, { id: 'p4', name: 'wheel', role: 'wheel maker', inputs: [{ use: 'Natural rubber', units: 0.3 }] },
+        { id: 'p5', name: 'bearing', role: 'mechanic', inputs: [{ use: 'steel tube', units: 0.05 }] }, { id: 'p6', name: 'axle', role: 'mechanic', inputs: [{ use: 'steel tube', units: 0.2 }] }] };
+    const lv = validatePlan({ template: 'prj_community_bikes', fits: false, shares: 10, steps: ['Design the longboard', 'Source materials', 'Distribute to the backers'], recipe: lb }, { catalog: cat });
+    const li = lv.plan.recipe.product.inputs;
+    ok(li.filter(x => x.part).length === 6 && li.some(x => x.raw === 'paint') && lv.plan.recipe.parts[0].inputs[0].def?.id === 'good_steel_kg' && lv.plan.recipe.parts.every(p => p.labour_hours > 0),
+      `parts named by name are the parts; "steel tube" is the catalog's, "paint" is not a Painting; hours assumed (${JSON.stringify(li)})`);
+    const lt = plannedTree(cat, G('prj_community_bikes'), { shares: 10, recipe: lv.plan.recipe });
+    const lbar = (n) => lt.bars.find(x => x.name === n);
+    ok(lt.hours > 0 && lt.people.filter(x => x.hours > 0).length >= 5 && overlap(lbar('deck'), lbar('wheel')) && overlap(lbar('frame'), lbar('deck')) && lt.days <= 14, `the longboard's parts are made side by side (${lt.days} d, ${lt.hours} h)`);
+    const st = lv.plan.steps;
+    ok(st[0] === 'Design the longboard' && st.at(-1) === 'Distribute to the backers' && st.some(x => /^Bring the raw materials: Steel tube/.test(x)) && st.some(x => /^Find or make what the catalog lacks: .*plywood/.test(x)) && st.some(x => /^Make deck ×10 — woodworker, day/.test(x)) && st.some(x => /^Assemble Longboard ×10/.test(x)),
+      `the steps bring and make every part, who and when (${st.length} steps)`);
+  }
   const tp = templatePlan({ catalog: cat, text: 'I want to make a brand of mine: skateboards, partially a free board' });
   ok(tp.fits === false && tp.needs.some(n => /no template makes it/.test(n.what)), 'no 8B and no template matches: it says so');
   // on the ledger: the recipe goes with the project's plan, checked by the fold

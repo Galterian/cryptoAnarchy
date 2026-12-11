@@ -39,6 +39,13 @@ if [[ $MODE == release ]]; then
   [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH-}" && -f "$KSENV" ]] && source "$KSENV"
   : "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:?set GODOT_ANDROID_KEYSTORE_RELEASE_PATH/_USER/_PASSWORD (the cryptoAnarchy release keystore)}"
 fi
+# the Gradle and Kotlin daemons a build starts stay for hours, ~3.5 GB (user 2026-12-11: WSL out of memory, the node
+# terminated while the 8B answered): stopped when the build ends, however it ends
+stop_daemons() {
+  for d in "$PLUGINS"/ca_* godot/android/build; do [[ -x "$d/gradlew" ]] && (cd "$d" && ./gradlew --stop -q >/dev/null 2>&1) || true; done
+  pkill -u "$USER" -f KotlinCompileDaemon 2>/dev/null || true
+}
+trap stop_daemons EXIT
 OUT="$(pwd)/dist/android"; APK="$OUT/cryptoanarchy-$MODE.apk"
 mkdir -p "$OUT"
 # 0. the version: code + 1, name from package.json — into both export presets and (stage-node.sh) the app's build.json

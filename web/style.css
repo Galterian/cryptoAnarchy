@@ -232,7 +232,7 @@ th { background: #1b1b1a; }
   .voteform .vcomment { width: 100%; min-width: 0; }
   header { padding: 6px 12px; gap: 8px; backdrop-filter: none; background: #141413; }   /* a blur would make the header the bottom bar's box */
   .who { margin-left: 0; width: 100%; justify-content: space-between; font-size: 12px; }
-  nav#tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1100; flex-wrap: nowrap; overflow-x: auto; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: #141413f2; backdrop-filter: blur(10px); border-top: 1px solid #ffffff14; box-shadow: 0 -4px 16px #0009; scrollbar-width: none; }
+  nav#tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1100; flex-wrap: nowrap; overflow-x: auto; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: #141413f2; backdrop-filter: blur(10px); border-top: 1px solid #ffffff14; box-shadow: 0 -4px 16px #0009; scrollbar-width: none; transform: translateZ(0); will-change: transform; }   /* its own layer: a WebView repaints it while scrolling */
   nav#tabs::-webkit-scrollbar { display: none; }
   nav#tabs a { flex: 1 0 64px; flex-direction: column; gap: 2px; padding: 5px 2px; font-size: 10.5px; text-align: center; border-radius: 10px; }
   nav#tabs a .ic { width: 22px; height: 22px; }

@@ -130,7 +130,8 @@ export function plannedTree(catalog, template, { shares = 1, start = null, party
   const expand = (d, units, depth, path, seen) => {
     parts++;
     const raw = d.raw || {}, inputs = Array.isArray(raw.inputs) ? raw.inputs : [];
-    const node = { part: path, def: d.id, repo: d.repo, name: d.name, gsp: d.gsp, role: d.role, proposed: !!d.proposed, units: Math.ceil(units - 1e-9), hours: (Number(raw.labour_hours) || 0) * units, depth, children: [] };
+    const brought = depth > 1 && !inputs.length && d.repo !== 'recipe';   // a catalog item with no inputs is brought, not made by the party (the product itself is made)
+    const node = { part: path, def: d.id, repo: d.repo, name: d.name, gsp: d.gsp, role: d.role, proposed: !!d.proposed, units: Math.ceil(units - 1e-9), hours: brought ? 0 : (Number(raw.labour_hours) || 0) * units, depth, children: [] };
     if (seen.has(d.id)) return node;   // a recipe that loops: stop there
     for (const [i, x] of inputs.entries()) {
       if (parts >= maxParts) { truncated = true; break; }

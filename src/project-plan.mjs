@@ -18,7 +18,7 @@
 //   plan: { template, title, shares, days, asks: [{ def, name, units, value }], ask_value, share_value, fair, steps, fits, recipe?,
 //           needs: [{ what, kind, why }], questions: [string], assumptions: [string], why, events: [gsp_register body, offer body (holding: the register event's hash, filled in on signing)] }
 import { askJson } from './llm.mjs';
-import { normRecipe, RECIPE_LIMITS } from './project-tree.mjs';
+import { normRecipe, plannedTree, RECIPE_LIMITS } from './project-tree.mjs';
 
 export const NEED_KINDS = ['material', 'tool', 'skill', 'people', 'permission', 'place', 'information', 'catalog'];
 
@@ -83,6 +83,25 @@ export function planContext({ S, catalog, text = '', maxDefs = 70 }) {
   return `Project templates:\n${T.join('\n')}\n\nWhat a share may ask for:\n${defs.join('\n')}\n\nThe person's idea: ${text || '(none: suggest a useful local project)'}`;
 }
 
+/** The steps a recipe takes, in the order of its schedule (user 2026-12-11: "does not create the products required from
+ *  raw materials and does not create the raw materials if they are missing as steps"): bring the raw materials, find or
+ *  make the ones the catalog lacks, make each part — who, which days — and assemble the product. */
+export function stepsOf(catalog, t, recipe, shares) {
+  const tree = plannedTree(catalog, t, { shares, recipe });
+  if (!tree) return [];
+  const d = (iso) => Date.parse(iso) / 864e5, span = (b) => `day ${Math.floor(d(b.start)) + 1}${Math.ceil(d(b.end)) > Math.floor(d(b.start)) + 1 ? `–${Math.ceil(d(b.end))}` : ''}`;
+  const bars = tree.bars.filter(b => !b.project);
+  const raws = bars.filter(b => !b.produced), made = bars.filter(b => b.produced).sort((a, b) => d(a.start) - d(b.start) || d(a.end) - d(b.end));
+  const sum = (xs) => { const m = new Map(); for (const b of xs) m.set(b.name, (m.get(b.name) || 0) + b.units); return [...m].map(([n, u]) => `${n} ×${u}`).join(', '); };
+  const out = [];
+  const known = raws.filter(b => !b.proposed), lacking = raws.filter(b => b.proposed);
+  const org = tree.people.find(p => /organi[sz]|coordinat|lead|manag/i.test(p.role))?.name;
+  if (known.length) out.push(`Bring the raw materials: ${sum(known)}${org ? ` — ${org}` : ''}, ${span(known[0])}`);
+  if (lacking.length) out.push(`Find or make what the catalog lacks: ${sum(lacking)}${org ? ` — ${org}` : ''}, ${span(lacking[0])}`);
+  for (const b of made) out.push(`${b.depth === 1 ? 'Assemble' : 'Make'} ${b.name} ×${b.units}${b.who?.length ? ` — ${b.who.join(', ')}` : ''}, ${span(b)}`);
+  return out.map(s => s.slice(0, 160));
+}
+
 /** Check a raw plan (from the 8B or the template) and make it signable. → { plan, problems } */
 export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
   const problems = [];
@@ -118,19 +137,37 @@ export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
     askValue = asks.reduce((a, x) => a + valueOf(S, x.d) * x.units, 0);
     problems.push(`a share asked ${gl(before)} for a share of ${gl(sv)}: scaled to ${gl(askValue)}`);
   }
-  // the project's own recipe (the 8B's "use" strings: a part id, a catalog id, else a raw material by name)
-  let recipe = null;
+  // the project's own recipe. The 8B's "use" strings name a part by id or by name (user 2026-12-11: it wrote "deck",
+  // "truck", "wheel" for its own parts p1…, which became raw materials — 0 h of work, nothing side by side), a catalog
+  // item by id or by name ("steel tube" → Steel tube (kg)), else a raw material the catalog lacks
+  let recipe = null, recipeSteps = null;
   if (raw.recipe && raw.fits !== true) {
-    const partIds = new Set((Array.isArray(raw.recipe.parts) ? raw.recipe.parts : []).map(p => String(p?.id || '')));
-    const conv = (xs) => (Array.isArray(xs) ? xs : []).map(x => { const u = String(x?.use ?? x?.part ?? x?.def?.id ?? x?.raw ?? '').trim(); const d = byId(catalog, u);
-      return partIds.has(u) ? { part: u, units: x.units } : d && d.gsp !== 'promise' ? { def: { repo: d.repo, id: d.id }, units: x.units } : { raw: u, units: x.units }; });
-    const r0 = raw.recipe;
-    const r = normRecipe({ ...r0, product: { ...(r0.product || {}), inputs: conv(r0.product?.inputs) }, parts: (Array.isArray(r0.parts) ? r0.parts : []).slice(0, RECIPE_LIMITS.parts).map(p => ({ ...p, inputs: conv(p?.inputs) })) });
+    const r0 = raw.recipe, parts0 = (Array.isArray(r0.parts) ? r0.parts : []).slice(0, RECIPE_LIMITS.parts);
+    const key = (s) => String(s || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-zа-я0-9]+/g, ' ').trim().replace(/(es|s)$/, '');
+    const partBy = new Map();
+    parts0.forEach((p, i) => { if (!p?.id) p.id = `p${i + 1}`; partBy.set(String(p.id).toLowerCase(), p.id); if (p.name) partBy.set(key(p.name), p.id); });
+    const findPart = (u) => partBy.get(u.toLowerCase()) || partBy.get(key(u)) || [...partBy].find(([k]) => k.length > 3 && (key(u).split(' ')[0] === k.split(' ')[0]))?.[1] || null;
+    const goods = catalog.list().filter(d => d.gsp !== 'promise' && d.repo !== 'projects');
+    const words = (s) => key(s).split(' ').map(w => w.replace(/(es|s)$/, ''));
+    const findDef = (u) => byId(catalog, u) || goods.find(d => key(d.name) === key(u)) || goods.find(d => { const a = words(d.name), b = words(u); return b.length && b.every((w, i) => a[i] === w); }) || null;
+    const conv = (xs, self) => (Array.isArray(xs) ? xs : []).map(x => { const u = String(x?.use ?? x?.part ?? x?.def?.id ?? x?.raw ?? '').trim(); const pid = findPart(u); const d = pid ? null : findDef(u);
+      return pid && pid !== self ? { part: pid, units: x.units } : d && d.gsp !== 'promise' ? { def: { repo: d.repo, id: d.id }, units: x.units } : { raw: u, units: x.units }; }).filter(x => x.raw !== '');
+    const product = { ...(r0.product || {}), inputs: conv(r0.product?.inputs) };
+    const parts = parts0.map(p => ({ ...p, inputs: conv(p?.inputs, p.id) }));
+    // a part nothing is made of goes into the product; work hours not given: 1 h per unit
+    const used = new Set([product, ...parts].flatMap(p => p.inputs.filter(x => x.part).map(x => x.part)));
+    for (const p of parts) if (!used.has(p.id)) { product.inputs.push({ part: p.id, units: 1 }); problems.push(`${p.name || p.id}: not in what the product is made of — added, ×1`); }
+    const noHours = [product, ...parts].filter(p => !(Number(p.labour_hours) > 0));
+    const perOne = (id) => Math.max(1, ...[product, ...parts].flatMap(p => p.inputs.filter(x => x.part === id).map(x => Number(x.units) || 1)));
+    for (const p of noHours) p.labour_hours = p === product ? 1 : Math.max(0.05, Math.round(100 / perOne(p.id)) / 100);
+    if (noHours.length) problems.push(`work hours not given: about 1 h per ${product.name || 'product'} assumed for each part (${noHours.map(p => `${p.name || p.id} ${p.labour_hours} h`).join(', ')})`);
+    const r = normRecipe({ ...r0, product, parts });
     if (r.error) problems.push(`the 8B's recipe dropped: ${r.error}`);
     else {
       recipe = r.recipe;
       const lacks = new Set([recipe.product, ...recipe.parts].flatMap(p => p.inputs.filter(x => x.raw).map(x => x.raw)));
-      for (const m of lacks) needs.push({ what: m, kind: 'material', why: `the recipe of ${recipe.product.name} needs it; the catalog has no such item yet` });
+      needs.unshift(...[...lacks].map(m => ({ what: m, kind: 'material', why: `the recipe of ${recipe.product.name} needs it; the catalog has no such item yet` })));
+      recipeSteps = stepsOf(catalog, t, recipe, shares);
     }
   }
   const fits = raw.fits === false || recipe ? false : raw.fits === true ? true : null;
@@ -146,9 +183,12 @@ export function validatePlan(raw, { S, catalog, tolerance = 0.15 } = {}) {
       ask_value: askValue, share_value: sv, fair: !sv || Math.abs(askValue / sv - 1) <= tolerance + 0.05,
       delivers: recipe ? { id: null, name: recipe.product.name, per_share: recipe.units_per_share, proposed: true } : t.raw?.promise?.delivers ? { ...t.raw.promise.delivers, per_share: t.raw.promise.units_per_share || 1 } : null,
       fits, ...(recipe ? { recipe } : {}),
-      steps: (Array.isArray(raw.steps) ? raw.steps : []).map(s => String(s).slice(0, 160)).filter(Boolean).slice(0, 8),
+      steps: (() => { const st = (Array.isArray(raw.steps) ? raw.steps : []).map(s => String(s).slice(0, 160)).filter(Boolean).slice(0, 8);
+        if (!recipeSteps?.length) return st;
+        const mid = recipeSteps.slice(0, 16 - Math.min(2, st.length));
+        return [...new Set([...(st.length ? [st[0]] : []), ...mid, ...(st.length > 1 ? [st.at(-1)] : [])])].slice(0, 16); })(),
       why: String(raw.why || '').slice(0, 300),
-      needs: needs.slice(0, 12),
+      needs: needs.slice(0, 16),
       questions: (Array.isArray(raw.questions) ? raw.questions : []).map(q => clip(q, 160)).filter(Boolean).slice(0, 5),
       assumptions: (Array.isArray(raw.assumptions) ? raw.assumptions : []).map(q => clip(q, 160)).filter(Boolean).slice(0, 6),
       events: [
@@ -166,11 +206,29 @@ export function templatePlan({ catalog, text = '' }) {
   const score = (t) => words.filter(w => `${t.id} ${t.name} ${t.raw?.goal || ''} ${t.raw?.category || ''}`.toLowerCase().includes(w)).length;
   const t = [...T].sort((a, b) => score(b) - score(a))[0];
   if (!t) return null;
-  const fits = score(t) > 0 ? null : false;   // no word of the idea in any template: only the first, and it says so
-  return { template: t.id, title: t.name, ...(fits === false && words.length ? { fits, needs: [{ what: `a recipe for “${String(text).trim().slice(0, 60)}”: no template makes it`, kind: 'catalog', why: `planned on ${t.name} only for its shares; ask the 8B for the product's own recipe` }] } : {}), shares: t.raw?.funding?.min_backers || 5, asks: [], days: 30,
+  const fits = templateFits(catalog, t, text) ? null : false;   // no word of the idea in the template or its product: it says so
+  return { template: t.id, title: t.name, ...(fits === false && ideaWords(text).length ? { fits, needs: [{ what: `a recipe for “${String(text).trim().slice(0, 60)}”: no template makes it`, kind: 'catalog', why: `planned on ${t.name} only for its shares; ask the 8B for the product's own recipe` }] } : {}), shares: t.raw?.funding?.min_backers || 5, asks: [], days: 30,
     steps: ['Register the project and offer its shares', 'Find backers: they bring the materials and their work hours', `Do the work, then deliver each backer ${t.raw?.promise?.units_per_share || 1} × ${t.raw?.promise?.delivers?.id || 'what it promised'}`],
     why: 'the template’s own plan (the 8B was not asked or not reachable)' };
 }
+
+// Does a template make what the idea makes? The node checks it, not only the 8B (user 2026-12-11: a longboard planned
+// as "Community bicycles", the 8B saying it fits): a word of the idea in the template or in the product it delivers.
+const STOP = new Set(['want', 'make', 'brand', 'mine', 'that', 'this', 'have', 'with', 'from', 'partially', 'some', 'want', 'like', 'build', 'create', 'project', 'community', 'local', 'their', 'they', 'will', 'should', 'would', 'also', 'more', 'than', 'very', 'just', 'only', 'each', 'every']);
+export function ideaWords(text) { return [...new Set(String(text).toLowerCase().split(/[^a-zа-я0-9]+/).filter(w => w.length > 3 && !STOP.has(w)))]; }
+export function templateFits(catalog, t, text) {
+  const words = ideaWords(text).map(w => w.replace(/(es|s)$/, ''));
+  if (!words.length) return true;
+  const d = t?.raw?.promise?.delivers ? catalog.resolve(t.raw.promise.delivers) : null;
+  const hay = `${t?.id || ''} ${t?.name || ''} ${t?.raw?.goal || ''} ${t?.raw?.category || ''} ${d?.name || ''} ${d?.id || ''}`.toLowerCase();
+  return words.some(w => hay.includes(w));
+}
+
+const RECIPE_ONLY = { type: 'object', required: ['recipe'], properties: { recipe: PLAN_SCHEMA.properties.recipe } };
+const SYSTEM_RECIPE = `You break a product down for a community workshop in a barter economy. Give the recipe of the product the
+person's idea makes: its parts down to raw materials (inputs per unit: a part id p1 …, a catalog id from the list, or the
+short name of a raw material the list lacks), the work hours per unit of each part, and the roles of the people who make
+them (each part names its role; roles with how many people). Answer as JSON.`;
 
 export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl, onText = null } = {}) {
   const t0 = Date.now();
@@ -187,5 +245,15 @@ export async function planProject({ S, catalog, text = '', cfg = null, fetchImpl
     if (!s.plan) return fallback(`8B plan dropped: ${v.problems.join('; ')}`);
     return { source: '8b+template', via: r.via, plan: s.plan, problems: [...v.problems, ...s.problems], ms: Date.now() - t0 };
   }
+  // the 8B planned on a template that does not make it and gave no recipe: ask it once more, for the recipe only
+  const tpl = templates(catalog).find(x => x.id === v.plan.template.id);
+  if (!v.plan.recipe && text && !templateFits(catalog, tpl, text)) {
+    const r2 = await askJson(cfg, { system: SYSTEM_RECIPE, user: `${planContext({ S, catalog, text })}\n\nThe templates do not make it (the nearest, ${tpl.name}, makes ${v.plan.delivers?.id || 'something else'}): give the recipe of what the idea makes.`, schema: RECIPE_ONLY, name: 'project_recipe', maxTokens: 1600, onText, ...(fetchImpl ? { fetchImpl } : {}) });
+    const v2 = !r2.error && r2.json?.recipe ? validatePlan({ ...r.json, fits: false, recipe: r2.json.recipe }, { S, catalog, tolerance }) : null;
+    if (v2?.plan?.recipe) return { source: '8b', via: r.via, ...v2, problems: [...v2.problems, `${tpl.name} does not make it: the 8B drafted its own recipe`], ms: Date.now() - t0 };
+    v.plan.fits = false;
+    v.plan.needs.unshift({ what: `a recipe for “${String(text).trim().slice(0, 60)}”: no template makes it`, kind: 'catalog', why: `planned on ${tpl.name} only for its shares${r2.error ? ` (8B: ${r2.error})` : ''}` });
+    v.problems.push(`${tpl.name} does not make it, and the 8B gave no recipe${r2.error ? ` (${r2.error})` : ''}`);
+  } else if (!v.plan.recipe && v.plan.fits === null) v.plan.fits = true;
   return { source: '8b', via: r.via, ...v, ms: Date.now() - t0, ...(r.fell_back ? { fell_back: r.fell_back } : {}) };
 }

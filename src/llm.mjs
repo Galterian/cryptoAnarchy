@@ -111,14 +111,28 @@ const UNREACHABLE = /^(ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN
 /** One JSON answer held to `schema`. → { json, ms, via } | { error, ms }. The local 8B unreachable → the OCI one, once.
  *  onText(textSoFar): the answer streams (SSE) and each new piece is reported — the findings so far, before the end
  *  (user 2026-12-09: "can you show the 8B findings so far, or they need to be served at the end?"). */
-export async function askJson(cfg, { system, user, schema, name = 'answer', maxTokens = 1200, temperature = 0.3, fetchImpl = longFetch, onText = null }) {
+export async function askJson(cfg, { system, user, schema, name = 'answer', maxTokens = 1200, temperature = 0.3, fetchImpl = longFetch, onText = null, loadWaitMs = LOAD_WAIT_MS, sleep = SLEEP }) {
   if (!cfg?.url) return { error: cfg?.tier === 'small' ? 'no 1.7B configured' : 'no 8B configured', ms: 0 };
-  const r = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText });
+  const r = await askLoaded(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText, loadWaitMs, sleep });
   if (!r.error || !cfg.fallback || !UNREACHABLE.test(r.error)) return r;
   const from = cfg.url;
   Object.assign(cfg, { url: cfg.fallback.url, key: cfg.fallback.key, fallback: null, timeoutMs: Math.max(cfg.timeoutMs, (cfg.tier === 'small' ? 5 : 30) * 60_000) });
-  const again = await askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText });
+  const again = await askLoaded(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText, loadWaitMs, sleep });
   return { ...again, ms: again.ms + r.ms, fell_back: { from, error: r.error } };
+}
+
+// a model server still loading its model answers 503 "Loading model" (user 2026-12-11: the plan fell back to the
+// template at once): that passes, so wait for it — every 15 s, up to 10 minutes — before giving up
+const LOAD_WAIT_MS = 10 * 60_000, SLEEP = (ms) => new Promise(res => setTimeout(res, ms));
+const LOADING = /^http 503\b.*loading/i;
+async function askLoaded(cfg, opts) {
+  const t0 = Date.now();
+  for (let i = 0; ; i++) {
+    const r = await askOnce(cfg, opts);
+    if (!r.error || !LOADING.test(r.error)) return i ? { ...r, ms: Date.now() - t0, waited_for_load: i } : r;
+    if (Date.now() - t0 + 15_000 > opts.loadWaitMs) return { error: `the ${cfg.tier === 'small' ? '1.7B' : '8B'} is still loading its model after ${Math.round((Date.now() - t0) / 60_000)} min — try again in a few minutes`, ms: Date.now() - t0 };
+    await opts.sleep(15_000);
+  }
 }
 
 async function askOnce(cfg, { system, user, schema, name, maxTokens, temperature, fetchImpl, onText }) {

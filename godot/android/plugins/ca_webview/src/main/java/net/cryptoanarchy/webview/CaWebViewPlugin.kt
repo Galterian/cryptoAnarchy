@@ -13,8 +13,13 @@ package net.cryptoanarchy.webview
 //
 // Signals: page_loaded(url:String), load_error(code:int, description:String)
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.graphics.Color
 import android.util.Log
 import android.view.ViewGroup
@@ -41,6 +46,9 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
     )
 
     private var webView: WebView? = null
+    // the page asked for the camera (scanning a QR, user 2026-12-11: "camera: permission denied") before Android granted it
+    private var pendingCamera: PermissionRequest? = null
+    private val CAMERA_REQ = 7461
     private var lastUrl: String? = null   // reloaded into a fresh WebView if the renderer dies
 
     @UsedByGodot
@@ -117,11 +125,43 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
                         }
                     }
                 }
+                // Keep the page clear of the status and navigation bars (user 2026-12-11: the bottom navigation was
+                // hidden until scrolled): the WebView is inset by them, so the page's fixed bottom bar is on screen.
+                wv.setOnApplyWindowInsetsListener { v, insets ->
+                    val (top, bottom) = if (Build.VERSION.SDK_INT >= 30) {
+                        val b = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
+                        b.top to b.bottom
+                    } else {
+                        @Suppress("DEPRECATION") (insets.systemWindowInsetTop to insets.systemWindowInsetBottom)
+                    }
+                    val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+                    if (lp != null && (lp.topMargin != top || lp.bottomMargin != bottom)) { lp.setMargins(0, top, 0, bottom); v.layoutParams = lp }
+                    insets
+                }
+                // The camera for the page's QR scanner (getUserMedia): granted here once Android has granted it to the app.
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        act.runOnUiThread {
+                            if (!request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) { request.deny(); return@runOnUiThread }
+                            if (act.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                            } else {
+                                pendingCamera?.deny()
+                                pendingCamera = request
+                                act.requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQ)
+                            }
+                        }
+                    }
+                    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                        if (pendingCamera === request) pendingCamera = null
+                    }
+                }
                 // Attach to the activity's root content view so it floats over
                 // the Godot GLSurfaceView. decorView's content frame is reliable
                 // across Godot editor templates.
                 val root = act.findViewById<ViewGroup>(android.R.id.content)
                 root.addView(wv)
+                wv.requestApplyInsets()
                 webView = wv
                 Log.i(TAG, "WebView attached, loading $url")
             }
@@ -129,6 +169,15 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
             webView?.loadUrl(url)
         }
         return true
+    }
+
+    // Android's answer to the camera request: grant or deny what the page asked for
+    override fun onMainRequestPermissionsResult(requestCode: Int, permissions: Array<String?>?, grantResults: IntArray?) {
+        if (requestCode != CAMERA_REQ) return
+        val req = pendingCamera ?: return
+        pendingCamera = null
+        val ok = grantResults?.isNotEmpty() == true && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        activity?.runOnUiThread { if (ok) req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else req.deny() }
     }
 
     @UsedByGodot

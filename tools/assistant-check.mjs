@@ -203,6 +203,17 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
   ok(asked.stream === true && seen.length === 3 && seen[0] === pieces[0] && r.json?.title === 'More eggs' && r.json.analysis[0] === 'eggs are missing', `streamed: ${seen.length} pieces reported as they came, the whole answer parsed (${r.error || r.json?.title})`);
   const plainAns = async () => ({ ok: true, status: 200, chunks: async function* () { yield Buffer.from(JSON.stringify({ choices: [{ message: { content: '{"x":1}' } }] })); } });
   ok((await askJson({ url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, { system: 's', user: 'u', onText: () => {}, fetchImpl: plainAns })).json?.x === 1, 'a server that ignores stream: its plain answer still parses');
+  // user 2026-12-11: "8B: http 503 Loading model" fell back to the template at once — a model loading is waited for
+  {
+    let n = 0, slept = 0;
+    const loading = async () => (++n <= 2 ? { ok: false, status: 503, text: async () => '{"error":{"message":"Loading model","type":"unavailable_error","code":503}}' } : { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"x":2}' } }] }), text: async () => '' });
+    const w = await askJson({ url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, { system: 's', user: 'u', fetchImpl: loading, sleep: async (ms) => { slept += ms; } });
+    ok(w.json?.x === 2 && n === 3 && slept === 30_000 && w.waited_for_load === 2, `the model loading: waited 2 × 15 s, then answered (${n} asks)`);
+    const never = await askJson({ url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, { system: 's', user: 'u', fetchImpl: async () => ({ ok: false, status: 503, text: async () => 'Loading model' }), sleep: async () => {}, loadWaitMs: 0 });
+    ok(/still loading its model/.test(never.error), `still loading after the wait: a clear error (${never.error})`);
+    const other = await askJson({ url: 'http://127.0.0.1:8096', timeoutMs: 5000 }, { system: 's', user: 'u', fetchImpl: async () => ({ ok: false, status: 503, text: async () => 'busy' }), sleep: async () => { throw new Error('must not wait'); } });
+    ok(/^http 503 busy/.test(other.error), 'another 503 is not waited for');
+  }
   const src = fs.readFileSync(path.join(here, '..', 'web', 'app.js'), 'utf8');
   const fn = src.slice(src.indexOf('function partialJson('), src.indexOf('\n}\n', src.indexOf('function partialJson(')) + 2);
   const partialJson = new Function(`${fn}; return partialJson;`)();
