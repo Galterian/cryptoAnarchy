@@ -49,6 +49,11 @@ const want = [{ def: { repo: 'goods', id: 'good_eggs_dozen' }, units: nEggs }], 
 const pv = await post('boris', 'swap/preview', { give, want, station: ids.station });
 ok(pv.applied && pv.pending?.status === 'pending', `preview: it would wait for the station (${pv.why})`);
 const sw = await post('boris', 'swap', { give, want, station: ids.station });
+// every barter ends with a scan: no "swap now" over HTTP (user 2026-12-12)
+const now1 = await post('boris', 'swap', { give, want }), now2 = await post('boris', 'act', { type: 'swap', body: { give, want, station: '' } });
+const pd = await post('boris', 'pack-draft', { give, want });
+ok(pd.body?.legs?.length >= 2 && pd.with && pd.legs.every(l => l.from === pd.with || l.to === pd.with), `my own packed deal over HTTP: ${pd.problems ? pd.problems.join(' · ') : `with ${pd.name}`}`);
+ok(now1.applied === false && /needs a station/.test(now1.why) && now2.applied === false && /needs a station/.test(now2.why), `a swap without a station is refused (${now1.why})`);
 refresh();
 ok(sw.applied && sw.uri?.startsWith('cryptoanarchy:swap:') && sw.qr?.version >= 1, `swap signed, QR v${sw.qr?.version} (${sw.why})`);
 const svg = await (await fetch(url('boris', `swap/${sw.hash}/qr.svg`))).text();
@@ -129,6 +134,24 @@ ok(nodes.station.state().S.stock.get(hid)?.get(ids.station) === 1, 'the delivere
   ok(C.pools?.some(x => x.v === 'pool:global') && C.targets?.some(x => x.v === ids.ana) && !C.targets?.some(x => x.v === ids.boris), 'give / pay targets: pools, people — not myself');
   ok(C.rule_paths?.some(x => x.v === 'trade.station_tolerance_pct'), 'rule changes pick a rule by its path');
   ok(['rings', 'proposals', 'trades', 'stations', 'attest', 'deliveries', 'goods', 'pool_holdings', 'newcomers', 'fund_targets'].every(k => Array.isArray(C[k])), 'every list the forms use is there');
+}
+// New GSP over HTTP (user 2026-12-12): define a new Good (no 8B: by rule), edit it, check it, make it from my vouchers;
+// a new Service registered; both then in GET /api/catalog
+{
+  const fresh = await act('ana', 'gsp_register', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 3 });
+  const d = await post('ana', 'gsp-define', { gsp: 'good', group: 'food', name: 'Egg pasta', text: 'Fresh pasta from eggs and flour, dried on racks.', infrastructure: [{ name: 'pasta extruder' }], no_llm: true });
+  ok(d.source === 'rule' && d.define?.id === 'good_egg_pasta' && d.define.infrastructure?.[0]?.name === 'pasta extruder' && d.groups?.includes('food'), `POST /api/gsp-define: a new Good by rule, its machine sponsored (${d.error || d.define?.id})`);
+  const c = await post('ana', 'gsp-define', { gsp: 'good', define: { ...d.define, unit: '500 g bag', ref_value: 900, weight_kg: 0.5, size_cm: { height: 25, width: 15 }, expiry_days: '60' } });
+  ok(c.source === 'check' && c.define.unit === '500 g bag' && c.define.expiry_days === 60 && c.define.size_cm.width === 15 && !c.define.size_cm.depth, 'the page’s edits come back in the normal form');
+  const mk = await act('ana', 'produce', { def: { repo: 'goods', id: c.define.id }, units: 4, inputs: [{ holding: fresh.event._hash, units: 2 }], define: c.define });
+  const cat = await get('ana', 'catalog');
+  const pasta = cat.find(x => x.id === 'good_egg_pasta');
+  ok(mk.applied && pasta?.defined?.by === ids.ana && pasta.group === 'Goods · Food' && pasta.raw.weight_kg === 0.5, `made: in the catalog the page reads, with who defined it (${mk.why})`);
+  const st = await get('ana', 'state');
+  ok(st.infra_requests?.some(x => x.name === 'pasta extruder' && x.sponsor === 'pool:global'), 'its machine: a request for the global pool');
+  const s = await post('boris', 'gsp-define', { gsp: 'service', group: 'education', name: 'Beekeeping lesson', text: 'An afternoon at the hives.', no_llm: true });
+  const rg = s.define ? await act('boris', 'gsp_register', { def: { repo: 'services', id: s.define.id }, units: 3, define: s.define }) : { why: s.error };
+  ok(rg.applied && (await get('boris', 'catalog')).some(x => x.id === 'svc_beekeeping_lesson' && x.gsp === 'service'), `a new Service registered (${rg.why})`);
 }
 for (const s of Object.values(servers)) { s.closeAllConnections?.(); s.close(); }
 fs.rmSync(tmp, { recursive: true, force: true });

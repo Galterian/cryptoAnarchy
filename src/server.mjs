@@ -20,11 +20,17 @@
 //   POST /api/offer-draft { holding, units?, text?, no_llm? }   the 1.7B picks what to ask for my voucher; the units are made fair here
 //   POST /api/proposal-draft { text?, no_llm? }   the 8B analyses the market and people's needs and drafts a governance
 //        proposal (checked by the fold's proposal rules); without the 8B, the ledger facts and a text proposal
+//   POST /api/pack-draft { give: [{ holding, units }], want: [{ def, units }], with? }   my own packed deal (a barter with a
+//        person, no station): the person who holds what I want, the 2-party ring body and its balance — post it as `ring`
 //   POST /api/swap-draft { give: [{ holding, units }], text?, station?, pool?, no_llm? }   the station proposes my swap: the 1.7B
 //        picks what the pool holds, the units keep it within the station tolerance (±5 %)
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
 //   POST /api/project-plan { text, no_llm?, draft?, remarks? }   the 8B drafts a new project (validated; the template's plan when
 //                                                it is away), or revises a draft by the remarks
+//   POST /api/gsp-define { gsp: good|service, group, name, text?, infrastructure?: [{ name, text? }], no_llm? }   New GSP: the 8B
+//        defines a new Good / Service (gL reference, unit, weight, size, how long it is good …), in its normal form
+//   GET  /api/pool-priorities?pool=pool:<region>&as=   what the common pool should get made first: everyone's priority sets
+//        (wish { def, units, pool, priority }) → the marker P1 … P5, how many set it, units a month, what the pool holds
 //   GET  /api/llm                where the 8B is (local / OCI gate) and whether it answers /health
 //   GET  /api/voucher/:holding   my signed voucher card { card, uri, qr } (src/voucher-card.mjs) — the QR code's text
 //   GET  /api/voucher/:holding/qr.svg   the card as a QR code (share it: print, screenshot, show on the phone)
@@ -49,15 +55,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openRingChains } from './economy.mjs';
-import { invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain, projectPlanView, projectTemplates } from './economy.mjs';
+import { poolPriorities, ledgerCatalog, invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain, projectPlanView, projectTemplates } from './economy.mjs';
 import { eventPath } from './hashgraph-store.mjs';
 import { radicleLinks, authorBranch, DATA_REPOS, repoKind } from './radicle-links.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
-import { findRings, findPacks, ringBody } from './barter.mjs';
+import { findRings, findPacks, ringBody, packWith } from './barter.mjs';
 import { propose } from './assistant.mjs';
 import { planProject, stepsOf } from './project-plan.mjs';
+import { defineGsp, groupsOf, normDefine, fairOf } from './gsp-define.mjs';
 import { suitedObligations } from './obligations.mjs';
 import { draftOffer } from './offer-draft.mjs';
 import { draftSwap } from './swap-draft.mjs';
@@ -102,6 +109,7 @@ export function views(node) {
         rejected: S.rejected.slice(-50), forks: S.forks, gaps: S.gaps, sources: sources.length, mandates: S.mandates, officers: S.officers,
         currency: S.rules.currency,
         stations: stationsList(events, profiles),
+        infra_requests: (S.infra_requests || []).slice(-50),   // machines new GSP need: the global pool sponsors them
       });
     },
     person(id) { return plain(personView(st().S, id)); },
@@ -114,7 +122,26 @@ export function views(node) {
         wishes: [...S.wishes].flatMap(([who, wl]) => [...wl.values()].map(w => ({ ...w, who, who_name: name(who) }))),
       });
     },
-    catalog(repo) { const c = node.catalog(); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d) })); },
+    poolPriorities(q = {}) {
+      const { S } = st(), me = q.as || node.selfId?.() || node.identity.id;
+      const region = S.persons.get(me)?.region || personView(S, me)?.region || 'global', pool = /^pool:[A-Za-z0-9-]{1,40}$/.test(q.pool || '') ? q.pool : `pool:${region}`;
+      const c = ledgerCatalog(node.catalog(), S);
+      return plain({ pool, pools: [...new Set([pool, ...(S.pool_wishes?.keys() || []), ...[...S.holdings.values()].flatMap(h => [...h.owners.keys()].filter(o => o.startsWith('pool:')))])].sort(), items: poolPriorities(S, c, pool, me).map(x => ({ ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }) })) });
+    },
+    catalog(repo) { const c = ledgerCatalog(node.catalog(), st().S); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d), ...(d.defined ? { defined: d.defined } : {}) })); },
+    // New GSP: the 8B defines a new Good / Service from its group, title, description and the machines it needs
+    async gspDefine(b, onText = null) {
+      const { S } = st(), c = ledgerCatalog(node.catalog(), S), gsp = b.gsp === 'service' ? 'service' : 'good';
+      if (b.define && typeof b.define === 'object') {   // edited on the page: its normal form and fair line, before it is signed
+        const { define, problems } = normDefine({ ...b.define, gsp }, { gsp, catalog: c, by: b.as || node.selfId?.() || node.identity.id });
+        return plain({ source: 'check', define, fair: define ? fairOf(define, c) : null, problems, groups: groupsOf(c, gsp), ms: 0 });
+      }
+      const infra = (Array.isArray(b.infrastructure) ? b.infrastructure : []).slice(0, 8).map(x => ({ name: String(x?.name || '').slice(0, 80), text: String(x?.text || '').slice(0, 200) })).filter(x => x.name.trim());
+      const r = await defineGsp({ S, catalog: c, gsp, group: String(b.group || 'other').slice(0, 30), name: String(b.name || '').slice(0, 80), text: String(b.text || '').slice(0, 2000), infrastructure: infra,
+        template: b.template && typeof b.template === 'object' ? { repo: String(b.template.repo || ''), id: String(b.template.id || '') } : null,
+        by: b.as || node.selfId?.() || node.identity.id, cfg: b.no_llm ? null : llmConfig(node.home), onText });
+      return plain({ ...r, groups: groupsOf(c, gsp) });
+    },
     // the regional HashGraph each one holds (src/hashgraph-share.mjs): my share, everybody's in the region, the trades as boxes
     hashgraph(q = {}) {
       const { S, events, profiles } = st();
@@ -184,6 +211,7 @@ export function views(node) {
       return plain({ applied: r.applied, why: r.why, ...swapView(r.S, r.event._hash) });
     },
     swap(b) {
+      if (noStation(b)) return { applied: false, why: NO_STATION };
       const r = node.act('swap', swapBody(b));
       const { S } = st();
       return plain({ applied: r.applied, why: r.why, hash: r.event._hash, ...swapView(S, r.event._hash), ...(b.station && r.applied ? (({ svg, text, ...q }) => q)(swapQr(r.event)) : {}) });
@@ -294,6 +322,12 @@ export function views(node) {
       const r = await draftProposal({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, text: String(b.text || '').slice(0, 1500), cfg: b.no_llm ? null : llmConfig(node.home), onText });
       return plain({ ...r, rules: changeableRules(S.rules) });
     },
+    // my own packed deal: a barter with a person, no station (user 2026-12-12) → the 2-party ring to sign
+    packDraft(b) {
+      const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
+      const r = packWith(S, { me, give: Array.isArray(b.give) ? b.give.slice(0, 16) : [], want: Array.isArray(b.want) ? b.want.slice(0, 16) : [], with: b.with ? String(b.with) : null });
+      return plain(r.problems ? r : { ...r, name: profiles.get(r.with)?.handle || r.with.slice(0, 12) });
+    },
     async swapDraft(b, onText = null) {
       const { S, catalog } = st();
       const r = await draftSwap({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, give: Array.isArray(b.give) ? b.give : [], want: Array.isArray(b.want) ? b.want : [], expendable: (Array.isArray(b.expendable) ? b.expendable : Array.isArray(b.tradeable) ? b.tradeable : []).map(String).slice(0, 200), measure: !!b.measure, step: !!b.step, text: String(b.text || '').slice(0, 300), station: b.station ? String(b.station) : 'any', pool: b.pool, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText });
@@ -389,6 +423,10 @@ const radicleRef = (e, rid, profiles, demo, dir) => radicleLinks({ rid, branch: 
   || { rid, branch: authorBranch(e.author), path: eventPath(e, e._hash) };
 let RIDS = {};
 try { RIDS = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'publish', 'rids.json'), 'utf8')); } catch { /* not published */ }
+// every barter ends with a scan (user 2026-12-12): a swap signed here names a station (its id or 'any') and waits for its
+// QR to be scanned there — never "swap now". The ledger still folds older station-less swaps.
+const NO_STATION = 'a swap needs a station (its id or any): Sign & append gives the QR code, and the swap runs when the station scans it. Without a station it is a barter with a person: a packed deal (Station → Packed deals → ＋ my own packed deal)';
+const noStation = (b) => b?.station === undefined || b?.station === null || String(b.station).trim() === '';
 const swapBody = (b) => ({ give: b.give, want: b.want, ...Object.fromEntries(['pool', 'station', 'tolerance_pct', 'days', 'take', 'deliver', 'delivery_days'].filter(k => b[k] !== undefined && b[k] !== '').map(k => [k, b[k]])) });
 const swapView = (S, h) => ({ swap: S.swaps?.get(h) || null, redemption: S.redemptions?.find(r => r.id === h) || null, pickup: S.pickups?.find(r => r.id === h) || null, pickups: (S.pickups || []).filter(r => r.id === h), pending: S.pending_swaps?.get(h) ? (({ e, ...p }) => p)(S.pending_swaps.get(h)) : null });
 async function body(req) {
@@ -451,6 +489,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/choices') return send(200, V.choices(q));
         if (p === '/api/project-tree') return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(q.template || '') }, { shares: Math.max(1, Math.min(10000, Number(q.shares) || 1)), start: q.start || new Date().toISOString(), available: availableIn(st().S) }) || { error: 'this template names no product to make' });
         if (p === '/api/projects') return send(200, V.projects());
+        if (p === '/api/pool-priorities') return send(200, V.poolPriorities(q));
         if (p === '/api/project-templates') return send(200, plain(projectTemplates(node.state().S)));
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all === '1' }));
@@ -492,13 +531,16 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/peer/events' && node.demo) return send(200, node.peerReceive(b.events));
         if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
         if (p === '/api/demo/advance' && node.demo) return send(200, node.advance(b));
+        if (p === '/api/act' && String(b.type) === 'swap' && noStation(b.body)) return send(200, { applied: false, why: NO_STATION });
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') { const { as: _as, ...patch } = b; return send(200, node.saveMyProfile(patch)); }
         if (p === '/api/assistant') return send(200, await V.assistant(b));
         if (p === '/api/offer-draft') return streamed(b, (onText) => V.offerDraft(b, onText));
+        if (p === '/api/pack-draft') return send(200, V.packDraft(b));
         if (p === '/api/swap-draft') return streamed(b, (onText) => V.swapDraft(b, onText));
         if (p === '/api/proposal-draft') return streamed(b, (onText) => V.proposalDraft(b, onText));
         if (p === '/api/project-plan') return streamed(b, (onText) => V.projectPlan(b, onText));
+        if (p === '/api/gsp-define') return streamed(b, (onText) => V.gspDefine(b, onText));
         // the draft's supply chain with its own recipe (a product the catalog does not have)
         if (p === '/api/project-tree') {
           const r = b.recipe ? normRecipe(b.recipe, { resolve: (x) => node.catalog().resolve(x) }) : null;

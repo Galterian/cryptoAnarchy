@@ -21,7 +21,7 @@ const ok = (c, m) => { checks++; if (!c) { fails++; console.log(`FAIL ${m}`); } 
 const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `ca-ps-${n}-`));
 
 // a "seed" holding everyone's ledger branch (what Radicle storage has)
-const d = simulate({ persons: 12, days: 30, seed: 5, players: ['phone'] });
+const d = simulate({ persons: 20, days: 30, seed: 5, players: ['phone'] });
 const seed = tmp('seed');
 const byAuthor = new Map();
 for (const e of d.events) (byAuthor.get(e.author) || byAuthor.set(e.author, []).get(e.author)).push(e);

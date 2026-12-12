@@ -4,13 +4,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { projectPlanView, projectTemplates, openRingChains } from '../src/economy.mjs';
+import { projectPlanView, projectTemplates, openRingChains, poolPriorities } from '../src/economy.mjs';
 import { plannedTree, normRecipe } from '../src/project-tree.mjs';
 import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, linkConfig, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
 import { demoRecords } from './publish/demo-publish.mjs';
+import { normDefine, fairOf, defineGsp } from '../src/gsp-define.mjs';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
@@ -1297,6 +1298,72 @@ for (const on of [true, false]) {
   w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 0 });
   S = fold(); v = personView(S, b);
   ok(!v.wishes.some(x => x.def === 'good_eggs_dozen') && !v.wishes_got.length && invariant(S).drift === 0, '× forgets it');
+}
+
+// 34. New GSP (user 2026-12-12: "New Goods … the Group of the new Goods. A title and detailed description … the required
+//     infrastructure … fully sponsored by the global pool … call 8B to define the gL reference … weight, height, expiration";
+//     "the similar section … for services"): a definition the catalog lacks travels with the event that first makes it
+{
+  const { w, a, b, fold } = setup();
+  const tom = w.emit('ana', 'gsp_register', { def: G('good_tomato_kg'), units: 10 }, { loc: SOF })._h;
+  const cook = w.emit('ana', 'gsp_register', { def: G('svc_cooking_hour'), units: 4 }, { loc: SOF })._h;
+  const { define: sauce, problems } = normDefine({ gsp: 'good', name: 'Smoked tomato sauce', category: 'Food', text: 'Tomatoes smoked over beech, cooked down and bottled.', unit: 'bottle', ref_value: 1900, labour_hours: 0.5,
+    weight_kg: 0.35, size_cm: { height: 18, width: 6, depth: 6 }, expiry_days: 180, inputs: [{ def: G('good_tomato_kg'), units: 2.5 }, { def: G('good_nope'), units: 1 }], infrastructure: [{ name: 'cold smoker', text: 'a smoking chamber' }] }, { catalog, by: a.id });
+  ok(sauce.id === 'good_smoked_tomato_sauce' && sauce.category === 'food' && sauce.expiry_days === 180 && sauce.size_cm.height === 18 && sauce.inputs.length === 1 && /good_nope/.test(problems.join()), `the normal form: an id from the title, the group, how long it is good, size; unknown inputs dropped (${problems})`);
+  ok(sauce.infrastructure_sponsor === 'pool:global' && fairOf(sauce, catalog).cost === Math.round(2.5 * 480 + 0.5 * 1369) && fairOf(sauce, catalog).verdict === 'fair', `the machine stays out of the fair line: inputs + work only (${JSON.stringify(fairOf(sauce, catalog))})`);
+  ok(JSON.stringify(normDefine(sauce, { catalog }).define) === JSON.stringify(sauce), 'the normal form is stable (the ledger refolds it to compare)');
+  const def = { repo: 'goods', id: sauce.id };
+  const wrongId = w.emit('ana', 'produce', { def: { repo: 'goods', id: 'good_other' }, units: 2, inputs: [{ holding: tom, units: 5 }], define: sauce });
+  const edited = w.emit('ana', 'produce', { def, units: 2, inputs: [{ holding: tom, units: 5 }], define: { ...sauce, name: '  Smoked  tomato sauce ' } });
+  const greedy = normDefine({ ...sauce, ref_value: 900000 }, { catalog }).define;
+  const dear = w.emit('ana', 'produce', { def, units: 2, inputs: [{ holding: tom, units: 5 }], define: greedy });
+  const made = w.emit('ana', 'produce', { def, units: 2, inputs: [{ holding: tom, units: 5 }, { holding: cook, units: 1 }], define: sauce });
+  const more = w.emit('ana', 'gsp_register', { def, units: 3 });                       // named like a catalog def from now on
+  const rival = w.emit('boris', 'gsp_register', { def, units: 1, define: { ...sauce, text: 'mine' } });
+  const inCat = w.emit('boris', 'gsp_register', { def: G('good_tomato_kg'), units: 1, define: normDefine({ gsp: 'good', id: 'good_tomato_kg', name: 'Tomatoes', ref_value: 480 }).define });
+  const { define: lesson } = normDefine({ gsp: 'service', name: 'Bread baking lesson', category: 'education', text: 'Two hours in the bakery: sourdough from scratch.', unit: 'lesson', ref_value: 3000, labour_hours: 2, duration_minutes: 120, where: 'provider_site', expiry_days: 90 }, { catalog });
+  const svc = w.emit('boris', 'gsp_register', { def: { repo: 'services', id: lesson.id }, units: 4, define: lesson });
+  w.emit('ana', 'wish', { def: { repo: 'services', id: lesson.id }, units: 1 });
+  const S = fold();
+  ok(/def must be/.test(why(S, wrongId)) && /normal form/.test(why(S, edited)) && /fair line/.test(why(S, dear)), `a define names its own id, in the normal form, within the fair line (${why(S, wrongId)} · ${why(S, edited)} · ${why(S, dear)})`);
+  const h = S.holdings.get(made._h);
+  ok(!why(S, made) && h?.def.name === 'Smoked tomato sauce' && h.def.defined?.by === a.id && h.def.raw.weight_kg === 0.35 && h.made_from.length === 2 && S.new_defs.get('goods/good_smoked_tomato_sauce') === h.def, `made: the new Good is kept in the ledger (${why(S, made)})`);
+  ok(!why(S, more) && S.holdings.get(more._h)?.def === h.def, `then named like a catalog def (${why(S, more)})`);
+  ok(/defined already/.test(why(S, rival)) && /in the catalog already/.test(why(S, inCat)), `another definition under that id is refused; a catalog id is not redefined (${why(S, rival)} · ${why(S, inCat)})`);
+  ok(S.infra_requests?.length === 1 && S.infra_requests[0].name === 'cold smoker' && S.infra_requests[0].sponsor === 'pool:global', 'its machine: a request the global pool sponsors');
+  ok(!why(S, svc) && S.holdings.get(svc._h)?.gsp === 'service' && S.holdings.get(svc._h).def.raw.duration_minutes === 120 && S.wishes.get(a.id)?.size === 1, `New Service: registered with its definition, wished for by its id (${why(S, svc)})`);
+  ok(invariant(S).drift === 0, 'new GSP: invariant drift 0');
+  // without the 8B: by rule, the group's nearest item; a free id when the title is taken
+  const r = await defineGsp({ S, catalog, gsp: 'good', group: 'food', name: 'Smoked tomato sauce', text: 'x' });
+  ok(r.source === 'rule' && r.define.id === 'good_smoked_tomato_sauce_2' && r.define.ref_value > 0 && /8B/.test(r.why), `by rule without the 8B, a free id (${r.define?.id} ${r.why})`);
+}
+
+// 35. The pool's priorities (user 2026-12-12: "a priority of the pool's services and goods that should be produced by the common
+//     pool … not as a rating value but a priority marker (calculated by all people's priority sets)"); New GSP from a template
+{
+  const { w, a, b, c, fold } = setup();
+  const P = 'pool:BG-22';
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 10, pool: P, priority: 1 });
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 5, pool: P, priority: 2 });
+  w.emit('cveta', 'wish', { def: G('good_eggs_dozen'), units: 5, pool: P, priority: 1 });
+  w.emit('ana', 'wish', { def: G('good_honey_jar'), units: 2, pool: P, priority: 3 });
+  w.emit('boris', 'wish', { def: G('svc_cooking_hour'), units: 8, pool: P, priority: 5 });
+  w.emit('cveta', 'wish', { def: G('good_bread_loaf'), units: 30, pool: P, priority: 2 });
+  w.emit('cveta', 'wish', { def: G('good_bread_loaf'), units: 0, pool: P, priority: 0 });       // changed her mind
+  const bad = w.emit('ana', 'wish', { def: G('good_honey_jar'), units: 1, pool: P, priority: 9 });
+  const eggs = w.emit('ana', 'gsp_register', { def: G('good_eggs_dozen'), units: 12 }, { loc: SOF })._h;
+  w.emit('ana', 'give', { holding: eggs, units: 6, to: P });
+  const S = fold(), pr = poolPriorities(S, catalog, P, b.id);
+  const e = pr.find(x => x.def === 'good_eggs_dozen');
+  ok(/priority 1/.test(why(S, bad)) && pr.length === 3 && !pr.some(x => x.def === 'good_bread_loaf'), `everyone's sets: 3 items (bread taken back), a priority is 1 … 5 (${why(S, bad)})`);
+  ok(pr[0] === e && e.people === 3 && e.marker === 'P1' && e.avg === 1.33 && e.score === 14 && e.units === 20 && e.in_pool === 6 && e.short === 14 && e.mine?.priority === 2, `the marker from all: eggs P1 by 3 people, 20 a month, 6 in the pool, 14 short (${JSON.stringify(e)})`);
+  ok(pr.map(x => x.def).join() === 'good_eggs_dozen,good_honey_jar,svc_cooking_hour' && pr[2].marker === 'P5', 'ranked by the sum of everyone’s priorities');
+  ok(!S.wishes.get(a.id)?.size && !S.wishes.get(c.id)?.size, 'a pool priority is not my own wish');
+  // New GSP from a template: its numbers, as they are without the 8B
+  const t = await defineGsp({ S, catalog, gsp: 'good', group: 'food', name: 'Ketchup with chili', text: 'hot', template: G('good_ketchup') });
+  ok(t.source === 'template' && t.define.ref_value === 1500 && t.define.id === 'good_ketchup_with_chili' && /template Ketchup/.test(t.why), `based on a template: its numbers, a new id (${t.error || t.why})`);
+  const t2 = await defineGsp({ S, catalog, gsp: 'service', group: 'food', name: 'x y', template: G('good_ketchup') });
+  ok(/no such service template/.test(t2.error || ''), 'a Good is no template for a Service');
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

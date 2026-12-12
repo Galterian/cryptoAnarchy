@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, poolsView } from '../src/economy.mjs';
+import { foldLedger, invariant, poolsView, poolPriorities } from '../src/economy.mjs';
 import { loadCatalog } from '../src/catalog.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { loadOrCreateIdentity } from '../src/identity.mjs';
@@ -350,6 +350,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     return (h, pid) => (h.owners.get(pid) || 0) - (res.get(`${h.id}|${pid}`) || 0);
   };
 
+  const shortlists = new Map();   // per region: the kinds its members argue about for the pool (so their priorities meet)
   for (let day = 0; day < days; day++) {
     w.days(1);
     today = day;
@@ -633,6 +634,34 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         const e = emit(p, 'gsp_register', { def: it.def, units: n });
         if (it.d.gsp === 'good') attest(e._h, locals.filter(x => x !== p).sort(() => rnd() - 0.5));
         emit(p, 'give', { holding: e._h, units: n, to: 'pool:BG-22' });
+      }
+    }
+    // the common pool's priorities and many kinds of goods and services made for it (user 2026-12-12: "Make in the pool a
+    // lot of kinds of goods and services"; "a priority of the pool's services and goods that should be produced by the
+    // common pool … calculated by all people's priority sets"): members set their priorities (pool wishes) and change some
+    // later; every week each region's members make kinds for their pool — its top priorities first, then others at random —
+    // and the goods go on the region's station shelf
+    const poolKinds = makeable.filter(d => (d.repo === 'goods' || d.repo === 'services') && d.ref_value <= 40000);
+    const some = (a, n) => [...a].sort(() => rnd() - 0.5).slice(0, n);
+    if (B && (day === 8 || day === 50)) for (const p of M) {
+      if (p.isMe || !chance(day === 8 ? 0.6 : 0.25)) continue;
+      const list = shortlists.get(p.city.region) || shortlists.set(p.city.region, some(poolKinds, 14)).get(p.city.region);
+      for (const [i, d] of some(list, int(3, 6)).entries()) emit(p, 'wish', { def: ref(d), units: int(1, 12), pool: `pool:${p.city.region}`, priority: Math.min(5, 1 + Math.floor(rnd() * 3) + (i > 2 ? 2 : 0)) });
+    }
+    if (B && day > 10 && day % 7 === 3) {
+      const S = fold();
+      for (const region of [...new Set(M.map(m => m.city.region))]) {
+        const locals = M.filter(m => m.city.region === region && !m.isMe && !m.station), pool = `pool:${region}`;
+        if (locals.length < 3) continue;
+        const st = stations.find(x => x.city.region === region);
+        const top = poolPriorities(S, catalog, pool).filter(x => x.short > 0).slice(0, 6).map(x => poolKinds.find(d => d.id === x.def)).filter(Boolean);
+        for (const d of [...new Set([...top, ...some(poolKinds, region === 'BG-22' ? 10 : 6)])]) {
+          const p = pick(locals), n = d.gsp === 'service' ? int(2, 6) : d.ref_value > 8000 ? int(1, 2) : int(3, 15);
+          const e = emit(p, 'gsp_register', { def: ref(d), units: n }, { loc: st ? atStation(st) : loc(p) });
+          if (d.gsp === 'good') attest(e._h, locals.filter(x => x !== p).sort(() => rnd() - 0.5));
+          emit(p, 'give', { holding: e._h, units: n, to: pool }, { loc: st ? atStation(st) : loc(p) });
+          if (d.gsp === 'good' && st) emit(st, 'station_stock', { holding: e._h, units: n }, { loc: atStation(st) });
+        }
       }
     }
     // common good: road-work hours given to the regional pool (infrastructure participation), or Lions in 'lions'

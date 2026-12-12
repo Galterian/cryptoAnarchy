@@ -70,8 +70,12 @@ const st = host.state().events.find(e => e.type === 'station_ack');
 const S2 = phone.state().S;
 // a demo person (on the host) offers a good for tomatoes; the phone swaps its tomatoes for it at a public station
 const val = (id) => S2.market.get(id)?.value || 0;
-const tom = [...S2.holdings.values()].find(h => (h.owners.get(phoneId) || 0) >= 2 && !h.obligation && h.gsp === 'good' && h.minted && val(h.def.id) > 0);
-const seller = d.profiles.map(p => p.id).filter(id => !d.players.includes(id)).map(id => ({ id, h: [...S2.holdings.values()].find(h => (h.owners.get(id) || 0) >= 1 && h.gsp === 'good' && h.minted && !h.obligation && tom && h.def.id !== tom.def.id && val(h.def.id) > 0) })).find(x => x.h);
+// a pair whose 1 : k swap is within the barter tolerance (the pool's many kinds move the market values)
+const fits = (g, t) => { const k = Math.max(1, Math.round(val(g.def.id) / val(t.def.id))); return k <= (t.owners.get(phoneId) || 0) && Math.abs(k * val(t.def.id) - val(g.def.id)) <= 0.05 * Math.max(k * val(t.def.id), val(g.def.id)); };
+const toms = [...S2.holdings.values()].filter(h => (h.owners.get(phoneId) || 0) >= 2 && !h.obligation && h.gsp === 'good' && h.minted && val(h.def.id) > 0);
+const sellers = d.profiles.map(p => p.id).filter(id => !d.players.includes(id)).flatMap(id => [...S2.holdings.values()].filter(h => (h.owners.get(id) || 0) >= 1 && h.gsp === 'good' && h.minted && !h.obligation && val(h.def.id) > 0).map(h => ({ id, h })));
+let tom = null, seller = null;
+for (const t of toms) { seller = sellers.find(x => x.h.def.id !== t.def.id && fits(x.h, t)); if (seller) { tom = t; break; } }
 ok(!!st && !!tom && !!seller, 'the demo has a station, the phone has goods, someone has another good');
 if (tom && seller && st) {
   const k = Math.max(1, Math.round(val(seller.h.def.id) / val(tom.def.id)));

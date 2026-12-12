@@ -161,7 +161,9 @@ const nameOf = (id) => (id ? S.names.get(id) || (String(id).startsWith('pool:') 
 const who = (id) => `<span title="${esc(id)}">${esc(nameOf(id))}</span>`;
 const shortHash = (h) => `<code title="${esc(h)}">${esc(String(h || '').slice(0, 10))}</code>`;
 // ---- tables: click a header to sort (again: reverse, a third time: off), search, groups -------------------------------
-// opts: { group: row → "Industry · Electronics" | "Goods · Food" …, searchMin (6: rows before a search box shows), key }
+// opts: { group: row → "Industry · Electronics" | "Goods · Food" …, searchMin (6: rows before the 🔍 show), key }
+// Search (user 2026-12-12: "every search should be on clicking the zoom glass symbol before the header, not as an edit box
+// over the property"): a 🔍 before each header; clicking it puts a search of that column in the header, Esc / empty closes it.
 // Groups come from the definitions (catalog.group): Industry · <industry>, Goods / Services · <category>,
 // Infrastructure · <domain>, Projects · <category>. A group header folds its rows; the select shows one group only.
 const TBL = new Map();   // key → { cols, rows, empty, opts, sort, q, only, closed }
@@ -175,45 +177,51 @@ const sortKey = (c, r) => {
 };
 function table(cols, rows, empty = 'nothing yet', opts = {}) {
   const key = opts.key || `${cols.map(c => c.h).join('|')}|${empty}`;
-  const t = TBL.get(key) || { sort: null, q: '', only: '', closed: new Set() };
+  const t = TBL.get(key) || { sort: null, cq: {}, open: new Set(), only: '', closed: new Set() };
   Object.assign(t, { cols, rows, empty, opts });
   TBL.set(key, t);
   if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
   const groups = opts.group ? [...new Set(rows.map(opts.group))].sort() : [];
   if (t.only && !groups.includes(t.only)) t.only = '';
-  const search = rows.length >= (opts.searchMin ?? 6);
-  const tools = (search || groups.length > 1) ? `<div class="ttools">${search ? `<input class="tsearch" type="search" placeholder="search ${rows.length}…" value="${esc(t.q)}">` : ''}${groups.length > 1
+  t.search = rows.length >= (opts.searchMin ?? 6);
+  const tools = groups.length > 1 ? `<div class="ttools">${groups.length > 1
     ? `<select class="tgroup"><option value="">all groups (${groups.length})</option>${groups.map(g => `<option${g === t.only ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>` : '';
   return `<div class="tbl" data-tbl="${esc(key)}">${tools}<div class="tbody">${tableBody(t)}</div></div>`;
 }
 function tableBody(t) {
+  const { cols } = t;
+  const head = `<thead><tr>${cols.map((c, i) => `<th class="${c.n ? 'n' : ''}${c.h ? ' sortable' : ''}" data-sort="${i}" title="${c.h ? 'sort' : ''}">${c.h && t.search ? `<span class="thq${t.cq[i] ? ' on' : ''}" data-q="${i}" title="search ${esc(c.h)}">🔍</span>` : ''}${t.open.has(i) ? `<input class="thqin" data-qi="${i}" type="search" value="${esc(t.cq[i] || '')}" placeholder="${esc(c.h)}…" aria-label="search ${esc(c.h)}">` : `${esc(c.h)}${t.sort?.i === i ? (t.sort.dir > 0 ? ' ▲' : ' ▼') : ''}`}</th>`).join('')}</tr></thead>`;
+  return `<table>${head}<tbody>${tableRows(t)}</tbody></table>`;
+}
+function tableRows(t) {
   const { cols, opts } = t;
-  const terms = t.q.toLowerCase().split(/\s+/).filter(Boolean);
   let rows = t.rows.map(r => ({ r, g: opts.group ? opts.group(r) : '' }));
   if (t.only) rows = rows.filter(x => x.g === t.only);
-  if (terms.length) rows = rows.filter(x => { const hay = `${x.g} ${cols.map(c => strip(c.f(x.r))).join(' ')}`.toLowerCase(); return terms.every(q => hay.includes(q)); });
+  for (const [i, q] of Object.entries(t.cq)) { const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean); if (terms.length && cols[i]) rows = rows.filter(x => { const hay = `${Number(i) === 0 ? x.g : ''} ${strip(cols[i].f(x.r))}`.toLowerCase(); return terms.every(w => hay.includes(w)); }); }
   if (t.sort && cols[t.sort.i]) { const c = cols[t.sort.i]; rows = rows.map(x => ({ ...x, k: sortKey(c, x.r) })).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0) * t.sort.dir); }
   if (opts.group) rows.sort((a, b) => (a.g < b.g ? -1 : a.g > b.g ? 1 : 0));   // stable: the column order stays inside a group
   const count = new Map(); for (const x of rows) count.set(x.g, (count.get(x.g) || 0) + 1);
-  const head = `<thead><tr>${cols.map((c, i) => `<th class="${c.n ? 'n' : ''}${c.h ? ' sortable' : ''}" data-sort="${i}" title="${c.h ? 'sort' : ''}">${esc(c.h)}${t.sort?.i === i ? (t.sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>`;
   let body = '', last = null;
   for (const x of rows) {
     if (opts.group && x.g !== last) { last = x.g; body += `<tr class="grp" data-grp="${esc(x.g)}"><td colspan="${cols.length}">${t.closed.has(x.g) ? '▸' : '▾'} ${esc(x.g)} <span class="muted small">${count.get(x.g)}</span></td></tr>`; }
     if (opts.group && t.closed.has(x.g)) continue;
     body += `<tr>${cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(x.r)}</td>`).join('')}</tr>`;
   }
-  return `<table>${head}<tbody>${body || `<tr><td colspan="${cols.length}" class="empty">no match</td></tr>`}</tbody></table>`;
+  return body || `<tr><td colspan="${cols.length}" class="empty">no match</td></tr>`;
 }
 const redraw = (box) => { const t = TBL.get(box.dataset.tbl); if (t) box.querySelector('.tbody').innerHTML = tableBody(t); };
 document.addEventListener('click', (ev) => {
   const box = ev.target.closest?.('.tbl');
   const t = box && TBL.get(box.dataset.tbl);
   if (!t) return;
-  const th = ev.target.closest('th[data-sort]'), gr = ev.target.closest('tr.grp');
+  const qb = ev.target.closest('.thq'), th = ev.target.closest('th[data-sort]'), gr = ev.target.closest('tr.grp');
+  if (qb) { const i = Number(qb.dataset.q); if (t.open.has(i) && !t.cq[i]) t.open.delete(i); else t.open.add(i); redraw(box); box.querySelector(`.thqin[data-qi="${i}"]`)?.focus(); return; }
+  if (ev.target.closest('.thqin')) return;
   if (th && t.cols[Number(th.dataset.sort)]?.h) { const i = Number(th.dataset.sort); t.sort = t.sort?.i !== i ? { i, dir: 1 } : t.sort.dir > 0 ? { i, dir: -1 } : null; redraw(box); }
   else if (gr) { const g = gr.dataset.grp; if (t.closed.has(g)) t.closed.delete(g); else t.closed.add(g); redraw(box); }
 });
-document.addEventListener('input', (ev) => { if (!ev.target.matches?.('.tbl .tsearch')) return; const box = ev.target.closest('.tbl'); TBL.get(box.dataset.tbl).q = ev.target.value; redraw(box); });
+document.addEventListener('input', (ev) => { if (!ev.target.matches?.('.tbl .thqin')) return; const box = ev.target.closest('.tbl'), t = TBL.get(box.dataset.tbl), i = Number(ev.target.dataset.qi); t.cq[i] = ev.target.value; if (!t.cq[i]) delete t.cq[i]; box.querySelector('tbody').innerHTML = tableRows(t); box.querySelector(`.thq[data-q="${i}"]`)?.classList.toggle('on', !!t.cq[i]); });
+document.addEventListener('keydown', (ev) => { if (ev.key !== 'Escape' || !ev.target.matches?.('.tbl .thqin')) return; const box = ev.target.closest('.tbl'), t = TBL.get(box.dataset.tbl), i = Number(ev.target.dataset.qi); delete t.cq[i]; t.open.delete(i); redraw(box); });
 document.addEventListener('change', (ev) => { if (!ev.target.matches?.('.tbl .tgroup')) return; const box = ev.target.closest('.tbl'); TBL.get(box.dataset.tbl).only = ev.target.value; redraw(box); });
 // row buttons: one delegated click per data-<name> (tables re-render their rows when sorted or searched)
 const ACTIONS = {};
@@ -522,9 +530,209 @@ onData('pstep', async (b) => {
   } catch (e) { alert(e.message); }
 });
 
+// New GSP (user 2026-12-12): New Goods and New Service — the group, a title, a detailed description and the machines it
+// needs (optional; the global pool sponsors them), then the 8B defines its gL reference and the rest (weight, size, how
+// long it is good …; a service: how long it takes, where). Checked on the node (src/gsp-define.mjs), edited here, then
+// signed: a Good is made from my vouchers (produce + its definition), a Service registered with the units I offer
+// (gsp_register + its definition). A Good from the catalog is made the same way, without a definition.
+function setupNewGsp(box) {
+  const gsp = box.dataset.gsp, isGood = gsp === 'good', repo = isGood ? 'goods' : 'services', noun = isGood ? 'Good' : 'Service';
+  const groups = () => [...new Set(S.catalog.filter(d => d.repo === repo && d.gsp === gsp && d.category).map(d => d.category))].sort();
+  const label = (c) => String(c).replace(/_/g, ' ').replace(/^\w/, x => x.toUpperCase());
+  let cur = null;   // the definition on the page
+  box.innerHTML = `<div class="kv">
+      <span class="k">based on <span class="muted">(a template, optional)</span></span><select name="g_tpl"><option value="">— nothing: a new one from scratch —</option>${optgroups(S.catalog.filter(d => d.repo === repo && d.gsp === gsp), d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} (≈ ${nf.format(d.ref_value / 100)} gL / ${esc(d.unit)})${d.defined ? ' ✦' : ''}</option>`)}</select>
+      <span class="k">group</span><div><select name="g_group">${groups().map(c => `<option value="${esc(c)}">${esc(label(c))}</option>`).join('')}<option value="">＋ a new group…</option></select> <input name="g_newgroup" class="hidden" placeholder="the new group" maxlength="30"></div>
+      <span class="k">${isGood ? 'make' : 'offer'}</span><select name="g_which"><option value="">✦ a new ${noun} (not in the catalog)</option></select>
+      <span class="k">title</span><input name="g_name" maxlength="80" placeholder="${isGood ? 'e.g. Smoked tomato sauce, Oak cutting board, Hand-knitted scarf' : 'e.g. Bread baking lesson, Bicycle tune-up, Garden design visit'}">
+      <span class="k">detailed description</span><textarea name="g_text" rows="4" maxlength="2000" placeholder="${isGood ? 'what it is, what it is made of, how it is made, how it is used' : 'what is done, how, for whom, what the client brings'}"></textarea>
+      <span class="k">machines / infrastructure <span class="muted">(optional)</span></span><div data-infra><div class="rowbox"></div><button type="button" class="small" data-infra-add>＋ a machine</button> <span class="small muted">sponsored by the global pool — not counted in its value</span></div>
+    </div>
+    <div class="row"><button type="button" data-g-ask>✨ define it with the 8B</button> <button type="button" class="ghost" data-g-rule title="without the 8B: like the nearest item of its group">without the 8B</button> <span class="small muted" data-g-out></span></div>
+    <div data-g-def></div>`;
+  const $b = (s) => box.querySelector(s), out = $b('[data-g-out]');
+  const infraRow = (v = {}) => { $b('[data-infra] .rowbox').insertAdjacentHTML('beforeend', `<div class="rowpair"><input data-r="iname" value="${esc(v.name || '')}" placeholder="e.g. a cold smoker, a lathe, a bakery oven" maxlength="80"><input data-r="itext" value="${esc(v.text || '')}" placeholder="note (optional)" maxlength="200"><button type="button" class="small" data-del>×</button></div>`); const r = $b('[data-infra] .rowbox').lastElementChild; r.querySelector('[data-del]').onclick = () => r.remove(); };
+  $b('[data-infra-add]').onclick = () => infraRow();
+  const groupOfForm = () => ($b('[name=g_group]').value || $b('[name=g_newgroup]').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'other');
+  const which = () => $b('[name=g_which]').value;
+  const fillWhich = () => {
+    const sel = $b('[name=g_which]'), g = $b('[name=g_group]').value, v = sel.value;
+    sel.innerHTML = `<option value="">✦ a new ${noun} (not in the catalog)</option>${S.catalog.filter(d => d.repo === repo && d.gsp === gsp && (!g || d.category === g)).map(d => `<option value="${esc(d.id)}">${esc(d.name)} (≈ ${nf.format(d.ref_value / 100)} gL)${d.defined ? ' ✦' : ''}</option>`).join('')}`;
+    sel.value = [...sel.options].some(o => o.value === v) ? v : '';
+  };
+  const showWhich = () => {   // a catalog Good / Service: no definition to make, straight to what it is made of / the units
+    const id = which();
+    for (const n of ['g_name', 'g_text']) $b(`[name=${n}]`).disabled = !!id;
+    $b('[data-g-ask]').classList.toggle('hidden', !!id); $b('[data-g-rule]').classList.toggle('hidden', !!id); $b('[data-infra]').classList.toggle('hidden', !!id);
+    if (id) { cur = null; drawSign(S.catalogById.get(id)); } else if (!cur) $b('[data-g-def]').innerHTML = '';
+  };
+  // a template: its group, and its description to start from; the 8B (or the button without it) starts from its numbers
+  $b('[name=g_tpl]').onchange = (e) => {
+    const t = S.catalog.find(d => `${d.repo}/${d.id}` === e.target.value);
+    if (!t) { out.textContent = ''; return; }
+    const g = $b('[name=g_group]'); if ([...g.options].some(o => o.value === t.category)) { g.value = t.category; g.dispatchEvent(new Event('change')); }
+    if (!$b('[name=g_text]').value.trim() && t.raw?.text) $b('[name=g_text]').value = t.raw.text;
+    if (!infra().length) for (const m of t.raw?.infrastructure || []) infraRow(m);
+    out.className = 'small muted'; out.textContent = `based on ${t.name}: give it its own title and description — the 8B adapts its numbers, “without the 8B” keeps them`;
+  };
+  $b('[name=g_group]').onchange = (e) => { $b('[name=g_newgroup]').classList.toggle('hidden', e.target.value !== ''); fillWhich(); showWhich(); };
+  $b('[name=g_which]').onchange = showWhich; fillWhich();
+  const infra = () => [...box.querySelectorAll('[data-infra] .rowpair')].map(r => ({ name: r.querySelector('[data-r=iname]').value.trim(), text: r.querySelector('[data-r=itext]').value.trim() })).filter(x => x.name);
+  const ask = async (noLlm) => {
+    const name = $b('[name=g_name]').value.trim();
+    if (name.length < 2) { $b('[name=g_name]').focus(); out.className = 'small err'; out.textContent = 'a title first'; return; }
+    const btn = noLlm ? $b('[data-g-rule]') : $b('[data-g-ask]'), was = btn.textContent;
+    btn.disabled = true; btn.classList.add('busy'); btn.textContent = noLlm ? 'defining…' : '⏳ the 8B is defining it…';
+    const t0 = Date.now(), tick = noLlm ? null : setInterval(() => { out.textContent = `the 8B is defining the new ${noun}… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+    out.className = 'small muted'; out.textContent = noLlm ? 'defining…' : 'the 8B is defining it…';
+    try {
+      const tv = $b('[name=g_tpl]').value, template = tv ? { repo: tv.split('/')[0], id: tv.split('/').slice(1).join('/') } : null;
+      const body = { gsp, group: groupOfForm(), name, text: $b('[name=g_text]').value.trim(), infrastructure: infra(), ...(template ? { template } : {}), ...(noLlm ? { no_llm: true } : {}) };
+      const r = noLlm ? await post('gsp-define', body) : await postStream('gsp-define', body, (pj) => { $b('[data-g-def]').innerHTML = liveView(pj, [['unit', 'unit'], ['ref_value_gl', 'gL reference'], ['weight_kg', 'weight (kg)'], ['expiry_days', 'good for (days)'], ['duration_minutes', 'takes (minutes)'], ['why', 'why']]); });
+      if (r.error || !r.define) throw new Error(r.error || (r.problems || []).join('; ') || 'no definition');
+      out.className = 'small muted';
+      out.textContent = r.source === 'template' ? `the template's numbers, for your own ${noun} — edit them, then ${isGood ? 'make it' : 'register it'}${r.llm_error && !noLlm ? ` (${r.llm_error})` : ''}` : r.source === '8b' ? `the 8B's definition${template ? ` from ${template.id}` : ''}, checked — edit it, then ${isGood ? 'make it' : 'register it'} (${Math.round(r.ms / 1000)} s)` : `defined by rule${r.llm_error && !noLlm ? ` — ${r.llm_error}` : ''}`;
+      drawDef(r);
+    } catch (e) { out.className = 'small err'; out.textContent = e.message; }
+    finally { if (tick) clearInterval(tick); btn.disabled = false; btn.classList.remove('busy'); btn.textContent = was; }
+  };
+  $b('[data-g-ask]').onclick = () => ask(false);
+  $b('[data-g-rule]').onclick = () => ask(true);
+  const v = (n) => $b(`[name=${n}]`)?.value.trim() ?? '';
+  const numOr = (n) => (v(n) === '' ? undefined : Number(v(n).replace(',', '.')));
+  // the definition as edited on the page
+  const edited = () => ({ ...cur, name: v('g_name') || cur.name, category: groupOfForm(), text: v('g_text'), unit: v('d_unit') || cur.unit, ref_value: Math.round((numOr('d_gl') || 0) * 100) || cur.ref_value,
+    labour_hours: numOr('d_hours'), lifespan: v('d_life') || cur.lifespan, expiry_days: numOr('d_exp'), infrastructure: infra(),
+    ...(isGood ? { weight_kg: numOr('d_kg'), size_cm: { height: numOr('d_h'), width: numOr('d_w'), depth: numOr('d_d') } } : { duration_minutes: numOr('d_min'), where: v('d_where') || cur.where }) });
+  const fairText = (f) => (!f ? '' : f.verdict === 'unchecked' ? '<span class="muted">fair line: no inputs or work hours to compare</span>' : `fair line: inputs + work ≈ ${glb(f.cost)} → ×${f.ratio} <span class="flag ${f.verdict === 'fair' ? 'passed' : f.verdict === 'rejected' ? 'red' : 'yellow'}">${esc(f.verdict)}</span>`);
+  const drawDef = (r) => {
+    cur = r.define;
+    const d = cur, num = (n, val, w = 6) => `<input name="${n}" value="${val ?? ''}" size="${w}" inputmode="decimal">`;
+    $b('[data-g-def]').innerHTML = `<h4>The new ${noun}: ${esc(d.name)} <span class="muted small">${esc(repo)}/${esc(d.id)} · ${esc(label(d.category))} — nothing is signed until you ${isGood ? 'make' : 'register'} it</span></h4>
+      <div class="kv">
+        <span class="k">unit</span><input name="d_unit" value="${esc(d.unit)}" maxlength="30">
+        <span class="k">gL reference <span class="muted">(one unit)</span></span><div>${num('d_gl', d.ref_value / 100, 8)} gL <span class="small" data-g-fair>${fairText(r.fair)}</span></div>
+        <span class="k">work hours <span class="muted">(one unit)</span></span>${num('d_hours', d.labour_hours)}
+        ${isGood ? `<span class="k">weight <span class="muted">(kg)</span></span>${num('d_kg', d.weight_kg)}
+        <span class="k">size <span class="muted">(cm: height × width × depth)</span></span><div>${num('d_h', d.size_cm?.height, 5)} × ${num('d_w', d.size_cm?.width, 5)} × ${num('d_d', d.size_cm?.depth, 5)}</div>` : `<span class="k">takes <span class="muted">(minutes)</span></span>${num('d_min', d.duration_minutes)}
+        <span class="k">where</span><select name="d_where">${[['provider_site', 'at the provider’s'], ['on_site', 'at the client’s'], ['remote', 'online']].map(([x, l]) => `<option value="${x}" ${x === d.where ? 'selected' : ''}>${l}</option>`).join('')}</select>`}
+        <span class="k">lifespan</span><select name="d_life"><option value="short" ${d.lifespan === 'short' ? 'selected' : ''}>short</option><option value="long" ${d.lifespan === 'long' ? 'selected' : ''}>long</option></select>
+        <span class="k">good to use for <span class="muted">(days; empty = keeps)</span></span>${num('d_exp', d.expiry_days)}
+        ${isGood && d.inputs?.length ? `<span class="k">its recipe <span class="muted">(per unit)</span></span><span class="small">${d.inputs.map(x => `${esc(S.catalogById.get(x.def.id)?.name || x.def.id)} ×${x.units}`).join(' · ')}</span>` : ''}
+        ${d.infrastructure?.length ? `<span class="k">machines</span><span class="small">${d.infrastructure.map(x => esc(x.name)).join(' · ')} <span class="flag fresh">sponsored by the global pool</span></span>` : ''}
+      </div>
+      ${r.why ? `<div class="small muted">${esc(r.why)}</div>` : ''}${(r.problems || []).length ? `<div class="small">checked: ${r.problems.map(esc).join(' · ')}</div>` : ''}
+      <div data-g-sign></div>`;
+    drawSign(null);
+    // the fair line follows the edits (checked on the node, as when it is signed)
+    let tq = null;
+    $b('[data-g-def] .kv').addEventListener('input', () => { clearTimeout(tq); tq = setTimeout(async () => { const c = await post('gsp-define', { gsp, define: edited() }).catch(() => null); const f = $b('[data-g-fair]'); if (c?.fair && f) f.innerHTML = fairText(c.fair); }, 450); });
+  };
+  // what to sign: a Good is made from my vouchers; a Service registered with the units I offer
+  const drawSign = (catalogDef) => {
+    const host = catalogDef ? $b('[data-g-def]') : $b('[data-g-sign]');
+    host.innerHTML = `<div class="kv">
+        <span class="k">${isGood ? 'units made' : 'units I offer'}</span><input name="s_units" value="1" size="4" inputmode="numeric">
+        ${isGood ? `<span class="k">made of <span class="muted">(my vouchers; burned into it)</span></span><div data-rows="s_inputs"><div class="rowbox"></div><button type="button" class="small" data-s-add>+ voucher</button></div>
+        <span class="k">title <span class="muted">(optional)</span></span><input name="s_title" maxlength="120">` : ''}
+        <span class="k"></span><label class="check small"><input type="checkbox" name="s_pool" value="pool:${esc(S.me.wallet.region || 'global')}"> give it to the common pool (${esc(poolName(`pool:${S.me.wallet.region || 'global'}`))})</label>
+      </div>
+      <div class="row"><button type="button" data-s-go>${isGood ? `Make it` : 'Register it'}</button> <span class="small" data-s-res></span></div>
+      <div class="small muted">${isGood ? 'made where my wallet is; a new Good still needs its attests' : 'my vouchers of it: offer them, or redeem them when the service is done'}</div>`;
+    if (isGood) { const rb = host.querySelector('[data-rows=s_inputs] .rowbox'); addRow(rb, 'gives', {}); host.querySelector('[data-s-add]').onclick = () => addRow(rb, 'gives', {}); }
+    host.querySelector('[data-s-go]').onclick = () => sign(catalogDef, host);
+  };
+  const sign = async (catalogDef, host) => {
+    const res = host.querySelector('[data-s-res]'), units = Math.trunc(Number(host.querySelector('[name=s_units]').value));
+    const say = (t, cls = 'err') => { res.className = `small ${cls}`; res.textContent = t; };
+    if (!(units >= 1)) return say('whole units, at least 1');
+    const inputs = isGood ? [...host.querySelectorAll('[data-rows=s_inputs] .rowpair')].map(r => ({ holding: r.querySelector('[data-r=holding]').value, units: Math.trunc(Number(r.querySelector('[data-r=units]').value)) })).filter(x => x.holding && x.units >= 1) : [];
+    if (isGood && !inputs.length) return say('name what it is made of (my vouchers)');
+    try {
+      let def, define = null;
+      if (catalogDef) def = { repo: catalogDef.repo, id: catalogDef.id };
+      else {   // the page's edits, in the normal form the ledger checks
+        say('checking…', 'muted');
+        const c = await post('gsp-define', { gsp, define: edited() });
+        if (!c.define) throw new Error((c.problems || []).join('; ') || 'not a definition');
+        if (c.fair?.verdict === 'rejected') throw new Error(`${nf.format(c.define.ref_value / 100)} gL is outside the fair line: its inputs + work are ≈ ${nf.format(c.fair.cost / 100)} gL (0.25× … 3×) — lower the gL or raise the work hours`);
+        define = c.define; def = { repo, id: define.id }; cur = define;
+        const f = $b('[data-g-fair]'); if (f) f.innerHTML = fairText(c.fair);
+      }
+      say('signing…', 'muted');
+      const title = isGood ? host.querySelector('[name=s_title]')?.value.trim() : '';
+      const r = await post('act', { type: isGood ? 'produce' : 'gsp_register', body: { def, units, ...(isGood ? { inputs } : {}), ...(title ? { title } : {}), ...(define ? { define } : {}) } });
+      if (r.applied === false) throw new Error(r.why);
+      let given = '';
+      const toPool = host.querySelector('[name=s_pool]');
+      if (toPool?.checked) {   // made for the common pool (its priorities)
+        const g = await post('act', { type: 'give', body: { holding: r.event._hash, units, to: toPool.value } }).catch(e => ({ applied: false, why: e.message }));
+        given = g.applied === false ? ` — not given to the pool yet: ${g.why}` : ` and given to ${poolName(toPool.value)}`;
+        drawPoolPrio().catch(() => {});
+      }
+      say(`${isGood ? 'made' : 'registered'}: ${define?.name || catalogDef.name} ×${units}${define ? ' — a new definition in the ledger' : ''}${given}${r.sandbox ? ' (sandbox)' : ''}`, 'ok');
+      S.catalog = await api('catalog').catch(() => S.catalog); S.catalogById = new Map(S.catalog.map(d => [d.id, d]));
+      for (const k of ['wallet', 'market']) loaded[k] = false;
+      fillWhich();
+    } catch (e) { say(e.message); }
+  };
+}
+
+// The common pool's priorities (user 2026-12-12: "a priority of the pool's services and goods that should be produced by
+// the common pool … not as a rating value but a priority marker (calculated by all people's priority sets)"): my priority
+// on each item is a pool wish (wish { def, units, pool, priority }); the marker P1 … P5 and the rank come from everyone's.
+async function drawPoolPrio() {
+  const box = $('#ppList'), sel = $('#ppPool');
+  if (!box) return;
+  const r = await api(`pool-priorities?as=${encodeURIComponent(S.actAs || S.me.id)}${sel.value ? `&pool=${encodeURIComponent(sel.value)}` : ''}`).catch(e => ({ error: e.message }));
+  if (r.error) { box.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
+  if (!sel.dataset.ready || sel.options.length !== r.pools.length) { sel.innerHTML = r.pools.map(p => `<option value="${esc(p)}">${esc(poolName(p))}</option>`).join(''); sel.dataset.ready = '1'; }
+  sel.value = r.pool;
+  const MARK = { P1: 'red', P2: 'yellow', P3: 'fresh', P4: 'open', P5: '' };
+  const mySel = (x) => `<select class="small" data-ppset="${esc(x.repo)}/${esc(x.def)}" data-units="${x.mine?.units || Math.max(1, Math.round(x.units / x.people))}">${['', 1, 2, 3, 4, 5].map(p => `<option value="${p}" ${(x.mine?.priority || '') === p ? 'selected' : ''}>${p ? `P${p}` : '—'}</option>`).join('')}</select>`;
+  box.innerHTML = table([
+    { h: '#', n: 1, f: x => x.rank },
+    { h: 'priority', s: x => -x.score, f: x => `<span class="flag ${MARK[x.marker] || ''}" title="the average of ${x.people} people's priorities: ${x.avg} (P1 first) · score ${x.score}">${x.marker}</span> <span class="small muted">${x.people} ${x.people === 1 ? 'person' : 'people'}</span>` },
+    { h: 'item', f: x => `${esc(x.name)} <span class="muted small">${esc(x.group || '')}</span>` },
+    { h: 'a month', n: 1, f: x => `${x.units} <span class="muted small">${esc(x.unit || '')}</span>` },
+    { h: 'in the pool', n: 1, f: x => x.in_pool },
+    { h: 'short', n: 1, f: x => (x.short ? `<b>${x.short}</b>` : '<span class="flag passed">covered</span>') },
+    { h: 'my priority', s: x => x.mine?.priority || 9, f: mySel },
+    { h: '', f: x => `<button class="small" data-ppmake="${esc(x.gsp)}|${esc(x.def)}">${x.gsp === 'service' ? 'offer it' : 'make it'}</button>` },
+  ], r.items, `no priorities for ${poolName(r.pool)} yet — set the first: what should the common pool get made?`, { key: 'poolprio', searchMin: 6 });
+  $('#ppAddDef').innerHTML = `<option value=""></option>${optgroups(S.catalog.filter(d => d.gsp === 'good' || d.gsp === 'service'), d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)}</option>`)}`;
+}
+async function setPoolPrio(defRef, priority, units, out) {
+  const [repo, ...id] = defRef.split('/');
+  try {
+    const r = await post('act', { type: 'wish', body: { def: { repo, id: id.join('/') }, units: priority ? Math.max(1, units) : 0, pool: $('#ppPool').value, priority } });
+    if (r.applied === false) throw new Error(r.why);
+    await drawPoolPrio();
+  } catch (e) { if (out) { out.className = 'small err'; out.textContent = e.message; } else alert(e.message); }
+}
+function setupPoolPrio() {
+  $('#ppPool').onchange = drawPoolPrio;
+  document.addEventListener('change', (ev) => { const s = ev.target.closest?.('[data-ppset]'); if (s) setPoolPrio(s.dataset.ppset, Number(s.value) || 0, Number(s.dataset.units) || 1, $('#ppOut')); });
+  $('#ppAdd').onclick = () => { const d = $('#ppAddDef').value; if (!d) { $('#ppOut').className = 'small err'; $('#ppOut').textContent = 'pick an item'; return; } setPoolPrio(d, Number($('#ppAddP').value), Number($('#ppAddU').value) || 1, $('#ppOut')); };
+  onData('ppmake', b => { const [gsp, def] = b.dataset.ppmake.split('|'); openNewGsp(gsp, def, $('#ppPool').value); });
+}
+/** From a priority: the New Goods / New Service panel, on that catalog item, given to that pool when made. */
+function openNewGsp(gsp, defId, pool) {
+  const panel = $(gsp === 'service' ? '#newSvc' : '#newGood'), box = $(gsp === 'service' ? '#nsForm' : '#ngForm');
+  panel.open = true;
+  const d = S.catalogById.get(defId), g = $('[name=g_group]', box);
+  if (d && [...g.options].some(o => o.value === d.category)) { g.value = d.category; g.dispatchEvent(new Event('change')); }
+  const w = $('[name=g_which]', box); w.value = defId; w.dispatchEvent(new Event('change'));
+  const c = $('[name=s_pool]', box); if (c) { c.checked = true; c.value = pool; c.closest('label').lastChild.textContent = ` give it to the common pool (${poolName(pool)})`; }
+  panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 async function renderProjects() {
   S.savedTpl = await api('project-templates').catch(() => []);   // finished projects, reusable as templates
   if (!$('#npForm').dataset.ready) { $('#npForm').dataset.ready = '1'; setupNewProject(); }
+  for (const id of ['#ngForm', '#nsForm']) if ($(id) && !$(id).dataset.ready) { $(id).dataset.ready = '1'; setupNewGsp($(id)); }
+  if ($('#ppList') && !$('#ppList').dataset.ready) { $('#ppList').dataset.ready = '1'; setupPoolPrio(); }
+  drawPoolPrio().catch(e => console.error(e));
   const list = await api('projects');
   const B = isBarter();
   const flag = { delivered: 'passed', funding: 'fresh', 'in progress': 'yellow', defaulted: 'red' };
@@ -1014,13 +1222,14 @@ function pickOptions(items, q, cur, optional) {
 }
 function pickHtml(name, list, optional, dflt) {
   const items = pickList(list);
-  return `<span class="pick" data-pick="${esc(list)}" data-opt="${esc(optional || '')}">${items.length > 6 ? '<input type="search" class="pickq" placeholder="type to filter…" aria-label="filter">' : ''}<select name="${name}">${pickOptions(items, '', dflt, optional)}</select></span>`;
+  return `<span class="pick" data-pick="${esc(list)}" data-opt="${esc(optional || '')}">${items.length > 6 ? '<button type="button" class="pickqb" title="search the list">🔍</button><input type="search" class="pickq hidden" placeholder="search…" aria-label="search">' : ''}<select name="${name}">${pickOptions(items, '', dflt, optional)}</select></span>`;
 }
 function wirePicks(root) {
   for (const box of $$('.pick', root)) {
     const q = $('.pickq', box), sel = $('select', box);
     if (!q || q.dataset.ready) continue;
     q.dataset.ready = '1';
+    $('.pickqb', box).onclick = () => { q.classList.toggle('hidden'); if (!q.classList.contains('hidden')) q.focus(); else if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')); } };
     q.addEventListener('input', () => { sel.innerHTML = pickOptions(pickList(box.dataset.pick), q.value, sel.value, box.dataset.opt); if (!sel.value && sel.options.length > (box.dataset.opt ? 1 : 0)) sel.selectedIndex = box.dataset.opt ? Math.min(1, sel.options.length - 1) : 0; sel.dispatchEvent(new Event('change', { bubbles: true })); });
   }
 }
@@ -1050,17 +1259,22 @@ const ACTS = {
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (a person, a group or a common pool)', 'pick:targets', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
-  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ expendable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). With a station (its id, or "any") it waits: show the QR code at the station, and it runs when the station scans it.',
-    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station${nearestStation() ? ` (here: ${nearestStation().name})` : ''}`, 'pick:stations?', '', 'none — swap now'], ['pool', 'pool', 'pick:pools', () => `pool:${S.me.wallet.region || 'global'}`],
+  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ expendable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). It always goes through a station (here, any, or its id): Sign & append gives the QR code — the station, you or the other person scans it, and only then it runs. Without a station it is a barter with a person: a packed deal (Packed deals → ＋ my own packed deal).',
+    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station${nearestStation() ? ` (here: ${nearestStation().name})` : ''}`, 'pick:stations?', () => (nearestStation() ? 'here' : 'any'), false], ['pool', 'pool', 'pick:pools', () => `pool:${S.me.wallet.region || 'global'}`],
       ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'online: my goods are at home (I send them), goods on no shelf come to me — courier or by hand', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
-    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, ...(f.station ? { station: stationOf(f.station) } : {}),
+    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, station: need(stationOf(f.station), 'pick a station: the swap runs when it scans the QR code'),
       ...(f.take ? { take: true } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }) },
+  // a swap without a station is a barter with a person (user 2026-12-12: "the swaps without the station should be part of
+  // the package deal"): a 2-party packed deal, both sign it in Open rings, then it moves at once
+  pack: { only: 'barter', help: 'My own packed deal: a barter with a person, no station. Name what I give and what I want; the node finds the person who holds it (or the one I name) and balances the two packs in gL. Propose posts it as a ring: we both sign it in Open rings, and the last signature moves everything at once. The common pool is not in it — its goods are on station shelves (Shopping barter).',
+    fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['with', 'with', 'pick:persons?', '', 'anyone who holds it']],
+    body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), ...(f.with ? { with: f.with } : {}) }) },
   redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['station', 'pick up / confirm at a station', 'pick:stations?', '', 'none — at home'], ['provider', 'service received from (its issuer)', 'pick:persons?', '', '—']],
     body: f => ({ holding: f.holding, units: f.units, ...(f.station ? { station: stationOf(f.station) } : {}), ...(f.provider ? { provider: f.provider } : {}) }) },
   produce: { help: 'Make a product (a new good, project or compound) out of vouchers I hold: goods, service or effort hours, project or industry effort, infrastructure participation. The inputs are burned into it, and its provenance tree shows each one with its owners, places and times. A new Good still needs its attests.',
-    fields: () => [['def', 'product', 'def'], ['units', 'units made', 'int', 1], ['inputs', 'made of (my vouchers)', 'gives'], ['title', 'title (optional)', 'text'], ['lat', 'where: lat (empty = my home)', 'text?'], ['lon', 'where: lon', 'text?']],
-    body: f => ({ def: f.def, units: f.units, inputs: need(f.inputs, 'name what it is made of'), ...(f.title ? { title: f.title } : {}) }), loc: f => locOf(f) },
+    fields: () => [['def', 'product', 'def'], ['units', 'units made', 'int', 1], ['inputs', 'made of (my vouchers)', 'gives'], ['title', 'title (optional)', 'text']],   // made where my wallet is (user 2026-12-12: no lat / lon)
+    body: f => ({ def: f.def, units: f.units, inputs: need(f.inputs, 'name what it is made of'), ...(f.title ? { title: f.title } : {}) }) },
   move: { help: 'I carried a Good to another place (the cart to the market): its trace gets a step here. Empty lat/lon = this device\'s location.',
     fields: () => [['holding', 'my voucher', 'holding'], ['note', 'note', 'text?'], ['lat', 'lat (empty = here)', 'text?'], ['lon', 'lon', 'text?']],
     body: f => ({ holding: f.holding, ...(f.note ? { note: f.note } : {}) }), loc: f => locOf(f, true) },
@@ -1126,14 +1340,14 @@ const ACT_HOMES = {
   vouchers: { title: 'My vouchers', acts: ['gsp_register', 'give', 'redeem', 'transfer'], modalOnly: true },
   market: { title: 'Offers', acts: ['offer', 'accept', 'offer_withdraw'] },
   barter: { title: 'Station', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
+  packs: { title: 'My own packed deal', acts: ['pack'], modalOnly: true },   // opens from Packed deals → ＋ my own packed deal
   rings: { title: 'Open rings', acts: ['ring_sign', 'station_stock'], modalOnly: true },
-  projects: { title: 'Make a product', acts: ['produce'] },
   governance: { title: 'Other proposals', acts: ['proposal'] },
   network: { title: 'Membership', acts: ['person_join', 'vouch', 'attest', 'json'] },
 };
 const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'Wish/Expendable', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
   offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping barter', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
-  courier: 'Receive my vouchers', scanpack: 'Scan a pack (station)', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
+  courier: 'Receive my vouchers', scanpack: 'Test: Scan a pack (station)', pack: 'my own packed deal', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
   attest: 'attest a new Good', json: 'raw event (advanced)' };
 const homeOf = (type) => Object.keys(ACT_HOMES).find(k => ACT_HOMES[k].acts.includes(type)) || null;
 /** Put the act form in this tab's host with its acts as tags; → true when the act shown changed (fields redrawn). */
@@ -1152,7 +1366,7 @@ function mountActs(home, type, into = null) {
   $('#actTitle').textContent = ACT_HOMES[home].title;
   $('#actTags').innerHTML = acts.length === 1 && acts[0] === 'wish'
     ? (() => { const s = wexShow(); return `<button type="button" class="chip pick${s.wish ? ' on' : ''}" data-wex="wish" aria-pressed="${s.wish}">Wish list</button> <button type="button" class="chip pick${s.exp ? ' on' : ''}" data-wex="exp" aria-pressed="${s.exp}">Expendable list</button>`; })()
-    : acts.map(k => `<button type="button" class="chip pick${k === t ? ' on' : ''}" data-acttag="${k}">${esc(ACT_LABEL[k] || k)}</button>`).join(' ');
+    : acts.map(k => `<button type="button" class="chip pick${k === t ? ' on' : ''}${k === 'scanpack' ? ' testchip' : ''}" data-acttag="${k}">${esc(ACT_LABEL[k] || k)}</button>`).join(' ');
   wireWex();
   if (t !== before || !$('#actFields').childElementCount) { drawFields(t); drawFairness(); return true; }
   return false;
@@ -1288,8 +1502,24 @@ Sign it anyway?`;
     let loc;
     try { loc = await spec.loc?.(f); } catch (e) { out.className = 'small err'; out.textContent = e.message; return; }
     if (sel.value === 'swap') { shopCheck(body, out, loc); return; }
+    if (sel.value === 'pack') { packCheck(body, out, loc); return; }
     await submitAct(spec.type ? spec.type(f) : sel.value, body, spec.other?.(f), out, loc);
   };
+}
+
+// My own packed deal: the node finds who holds what I want and balances it; Propose posts the 2-party ring
+async function packCheck(body, out, loc) {
+  out.className = 'small muted'; out.textContent = '⏳ looking for who holds it…';
+  const r = await post('pack-draft', body).catch(e => ({ problems: [e.message] }));
+  if (r.problems) { out.className = 'small err'; out.textContent = r.problems.join(' · '); return; }
+  const pct = Math.round(r.imbalance * 1000) / 10;
+  out.className = 'small';
+  out.innerHTML = `with <b>${esc(r.name)}</b>: I give ${r.legs.filter(l => l.to === r.with).map(l => `${esc(defName(l.def))} ×${l.units}`).join(', ')} ${glb(r.gives)} ⇄ I get ${r.legs.filter(l => l.from === r.with).map(l => `${esc(defName(l.def))} ×${l.units}`).join(', ')} ${glb(r.gets)} · <span class="flag ${r.fair ? 'passed' : 'red'}">${r.fair ? `within ±${r.tolerance_pct} %` : `${pct} % off, outside ±${r.tolerance_pct} % — change the units`}</span>
+    ${r.fair ? ' <button type="button" class="small" data-packgo>Propose — we both sign it</button> <span class="small"></span>' : r.fit ? ` <button type="button" class="small" data-packfit>fit the units: ×${r.fit.give[0].units} for ×${r.fit.want[0].units}</button>` : ''}`;
+  const fit = out.querySelector('[data-packfit]');
+  if (fit) fit.onclick = () => packCheck(r.fit, out, loc);
+  const go = out.querySelector('[data-packgo]');
+  if (go) go.onclick = () => proposeRing(r.body, go, go.nextElementSibling, loc);
 }
 
 // Shopping barter: Sign & append opens the check first (user 2026-12-10: "should instead open the modal like the 1.7B and
@@ -1416,6 +1646,7 @@ async function submitAct(type, body, other_parent, out, loc) {
     if (r.applied !== false) { toast(`${actDone(type, body)} successfully — appended ${h}${r.sandbox ? ' (sandbox)' : ''}${r.waits_for_scan ? ' · it waits for the station to scan its QR' : ''}`); if ($('#actDialog').open) $('#actDialog').close(); }
     if (['swap', 'redeem', 'pickup'].includes(type) && body.station && r.applied !== false) openSwapQr(r.event._hash);
     refresh();
+    return r;
   } catch (e) {
     out.className = 'small err';
     out.textContent = /read-only/.test(e.message) ? 'This node runs a read-only demo (ca serve --demo): browse freely; acts need a real node (ca serve).' : e.message;
@@ -1448,7 +1679,7 @@ function drawFields(type) {
     else if (k === 'stocked') return stockedHtml(name, label);
     else if (k === 'wants' || k === 'gives') return `<div class="wide rows" data-rows="${name}" data-kind="${k}"><span class="lbl">${esc(label)}</span><div class="rowbox"></div><button type="button" class="small" data-add>+ ${k === 'wants' ? 'item' : 'voucher'}</button></div>`;
     else if (k === 'check') return `<label class="check"><input type="checkbox" name="${name}"> ${esc(label)}</label>`;
-    else if (k.startsWith('pick:')) input = pickHtml(name, k.slice(5) + (kind.endsWith('?') && k.slice(5) === 'stations' ? '?' : ''), kind.endsWith('?') ? none || '—' : '', v);
+    else if (k.startsWith('pick:')) input = pickHtml(name, k.slice(5) + (kind.endsWith('?') && k.slice(5) === 'stations' ? '?' : ''), kind.endsWith('?') && none !== false ? none || '—' : '', v);
     else if (k.startsWith('select:')) input = `<select name="${name}">${k.slice(7).split(',').map(o => `<option ${o === String(v) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
     else if (k === 'textarea') input = `<textarea name="${name}" rows="3">${esc(v)}</textarea>`;
     else input = `<input name="${name}" value="${esc(v)}" ${k === 'int' || k === 'gl' ? 'inputmode="decimal"' : ''}>`;
@@ -2648,9 +2879,8 @@ async function renderMarket() {
   else $('#forMine').innerHTML = '<div class="muted small">in the golden Lion layer every offer is bought with gL: see the whole market below</div>';
   $('#onlySpecLabel').lastChild.textContent = B ? ' only lopsided barters (wants > 115 % of what it gives)' : ' only above value +10 %';
   const draw = () => {
-    const q = $('#offerFilter').value.trim().toLowerCase();
     const spec = $('#onlySpec').checked;
-    let rows = m.offers.filter(o => !q || `${groupOfDef(o.def)} ${o.title} ${o.def} ${o.seller_name} ${o.loc?.region || ''} ${(o.want || []).map(x => x.def).join(' ')}`.toLowerCase().includes(q));
+    let rows = [...m.offers];
     if (spec) rows = rows.filter(o => (B ? greedy(o) : o.value && o.price > o.value * 1.1));
     rows.sort((a, b) => (a.at < b.at ? 1 : -1));
     $('#offerCount').textContent = `${rows.length} of ${m.offers.length} open offers${rows.length > 400 ? ' (newest 400 shown)' : ''}`;
@@ -2662,7 +2892,7 @@ async function renderMarket() {
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
         { h: 'expires', f: o => day(o.expires_at) },
         { h: '', f: o => { const miss = lacks(o); return o.seller === (S.actAs || S.me.id) ? '<span class="muted small">mine</span>' : `<button class="small${miss ? ' ghost' : ''}" data-take="${esc(o.id)}" title="${miss ? `you lack ${esc(miss)} — the form opens anyway` : 'take it: the form is filled with what you give'}">take</button>${miss ? `<div class="muted small">I lack ${esc(miss)}</div>` : ''}`; } },
-      ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-barter' });
+      ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), key: 'offers-barter' });
       return;
     }
     $('#offers').innerHTML = table([
@@ -2677,10 +2907,9 @@ async function renderMarket() {
       } },
       { h: 'expires', f: o => day(o.expires_at) },
       { h: '', f: o => `<button class="small" data-buy="${esc(o.id)}">buy</button>` },
-    ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), searchMin: Infinity, key: 'offers-lions' });
+    ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), key: 'offers-lions' });
     onData('buy', b => prefill('accept', { offer: b.dataset.buy, units: 1 }));
   };
-  $('#offerFilter').oninput = draw;
   $('#onlySpec').onchange = draw;
   // the whole market is optional: its 400-row table is drawn when it is opened
   let drawn = false;
@@ -2712,6 +2941,44 @@ function spark(vals) {
 }
 
 // =============================================================================================== barter rings
+// Rings and packed deals as compact lists (user 2026-12-12: "move the package deals before the Rings and sort them in a
+// manner of your ability to join them. Add filter and sorts to the rings and make them more compact as list"): one row a
+// ring — can I join it, who, what goes around, the balance, km — sortable by any header, 🔍 per column, the circle folded
+const joinOf = (r) => {
+  const me = S.actAs || S.me.id, hs = new Map((actWallet().holdings || []).map(h => [h.id, h]));
+  if (!r.parties.includes(me)) return { n: 0, t: 'between others' };
+  if (r.signed?.includes(me)) return { n: 1, t: 'signed by me' };
+  const lack = r.legs.filter(l => l.from === me && (!hs.get(l.holding) || freeUnits(hs.get(l.holding)) < l.units));
+  return lack.length ? { n: 2, t: `I lack ${lack.map(l => `${defName(l.def)} ×${l.units}`).join(', ')}` } : { n: 3, t: r.signed ? 'waits for my signature' : 'I can join' };
+};
+const JOIN_FLAG = ['', 'passed', 'yellow', 'fresh'];
+// a suggestion already posted (the same legs as an open ring) shows "proposed", not Propose again (user 2026-12-12)
+const legsKey = (r) => r.legs.map(l => `${l.from}>${l.to}:${l.holding}×${l.units}`).sort().join('|');
+S.proposedRings = S.proposedRings || new Set();
+/** Propose = post the ring and sign it as me at once (user 2026-12-12: one step); the button turns into "proposed". */
+async function proposeRing(body, btn, out, loc) {
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'proposing…';
+  const r = await submitAct('ring', body, undefined, out, loc);
+  if (!r || r.applied === false) { btn.disabled = false; btn.textContent = 'propose'; return; }
+  S.proposedRings.add(legsKey(body));
+  const s = await submitAct('ring_sign', { ring: r.event._hash }, r.event._hash, out);
+  btn.outerHTML = `<span class="flag passed">proposed${s && s.applied !== false ? ' · signed by me' : ''}</span>`;
+  if (s && s.applied !== false) { out.className = 'small ok'; out.textContent = `proposed and signed ${String(r.event._hash).slice(0, 12)} — it waits for the others' signatures (Open rings)`; }
+}
+function ringRows(list, kind, empty, key) {
+  const rows = list.map((r, i) => ({ r, i, j: joinOf(r) })).sort((a, b) => b.j.n - a.j.n || (a.r.imbalance ?? 0) - (b.r.imbalance ?? 0));
+  return table([
+    { h: 'join?', s: x => -x.j.n, f: x => `<span class="flag ${JOIN_FLAG[x.j.n]}">${esc(x.j.t)}</span>` },
+    { h: 'who', f: x => x.r.parties.map(p => esc(nameOf(p))).join(' · ') },
+    { h: 'what goes around', f: x => `<details class="ringfold"><summary class="small">${x.r.legs.map(l => `${esc(nameOf(l.from))} → ${esc(defName(l.def))} ×${l.units}`).join(' · ')}</summary>${ringSvg({ ...x.r, names: x.r.parties.map(nameOf) })}${legsList(x.r.legs)}</details>` },
+    { h: 'balance', n: 1, s: x => x.r.imbalance ?? 0, f: x => (x.r.imbalance == null ? `<span class="small">${x.r.signed.length}/${x.r.parties.length} signed</span>` : `<span class="flag ${x.r.fair ? 'passed' : 'yellow'}" title="worst party: |gives − gets| / max">${x.r.fair ? 'fair' : 'uneven'} · ${Math.round(x.r.imbalance * 1000) / 10} %</span>`) },
+    { h: kind === 'open' ? 'expires' : 'km', n: kind !== 'open', s: x => (kind === 'open' ? x.r.expires_at : x.r.km ?? 1e9), f: x => (kind === 'open' ? day(x.r.expires_at) : x.r.km ?? '—') },
+    { h: '', f: x => (kind === 'open' ? (x.j.n === 3 ? `<button class="small" data-sign="${esc(x.r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">waiting for ${x.r.parties.filter(p => !x.r.signed.includes(p)).map(p => esc(nameOf(p))).join(', ') || '—'}</span>`)
+      : S.proposedRings.has(legsKey(x.r)) ? '<span class="flag passed">proposed</span>' : `<button class="small" data-${kind}="${x.i}">propose</button> <span class="small"></span>`) },
+  ], rows, empty, { key, searchMin: 4 });
+}
+
 async function renderBarter() {
   const sel = $('#ringFor');
   const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
@@ -2719,7 +2986,7 @@ async function renderBarter() {
     sel.innerHTML = `<option value="">everyone</option><option value="${esc(S.me.id)}">me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
     const viewed = $('#viewAs')?.value;
     if (viewed) sel.value = viewed;
-    sel.onchange = drawBarter; $('#ringFair').onchange = drawBarter; $('#ringKm').onchange = drawBarter;
+    sel.onchange = drawBarter; $('#ringFair').onchange = drawBarter; $('#ringKm').onchange = drawBarter; $('#ringJoin').onchange = drawBarter;
   }
   await drawBarter();
 }
@@ -2728,14 +2995,16 @@ async function drawBarter() {
   const forId = $('#ringFor').value;
   const maxKm = Number($('#ringKm').value) || '';
   const d = await api(`barter?limit=20${forId ? `&for=${encodeURIComponent(forId)}` : ''}${maxKm ? `&maxKm=${maxKm}` : ''}`);
-  const onlyFair = $('#ringFair').checked;
-  const rings = d.rings.filter(r => !onlyFair || r.fair);
-  $('#ringCount').textContent = `${rings.length} of ${d.rings.length} suggested rings · ${d.open.length} open · settlement ${d.settlement}`;
-  $('#rings').innerHTML = rings.length ? rings.map((r, i) => ringCard(r, i)).join('') : `<div class="empty">no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for</div>`;
-  onData('propose', b => submitAct('ring', rings[Number(b.dataset.propose)].body, undefined, b.nextElementSibling));
-  const packs = (d.packs || []).filter(r => !onlyFair || r.fair);
-  $('#packs').innerHTML = packs.length ? packs.map((r, i) => ringCard(r, i, 'pack')).join('') : '<div class="empty">no packed deal found — a pack closes when people wish for several of each other\'s vouchers</div>';
-  onData('pack', b => submitAct('ring', packs[Number(b.dataset.pack)].body, undefined, b.nextElementSibling));
+  const onlyFair = $('#ringFair').checked, show = $('#ringJoin').value;
+  const keep = (r) => (!onlyFair || r.fair) && (!show || (show === 'join' ? joinOf(r).n === 3 : joinOf(r).n > 0));
+  for (const r of d.open) S.proposedRings.add(legsKey(r));   // what is posted already, by anyone
+  const rings = d.rings.filter(keep), packs = (d.packs || []).filter(keep);
+  $('#ringCount').textContent = `${packs.length} of ${(d.packs || []).length} packed deals · ${rings.length} of ${d.rings.length} suggested rings · ${d.open.length} open · settlement ${d.settlement}`;
+  $('#packCount').textContent = `${packs.filter(r => joinOf(r).n === 3).length} I can join`;
+  $('#packs').innerHTML = ringRows(packs, 'pack', "no packed deal found — a pack closes when people wish for several of each other's vouchers", 'packs');
+  $('#rings').innerHTML = ringRows(rings, 'propose', `no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for`, 'rings');
+  onData('propose', b => proposeRing(rings[Number(b.dataset.propose)].body, b, b.nextElementSibling));
+  onData('pack', b => proposeRing(packs[Number(b.dataset.pack)].body, b, b.nextElementSibling));
   // open rings first: what each waits for, and the one who closes it gets the trade rating bonus
   const meId = S.actAs || S.me.id, mine = (def) => (actWallet().holdings || []).filter(h => h.def === def && freeUnits(h) > 0).sort((a, b) => freeUnits(b) - freeUnits(a))[0];
   const chainHtml = (c, i) => {
@@ -2750,33 +3019,19 @@ async function drawBarter() {
   onData('rclose', b => { const c = d.chains[Number(b.dataset.rclose)], h = mine(c.missing.give.def);
     prefill('offer', { ...(h ? { holding: h.id, units: Math.min(freeUnits(h), c.missing.give.units) } : {}), want: [{ def: S.catalogById.get(c.missing.want.def) ? { repo: S.catalogById.get(c.missing.want.def).repo, id: c.missing.want.def } : c.missing.want.def, units: 1 }], ring: true }); });
   $('#ringNew').onclick = () => prefill('offer', { ring: true });
+  if ($('#packNew')) $('#packNew').onclick = () => prefill('pack', {});
   $('#shelfBtn').classList.toggle('hidden', !(d.stations || []).includes(meId));
   $('#shelfBtn').onclick = () => prefill('station_stock', {});
-  $('#openRings').innerHTML = d.open.length ? d.open.map(r => {
-    const names = r.parties.map(p => nameOf(p));
-    return `<div class="ringcard">${ringSvg({ legs: r.legs, parties: r.parties, names })}<div>
-      <div class="row"><span class="flag open">open</span> <span class="small">${r.signed.length}/${r.parties.length} signed · expires ${day(r.expires_at)}</span></div>
-      ${legsList(r.legs)}
-      <div class="small muted">waiting for ${r.parties.filter(p => !r.signed.includes(p)).map(p => esc(nameOf(p))).join(', ') || '—'}</div>
-      ${r.parties.includes(S.me.id) && !r.signed.includes(S.me.id) ? `<button class="small" data-sign="${esc(r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">${r.parties.includes(S.me.id) ? 'signed by me' : 'I am not a party'}</span>`}
-    </div></div>`;
-  }).join('') : '<div class="empty">no proposed rings waiting for signatures</div>';
-  onData('sign', b => submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling));
+  $('#openRings').innerHTML = ringRows(d.open, 'open', 'no proposed rings waiting for signatures', 'openrings');
+  onData('sign', async b => {   // once: then it shows "signed" (user 2026-12-12: no second Sign → "already signed")
+    if (b.disabled) return;
+    b.disabled = true; b.textContent = 'signing…';
+    const r = await submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling);
+    if (r && r.applied !== false) { const fl = b.closest('tr')?.querySelector('td .flag'); if (fl) { fl.className = 'flag passed'; fl.textContent = 'signed by me'; } b.outerHTML = '<span class="flag passed">signed by me</span>'; } else { b.disabled = false; b.textContent = 'sign'; }
+  });
 }
 
 const legsList = (legs) => `<div class="small">${legs.map((l, i) => `<div><span class="legno">${i + 1}</span> ${esc(nameOf(l.from))} → ${esc(nameOf(l.to))}: ${esc(defName(l.def))} ×${l.units} ${glb(l.value)}</div>`).join('')}</div>`;
-
-function ringCard(r, i, kind = 'propose') {
-  const pct = Math.round(r.imbalance * 1000) / 10;
-  const kinds = (b) => (r.pack ? ` <span class="muted">(${b.gives_kinds} kinds out, ${b.gets_kinds} in)</span>` : '');
-  return `<div class="ringcard">${ringSvg(r)}<div>
-    <div class="row"><span class="flag ${r.fair ? 'passed' : 'yellow'}" title="worst party: |gives − gets| / max">${r.fair ? 'fair' : 'uneven'} · ${pct} %</span>
-      <span class="small muted">${r.parties.length} parties${r.pack ? ` · ${r.legs.length} legs` : ''}${r.km !== null && r.km !== undefined ? ` · ${r.km} km in total` : ''}</span></div>
-    ${legsList(r.legs)}
-    <div class="small">${r.balance.map(b => `<div>${esc(nameOf(b.party))}: gives <small class="gl">(≈ ${nf.format(b.gives / 100)} gL)</small> · gets <small class="gl">(≈ ${nf.format(b.gets / 100)} gL)</small>${kinds(b)}</div>`).join('')}</div>
-    <div class="row"><button class="small" data-${kind}="${i}">propose ${kind === 'pack' ? 'packed deal' : 'ring'}</button> <span class="small"></span></div>
-  </div></div>`;
-}
 
 /** A ring as a circle: parties around it, an arrow per leg with a number badge (= the numbered legs list); hover an arrow for "item ×units (≈ gL)". */
 function ringSvg(r) {

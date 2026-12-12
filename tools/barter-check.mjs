@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foldLedger, balanceOf, invariant, personView } from '../src/economy.mjs';
-import { findRings, ringBody } from '../src/barter.mjs';
+import { findRings, ringBody, packWith } from '../src/barter.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
 
@@ -128,6 +128,31 @@ ok(baseRules.versions.at(-1).data.trade.settlement === 'barter', 'barter is the 
   w.emit('ana', 'ring', { legs: [{ from: a.id, to: b.id, holding: honey._h, units: 1 }, { from: b.id, to: c.id, holding: cut._h, units: 1 }] });
   S = fold(w, rules);
   ok(S.rejected.some(x => x.why === 'ring: every party gives and receives'), 'open chain refused');
+}
+
+// My own packed deal (user 2026-12-12): a swap without a station is a barter with a person — packWith finds who holds
+// what I want, balances it, and both sign the 2-party ring
+{
+  const w = createWorld();
+  const [a, b, c] = ['ana', 'boris', 'cveta'].map(w.person);
+  const rules = rulesFor([a.id, b.id, c.id]);
+  for (const n of ['ana', 'boris', 'cveta']) w.emit(n, 'person_join', {}, { loc: SOF });
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 4 });
+  const eggs = w.emit('cveta', 'gsp_register', { def: G('good_eggs_dozen'), units: 10 });
+  w.emit('boris', 'gsp_register', { def: G('good_bread_loaf'), units: 5 });
+  let S = fold(w, rules);
+  const p = packWith(S, { me: a.id, give: [{ holding: honey._h, units: 1 }], want: [{ def: G('good_eggs_dozen'), units: 2 }] });
+  ok(p.with === c.id && p.fair && p.legs.length === 2 && p.parties.includes(a.id), `my own packed deal: found the one who holds the eggs, balanced (${p.problems || p.imbalance})`);
+  ok(packWith(S, { me: a.id, give: [{ holding: honey._h, units: 1 }], want: [{ def: G('good_eggs_dozen'), units: 2 }], with: b.id }).problems?.[0]?.startsWith('they hold too few'), 'a named person who lacks it: they hold too few');
+  ok(packWith(S, { me: a.id, give: [{ holding: honey._h, units: 9 }], want: [{ def: G('good_eggs_dozen'), units: 2 }] }).problems?.[0]?.includes('I hold only 4'), 'not more than I hold');
+  ok(packWith(S, { me: a.id, give: [{ holding: honey._h, units: 1 }], want: [{ def: G('good_bicycle'), units: 1 }] }).problems?.[0]?.startsWith('nobody holds'), 'nobody holds it: no deal');
+  const off = packWith(S, { me: a.id, give: [{ holding: honey._h, units: 1 }], want: [{ def: G('good_eggs_dozen'), units: 5 }] });
+  ok(!off.fair && off.fit?.give[0].units >= 1 && packWith(S, { me: a.id, ...off.fit }).fair, `off balance: it fits the units (${off.fit && `${off.fit.give[0].units} honey for ${off.fit.want[0].units} eggs`})`);
+  const ring = w.emit('ana', 'ring', p.body);
+  w.emit('ana', 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+  w.emit('cveta', 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+  S = fold(w, rules);
+  ok(S.rings.get(ring._h)?.status === 'done' && S.holdings.get(eggs._h).owners.get(a.id) === 2 && S.holdings.get(honey._h).owners.get(c.id) === 1, 'both signed: the pack moved at once, no station');
 }
 
 // A ring whose giver sold the units meanwhile fails as a whole (nothing moves).

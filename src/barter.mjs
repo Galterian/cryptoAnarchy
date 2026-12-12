@@ -4,6 +4,7 @@
 //   findRings(S, { maxLen, limit, tolerance, focus, where, maxKm }) → [{ legs, parties, balance, imbalance, km }]
 //   findPacks(S, { maxParties, maxLegs, limit, tolerance, focus }) → the same shape, but a party gives and gets a PACK:
 //   several vouchers (good, service, project effort, industry effort, infrastructure participation) at once.
+//   packWith(S, { me, give, want, with }) → my own packed deal: what I give for what I want, with the person who holds it.
 // Pure: it suggests. Anyone posts a suggestion as a `ring` event; every giver signs it (`ring_sign`); the last
 // signature swaps all vouchers at once (economy.mjs applyRing / signRing).
 // Scale (8 billion people): the graph is built per shard — a region, or the cells around `focus` — so each peer
@@ -189,3 +190,66 @@ export function findPacks(S, { maxParties = 3, maxLegs = S.rules.trade?.pack_max
 
 /** The `ring` event body for a suggestion (what gets signed). */
 export const ringBody = (r, days) => ({ legs: r.legs.map(({ from, to, holding, units }) => ({ from, to, holding, units })), ...(days ? { days } : {}) });
+
+// My own packed deal (user 2026-12-12: "the swaps without the station should be part of the package deal"): a swap
+// with no station is a barter with a person, so it is a 2-party pack — what I give → them, what I want ← them — posted as
+// a `ring` that both sign. The common pool is no party: its goods sit on station shelves (a station swap).
+//   packWith(S, { me, give: [{ holding, units }], want: [{ def, units }], with? }) → { with, legs, gives, gets, … } or { problems }
+export function packWith(S, { me, give = [], want = [], with: partner = null, tolerance = (S.rules.trade?.barter_tolerance_pct ?? 15) / 100 } = {}) {
+  const problems = [];
+  const reservedBy = new Map();
+  for (const o of S.offers.values()) if (o.open) reservedBy.set(`${o.holding}|${o.seller}`, (reservedBy.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
+  const free = (h, who) => (h.owners.get(who) || 0) - (reservedBy.get(`${h.id}|${who}`) || 0);
+  const usable = (h) => h && !h.revoked && !h.obligation && !(h.gsp === 'good' && !h.minted) && !(h.gsp === 'promise' && (h.fulfilled || h.defaulted));
+  const value = (h) => S.market.get(h.def.id)?.value || h.def.ref_value || 1;   // as supplyOf
+  const defId = (d) => (typeof d === 'string' ? d : d?.id);
+  if (!give.length) problems.push('name what you give');
+  if (!want.length) problems.push('name what you want');
+  const mine = [];
+  for (const g of give) {
+    const h = S.holdings.get(g?.holding);
+    if (!usable(h)) { problems.push(`${h?.def?.id || 'a voucher'}: not one to barter (unattested, an obligation or closed)`); continue; }
+    if (!Number.isInteger(g.units) || g.units < 1 || free(h, me) < g.units) { problems.push(`${h.def.id}: I hold only ${Math.max(0, free(h, me))} free`); continue; }
+    mine.push({ h, units: g.units });
+  }
+  if (problems.length) return { problems };
+  // the people who could give me what I want: every wanted kind, from their free units
+  const wants = want.map(w => ({ def: defId(w?.def), units: w?.units })).filter(w => w.def && Number.isInteger(w.units) && w.units > 0);
+  if (wants.length !== want.length) return { problems: ['a wanted item needs a kind and units'] };
+  const person = (id) => { const p = S.persons.get(id); return p && p.start_paid && !p.left; };
+  const people = partner ? [partner] : [...S.persons.keys()].filter(id => id !== me && person(id)).sort();
+  const G = mine.reduce((a, x) => a + value(x.h) * x.units, 0);
+  let best = null;
+  for (const p of people) {
+    if (p === me) { problems.push('a packed deal is with someone else'); continue; }
+    const legs = [], short = [];
+    for (const w of wants) {
+      let need = w.units;
+      const hs = [...S.holdings.values()].filter(h => h.def.id === w.def && usable(h) && free(h, p) > 0).sort((a, b) => free(b, p) - free(a, p) || (a.id < b.id ? -1 : 1));
+      for (const h of hs) { if (need <= 0) break; const n = Math.min(need, free(h, p)); legs.push({ from: p, to: me, holding: h.id, def: w.def, units: n, value: value(h) * n }); need -= n; }
+      if (need > 0) short.push(`${w.def} ×${need}`);
+    }
+    if (short.length) { if (partner) problems.push(`they hold too few: ${short.join(', ')}`); continue; }
+    const T = legs.reduce((a, l) => a + l.value, 0), imbalance = Math.abs(G - T) / Math.max(G, T, 1);
+    if (!best || imbalance < best.imbalance) best = { with: p, theirs: legs, gets: T, imbalance };
+  }
+  if (!best) return { problems: problems.length ? problems : ['nobody holds all of what I want: want less, or ask in the market'] };
+  const legs = [...mine.map(x => ({ from: me, to: best.with, holding: x.h.id, def: x.h.def.id, units: x.units, value: value(x.h) * x.units })), ...best.theirs];
+  if (legs.length > (S.rules.trade?.pack_max_legs || 16)) return { problems: [`a pack has at most ${S.rules.trade?.pack_max_legs || 16} legs`] };
+  const fair = best.imbalance <= tolerance;
+  // one kind each side and off balance: the units that balance it (closest to what I asked), to try again
+  let fit = null;
+  if (!fair && mine.length === 1 && wants.length === 1) {
+    const h = mine[0].h, mf = free(h, me), th = best.theirs.map(l => S.holdings.get(l.holding));
+    const tf = [...S.holdings.values()].filter(x => x.def.id === wants[0].def && usable(x)).reduce((a, x) => a + Math.max(0, free(x, best.with)), 0);
+    const vg = value(h), vw = value(th[0]);
+    for (let g = 1; g <= Math.min(mf, 60); g++) {
+      const w = Math.min(tf, Math.max(1, Math.round((g * vg) / vw))), im = Math.abs(g * vg - w * vw) / Math.max(g * vg, w * vw);
+      if (im > tolerance) continue;
+      const far = Math.abs(g - mine[0].units) + Math.abs(w - wants[0].units);
+      if (!fit || far < fit.far) fit = { far, give: [{ holding: h.id, units: g }], want: [{ def: want[0].def, units: w }], with: best.with };
+    }
+    if (fit) delete fit.far;
+  }
+  return { with: best.with, parties: [me, best.with].sort(), legs, gives: G, gets: best.gets, imbalance: Math.round(best.imbalance * 1000) / 1000, fair, tolerance_pct: Math.round(tolerance * 100), body: ringBody({ legs }), ...(fit ? { fit } : {}) };
+}

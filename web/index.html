@@ -15,7 +15,7 @@
     <a href="#wallet">Wallet</a>
     <a href="#market">Market</a>
     <a href="#barter">Station</a>
-    <a href="#projects">Projects</a>
+    <a href="#projects" title="New Goods, Service or Projects">New GSP</a>
     <a href="#governance">Governance</a>
     <a href="#stats">Stats</a>
   </nav>
@@ -107,7 +107,6 @@
     <details class="panel fold" open><summary><b>For my vouchers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
     <details id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers, market values and their trend, wishes</span></summary>
     <div class="row">
-      <input id="offerFilter" placeholder="filter offers (item, seller, region)" size="34">
       <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
       <span id="offerCount" class="muted small"></span>
     </div>
@@ -121,23 +120,26 @@
   </section>
 
   <section id="tab-barter" class="tab">
+    <div class="panel stationnote">📦 <b>The station is the physical delivery.</b> <span class="small">Every <b>Sign &amp; append</b> here gives a QR code — the station, you or the other person scans it, and the goods change hands.</span></div>
     <div class="actHost" data-acthome="barter"></div>
     <details class="panel fold"><summary><b>How it works</b> <span class="muted small">— stations, rings, packed deals</span></summary>
       <p class="explain">The golden Lion only measures; nothing is paid. At a station I swap vouchers with its pool, within ±10 %. A ring closes wishes no single offer can meet: A gives B, B gives C, C gives A. Anyone may propose a ring, every giver signs, and the last signature swaps every voucher at once — or nothing moves.</p>
     </details>
-    <details class="panel fold" id="ringsPanel" open><summary><b>Suggested rings</b> <span id="ringCount" class="muted small"></span> <span class="muted small">— wishes × vouchers; units chosen so each side is worth about the same</span></summary>
-      <div class="row">
-        <label>Rings with <select id="ringFor"></select></label>
-        <label>within <input id="ringKm" size="5" placeholder="any" inputmode="decimal"> km</label>
-        <label><input type="checkbox" id="ringFair"> only fair (within the barter tolerance)</label>
-      </div>
-      <div id="rings" class="ringgrid"></div>
+    <div class="row ringfilter">
+      <label>Rings with <select id="ringFor"></select></label>
+      <label>within <input id="ringKm" size="5" placeholder="any" inputmode="decimal"> km</label>
+      <label>show <select id="ringJoin"><option value="">all</option><option value="join">I can join</option><option value="mine">I am in it</option></select></label>
+      <label><input type="checkbox" id="ringFair"> only fair (within the barter tolerance)</label>
+      <span id="ringCount" class="muted small"></span>
+    </div>
+    <details class="panel fold" id="packsPanel" open><summary><b>Packed deals</b> <span id="packCount" class="muted small"></span> <span class="muted small">— each party gives a pack and gets a pack, balanced in gL; the ones I can join first</span></summary><div class="row"><button type="button" class="small" id="packNew">＋ my own packed deal</button> <span class="muted small">a barter with a person, no station: what I give for what I want — we both sign it, then it moves at once</span></div><div id="packs"></div></details>
+    <details class="panel fold" id="ringsPanel" open><summary><b>Suggested rings</b> <span class="muted small">— wishes × vouchers; units chosen so each side is worth about the same; the ones I can join first</span></summary>
+      <div id="rings"></div>
     </details>
-    <details class="panel fold"><summary><b>Packed deals</b> <span class="muted small">— each party gives a pack and gets a pack, balanced in gL</span></summary><div id="packs" class="ringgrid"></div></details>
     <details class="panel fold" open><summary><b>Open rings</b> <span class="muted small">— everyone says what they give and what they want; the one whose offer closes the circle makes it happen, and every voucher moves at once</span></summary>
       <div class="row"><button type="button" id="ringNew" class="small">+ put an offer in a ring</button> <button type="button" id="shelfBtn" class="small hidden" title="I am a station: goods put on or taken off my shelf">my station shelf</button></div>
       <div id="ringChains"></div>
-      <h4>Proposed rings <span class="muted small">— suggested by the matcher, each giver signs</span></h4><div id="openRings" class="ringgrid"></div>
+      <h4>Proposed rings <span class="muted small">— suggested by the matcher, each giver signs</span></h4><div id="openRings"></div>
     </details>
   </section>
 
@@ -180,13 +182,18 @@
 
   <section id="tab-projects" class="tab">
     <div id="projCards" class="cards compact"></div>
-    <details id="newProj" class="panel"><summary><b>Start a new project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
+    <details id="poolPrio" class="panel" open><summary><b>The common pool's priorities</b> <span class="muted small">— what the pool should get made first: the marker P1 (first) … P5 comes from everyone's priorities; set mine on each</span></summary>
+      <div class="row"><label>pool <select id="ppPool"></select></label> <span class="muted small">＋ my priority on</span> <select id="ppAddDef"></select> <select id="ppAddP"><option value="1">P1</option><option value="2">P2</option><option value="3" selected>P3</option><option value="4">P4</option><option value="5">P5</option></select> <input id="ppAddU" value="1" size="3" inputmode="numeric" title="how many a month"> <span class="muted small">a month</span> <button type="button" class="small" id="ppAdd">set</button> <span id="ppOut" class="small"></span></div>
+      <div id="ppList"></div>
+    </details>
+    <details id="newGood" class="panel"><summary><b>New Goods</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, weight, size and how long it is good, then you make it from your vouchers</span></summary><div id="ngForm" data-gsp="good"></div></details>
+    <details id="newSvc" class="panel"><summary><b>New Service</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, how long it takes and where, then you register the units you offer</span></summary><div id="nsForm" data-gsp="service"></div></details>
+    <details id="newProj" class="panel"><summary><b>New Project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
       <textarea id="npIdea" rows="3" placeholder="What do you want to make happen? e.g. a vegetable garden at our school, bicycles for the neighbourhood, solar panels on the community hall …"></textarea>
       <div class="row"><button id="npPlan">Plan it with the 8B</button> <button id="npTpl" class="ghost" title="without the 8B: the project template that fits, work hours worth a share">from a template</button> <span id="npOut" class="small muted"></span></div>
       <div id="npForm"></div>
     </details>
     <div class="panel"><h3>Projects <span class="muted small">backers bring materials and their own work hours; open a project's supply chain to see its plan, every part, hour and hop</span></h3><div id="projects"></div></div>
-    <div class="actHost" data-acthome="projects"></div>
   </section>
 
   <section id="tab-governance" class="tab">

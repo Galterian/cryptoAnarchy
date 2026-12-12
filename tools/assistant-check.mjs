@@ -11,6 +11,7 @@ import { createCatalog } from '../src/catalog.mjs';
 import { propose, context } from '../src/assistant.mjs';
 import { deviceSigner, authHeaders, llmConfig, askJson } from '../src/llm.mjs';
 import { draftOffer } from '../src/offer-draft.mjs';
+import { defineGsp } from '../src/gsp-define.mjs';
 import { draftSwap } from '../src/swap-draft.mjs';
 import { draftProposal, marketFacts } from '../src/proposal-draft.mjs';
 import { loadOrCreateIdentity, rawPublicKeyFromId } from '../src/identity.mjs';
@@ -225,6 +226,21 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
     `the page reads JSON cut off mid-way (${JSON.stringify([p1, p2, p3])})`);
 }
 fs.rmSync(home, { recursive: true, force: true });
+
+// New GSP (user 2026-12-12: "call 8B to define you the gL reference and its other parameters like weight, height, expiration"):
+// the 8B's numbers, put in the normal form, its inputs from the catalog only, kept within the fair line; the machines are not counted
+{
+  const cat = createCatalog();
+  cat.add('goods', { id: 'good_tomato_kg', name: 'Tomatoes (kg)', gsp: 'good', ref_value: 480, lifespan: 'short', category: 'food', unit: 'kg' });
+  cat.add('goods', { id: 'good_ketchup', name: 'Ketchup', gsp: 'good', ref_value: 1500, lifespan: 'short', category: 'food', unit: 'bottle', expiry_days: 365 });
+  let asked = null;
+  const big = async (url, { body }) => { asked = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ unit: 'jar', ref_value_gl: 300, labour_hours: 0.5, weight_kg: 0.4, size_cm: { height: 12 }, lifespan: 'short', expiry_days: 120, inputs: [{ use: 'good_tomato_kg', units: 2 }, { use: 'beech smoke', units: 1 }], why: 'like ketchup, smoked' }) } }] }), text: async () => '' }; };
+  const r = await defineGsp({ S: { new_defs: new Map() }, catalog: cat, gsp: 'good', group: 'food', name: 'Smoked tomato sauce', text: 'smoked, bottled', infrastructure: [{ name: 'cold smoker' }], cfg: { url: 'http://127.0.0.1:8096', model: 'qwen3-8b', timeoutMs: 5000 }, fetchImpl: big });
+  const sys = asked?.messages?.[0]?.content || '', usr = asked?.messages?.at(-1)?.content || '';
+  ok(r.source === '8b' && r.define.unit === 'jar' && r.define.weight_kg === 0.4 && r.define.size_cm.height === 12 && r.define.expiry_days === 120 && r.define.inputs.length === 1, `the 8B defines the new Good: unit, weight, size, good for 120 days, catalog inputs only (${r.error || JSON.stringify(r.define?.inputs)})`);
+  ok(r.define.ref_value === r.fair.cost && /outside the fair line/.test(r.problems.join()) && r.fair.verdict === 'fair', `300 gL is far over its inputs + work: set to them (${r.define.ref_value} · ${r.problems})`);
+  ok(/sponsored by the global pool/.test(sys) && /cold smoker/.test(usr) && /Ketchup/.test(usr) && r.define.infrastructure_sponsor === 'pool:global', 'the 8B is told the machines are sponsored, and sees the similar catalog items');
+}
 
 console.log(fails ? `${fails}/${checks} assistant checks FAILED` : `all assistant checks passed (${checks})`);
 process.exit(fails ? 1 : 0);

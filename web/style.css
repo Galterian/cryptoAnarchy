@@ -24,7 +24,13 @@ th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--accent); }
 tr.grp td { background: var(--surface-2); font-weight: 600; cursor: pointer; font-size: 12px; padding-top: 6px; }
 .ttools { display: flex; gap: 6px; margin: 0 0 6px; flex-wrap: wrap; }
-.ttools .tsearch { flex: 1; min-width: 120px; }
+.tbl th .thq { cursor: pointer; opacity: .45; margin-right: 4px; font-size: 11px; }
+.tbl th .thq:hover, .tbl th .thq.on { opacity: 1; }
+.tbl th .thqin { font-size: 12px; padding: 2px 6px; width: 9em; max-width: 100%; }
+.stationnote { padding: 8px 12px; border-left: 3px solid #f0a030; }
+.ringfilter { margin: 0 0 8px; }
+details.ringfold > summary { cursor: pointer; list-style: none; }
+details.ringfold[open] > summary { margin-bottom: 4px; }
 .muted { color: var(--ink-3); }
 .small { font-size: 12px; }
 .mono, code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
@@ -265,6 +271,8 @@ th { background: #1b1b1a; }
 .tagpick .chosen, .tagpick .offer { display: flex; flex-wrap: wrap; gap: 5px; }
 .chip.pick { cursor: pointer; font: inherit; font-size: 12px; color: var(--ink-2, #c8c6bd); }
 .chip.pick:not(.on) { opacity: .75; border-style: dashed; }
+.chip.pick.testchip { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 600; }   /* a testing-station function (demo) */
+.chip.pick.testchip.on { background: #8e0000; border: 2px dashed #ffeb3b; opacity: 1; }
 .chip.pick.on { color: #fff; border-color: color-mix(in srgb, var(--sec, #e0b44c) 70%, transparent); background: color-mix(in srgb, var(--sec, #e0b44c) 26%, transparent); }
 .tagpick .tagnew { max-width: 220px; }
 button.chip.pick { background: #ffffff0a; border-radius: 999px; padding: 1px 9px; }
@@ -359,7 +367,10 @@ h3.toggler:hover, h3.toggler.on { border-bottom-color: currentColor; }
 .subtabs a { flex: 0 0 auto; padding: 4px 14px; border-radius: 999px; font-size: 13px; text-decoration: none; border: 1px solid #ffffff1c; color: var(--ink-2, #c8c6bd); }
 .subtabs a.on { background: color-mix(in srgb, var(--sec, #3fa7e5) 24%, transparent); border-color: color-mix(in srgb, var(--sec, #3fa7e5) 60%, transparent); color: #fff; }
 /* a dropdown filtered by typing (no ids or hashes typed, user 2026-12-09) */
-.pick { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
+.pick .pickqb { flex: 0 0 auto; width: auto; padding: 2px 6px; font-size: 12px; background: none; border: 1px solid #383835; }
+.pick select { flex: 1 1 0; }
+.pick .pickq { flex: 1 0 100%; order: 3; }
 .pick .pickq { font-size: 12px; padding: 3px 8px; }
 .pick select { min-width: 0; max-width: 100%; }
 .scanbox { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 8px; background: #ffffff08; border: 1px solid #ffffff10; }

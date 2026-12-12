@@ -33,7 +33,7 @@ const RID = 'rad:zNEavLHkv46nHkbVnAk1asJNkMcb';
   ok(tpl.node.connect.every(c => c.startsWith('z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@')), 'it dials the OCI seed (patient zero)');
 }
 
-const d = simulate({ persons: 12, days: 30, seed: 5, players: ['phone'] });
+const d = simulate({ persons: 20, days: 30, seed: 5, players: ['phone'] });
 const byAuthor = new Map();
 for (const e of d.events) (byAuthor.get(e.author) || byAuthor.set(e.author, []).get(e.author)).push(e);
 for (const evs of byAuthor.values()) evs.sort((a, b) => a.seq - b.seq);

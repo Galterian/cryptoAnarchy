@@ -17,7 +17,9 @@
 //            are minted, so start packs, expiry and pool money are idle; membership still needs vouches.
 //   'lions'  — the paper's money layer: start packs, lots with serials, expiry, pools, speculation fee (§1–§6).
 import { verifyEvent, eventHash, compareEvents, GROUP_RE } from './events.mjs';
-import { sha256Hex } from './canonical.mjs';
+import { sha256Hex, hashOf } from './canonical.mjs';
+import { normaliseDef, groupOf } from './catalog.mjs';
+import { defineProblem } from './gsp-define.mjs';
 import { ID_RE } from './identity.mjs';
 import { createRatings } from './ratings.mjs';
 import { normRecipe } from './project-tree.mjs';
@@ -59,6 +61,24 @@ function verifyCached(e, h, opts) {
 export const verifiedKeys = (max = 60_000) => [...VERIFIED].filter(([, why]) => why === '').map(([k]) => k).slice(-max);
 export const rememberVerified = (keys) => { for (const k of keys || []) if (typeof k === 'string' && !VERIFIED.has(k)) VERIFIED.set(k, ''); };
 
+// The catalog as the ledger sees it: the data repos' definitions, and the new Goods / Services defined in the ledger
+// (src/gsp-define.mjs: a produce / gsp_register with `define`; S.new_defs) — named by later events like any other.
+export function ledgerCatalog(base, S) {
+  const mine = (repo) => [...(S?.new_defs?.values() || [])].filter(d => !repo || d.repo === repo);
+  return {
+    ...base,
+    resolve(ref) {
+      const d = base.resolve(ref);
+      if (d || !ref || typeof ref !== 'object') return d;
+      const n = S?.new_defs?.get(`${ref.repo}/${ref.id}`);
+      return n && (!ref.sha256 || ref.sha256 === n.sha256) ? n : null;
+    },
+    list(repo) { return [...base.list(repo), ...mine(repo)]; },
+    group(d) { return base.group ? base.group(d) : groupOf(d); },
+    size: () => base.size() + (S?.new_defs?.size || 0),
+  };
+}
+
 export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf = new Date().toISOString(), maxSkewMs = 5 * 60_000 } = {}) {
   const R = JSON.parse(JSON.stringify(rulesData(rules)));   // own copy: a passed rule_change edits it mid-fold
   const S = newState(R);
@@ -98,7 +118,7 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
   for (const f of S.forks) ratings.bump(f.author, 'honesty', -5, 'equivocation (two events with one seq)');
 
   // ---- 2. fold ------------------------------------------------------------------------------------------------
-  const ctx = { R, S, catalog, profiles, ratings, byHash };
+  const ctx = { R, S, catalog: ledgerCatalog(catalog, S), profiles, ratings, byHash };
   FOLD = S;
   for (const e of accepted) {
     sweepTo(ctx, ms(e.at));
@@ -486,6 +506,25 @@ function packageProblem(ctx, items) {
   }
   return '';
 }
+/**
+ * The pool's priorities from everyone's sets: per item, how many set it, their average priority (the marker P1 … P5),
+ * score Σ(6 − priority) (a P1 counts 5, a P5 counts 1), units a month wanted, what the pool holds, the shortfall. Ranked by
+ * score, then the average. me: my own priority on each.
+ */
+export function poolPriorities(S, catalog, pool, me = null) {
+  const held = new Map();
+  for (const h of S.holdings.values()) { const n = !h.revoked && h.owners.get(pool); if (n > 0) held.set(h.def.id, (held.get(h.def.id) || 0) + n); }
+  const out = [];
+  for (const [def, people] of S.pool_wishes?.get(pool) || []) {
+    const xs = [...people.values()], n = xs.length, d = catalog.list().find(c => c.id === def);
+    if (!n) continue;
+    const avg = xs.reduce((a, x) => a + x.priority, 0) / n, units = xs.reduce((a, x) => a + x.units, 0), have = held.get(def) || 0;
+    out.push({ def, repo: d?.repo || null, name: d?.name || def, gsp: d?.gsp || null, unit: d?.unit || null, people: n, avg: Math.round(avg * 100) / 100, marker: `P${Math.round(avg)}`,
+      score: xs.reduce((a, x) => a + 6 - x.priority, 0), units, in_pool: have, short: Math.max(0, units - have), value: S.market.get(def)?.value ?? d?.ref_value ?? null,
+      ...(me && people.get(me) ? { mine: people.get(me) } : {}) });
+  }
+  return out.sort((a, b) => b.score - a.score || a.avg - b.avg || (a.def < b.def ? -1 : 1)).map((x, i) => ({ rank: i + 1, ...x }));
+}
 export function packageOf(S, region) {
   const p = S.packages?.get(region) || S.packages?.get('global');
   if (p) return p;
@@ -554,7 +593,14 @@ function distributePackages(ctx, at, month) {
 function newHolding(ctx, e, b) {
   const { R, catalog } = ctx;
   const at = ms(e.at), me = e.author;
-  const def = catalog.resolve(b.def);
+  // a new Good / Service (New GSP): its definition comes with the event that first makes or registers it
+  let def = b.define !== undefined ? null : catalog.resolve(b.def), defined = null;
+  if (b.define !== undefined) {
+    const why = defineProblem(b.define, b, { catalog, S: ctx.S, by: me });
+    if (why) return why;
+    def = ctx.S.new_defs?.get(`${b.def.repo}/${b.def.id}`) || null;
+    if (!def) { def = normaliseDef(b.define, b.def.repo, hashOf(b.define)); defined = def; def.defined = { by: me, at: e.at, event: e._hash }; }
+  }
   if (!def) return `unknown GSP def ${JSON.stringify(b.def)}`;
   if (!Number.isInteger(b.units) || b.units < 1 || b.units > (def.max_units || 1e6)) return 'bad units';
   const h = {
@@ -567,6 +613,10 @@ function newHolding(ctx, e, b) {
     if (ms(h.deliver_by) <= at) return 'deliver_by must be in the future';
     h.delivers = b.delivers || def.delivers || null;
     h.paid = new Map();
+  }
+  if (defined) {   // kept for every later event; the machines it needs: the global pool sponsors them
+    (ctx.S.new_defs || (ctx.S.new_defs = new Map())).set(`${def.repo}/${def.id}`, def);
+    for (const m of def.raw.infrastructure || []) (ctx.S.infra_requests || (ctx.S.infra_requests = [])).push({ def: def.id, for: def.name, name: m.name, text: m.text || '', by: me, at: e.at, sponsor: 'pool:global', event: e._hash });
   }
   return h;
 }
@@ -929,6 +979,20 @@ function applyEvent(ctx, e) {
       const d = catalog.resolve(b.def);
       if (!d) return 'unknown GSP def';
       if (!Number.isInteger(b.units) || b.units < 0) return 'bad units';
+      // a pool priority (user 2026-12-12: "a priority of the pool's services and goods that should be produced by the common
+      // pool … not as a rating value but a priority marker (calculated by all people's priority sets)"): my priority 1 (first)
+      // … 5 for what the pool should get made, units a month; kept apart from my own wishes. priority 0 / units 0 removes it.
+      if (b.pool !== undefined) {
+        if (!member(ctx, me)) return 'only a member sets the pool’s priorities';
+        if (!isPool(b.pool) || b.pool.length > 60) return 'wish: pool must be pool:<region>';
+        if (d.gsp !== 'good' && d.gsp !== 'service') return 'a pool priority is a Good or a Service';
+        if (!Number.isInteger(b.priority) || b.priority < 0 || b.priority > 5) return 'wish: priority 1 (first) … 5, 0 removes it';
+        const pm = (S.pool_wishes || (S.pool_wishes = new Map())).get(b.pool) || S.pool_wishes.set(b.pool, new Map()).get(b.pool);
+        const dm = pm.get(d.id) || pm.set(d.id, new Map()).get(d.id);
+        if (!b.priority || !b.units) { dm.delete(me); if (!dm.size) pm.delete(d.id); return ''; }
+        dm.set(me, { priority: b.priority, units: b.units, at: e.at });
+        return '';
+      }
       const wl = S.wishes.get(me) || S.wishes.set(me, new Map()).get(me);
       S.wishes_got.get(me)?.delete(d.id);
       if (!b.units) { wl.delete(d.id); return ''; }
