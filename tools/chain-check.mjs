@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { projectPlanView, projectTemplates, openRingChains, poolPriorities, poolStock, obligationFactor, priorityView } from '../src/economy.mjs';
 import { buildDirectionDocs, loadDirections, directionBranch, genId, DIRECTION_FILE } from '../src/directions.mjs';
 import { plannedTree, normRecipe } from '../src/project-tree.mjs';
-import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
+import { foldLedger, foldMore, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, linkConfig, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
@@ -1611,6 +1611,29 @@ for (const on of [true, false]) {
   ok(hs.has(eventHash(next)) && !hs.has(eventHash(old)) && /do not follow the demo/.test(said) && fs.readdirSync(dir).some(n => n.startsWith('sandbox-events.json.stale-')),
     'a sandbox of an older demo: what continues the demo is kept, the rest left out (a copy kept)');
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// 43. Folding on (user 2026-12-13: each click on the demo took 2 s, the whole demo folded again): foldMore gives the
+//     same state as the full fold; what it cannot continue (an older event, a broken chain, one seen) it leaves to the full fold
+{
+  const { w, rules } = setup();
+  const n0 = w.events.length;
+  w.emit('ana', 'priority', { target: 'group:industry/Agro-Food', value: 4 });
+  w.emit('boris', 'wish', { def: { repo: 'goods', id: 'good_eggs_dozen' }, units: 2 });
+  w.emit('ana', 'priority', { target: 'nowhere', value: 2 });   // rejected: the same in both
+  w.emit('cveta', 'priority', { target: 'group:industry/Agro-Food', value: 0 });
+  const all = w.events, at = all.at(-1).at, fold = (evs, asOf) => foldLedger(evs, { rules, catalog, asOf });
+  const S1 = fold(all.slice(0, n0), all[n0 - 1].at);
+  let more = true;
+  for (const e of all.slice(n0)) more = more && !!foldMore(S1, [e], { asOf: e.at });
+  const full = fold(all, at);
+  const canon = (x) => x instanceof Map ? ['M', [...x].map(([k, v]) => [canon(k), canon(v)])] : x instanceof Set ? ['S', [...x].map(canon)] : Array.isArray(x) ? x.map(canon)
+    : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).filter(k => k !== 'ratings').sort().map(k => [k, canon(x[k])])) : typeof x === 'function' ? undefined : x;
+  const S2 = fold(all.slice(0, n0), all[n0 - 1].at);
+  const older = { ...all[n0], at: '2020-01-01T00:00:00.000Z' };
+  ok(more && JSON.stringify(canon(S1)) === JSON.stringify(canon(full)) && invariant(S1).drift === 0 && S1.rejected.length === full.rejected.length
+    && foldMore(S2, [all[n0 + 1], all[n0]], { asOf: at }) === null && foldMore(S2, [older], { asOf: at }) === null && foldMore(full, [all.at(-1)], { asOf: at }) === null,
+    `folding on = the full fold (${all.length - n0} events, ${S1.rejected.length} rejected); out of order, older or seen: null`);
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

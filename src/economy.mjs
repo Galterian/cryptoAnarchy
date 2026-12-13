@@ -132,6 +132,49 @@ export function foldLedger(events, { rules, catalog, profiles = new Map(), asOf 
   sweepTo(ctx, ms(asOf));
   NOW = null; FOLD = null;
   S.as_of = asOf;
+  // what foldMore needs to go on from here (not enumerable: the state's JSON and its copies stay as they were)
+  const tips = new Map();
+  for (const e of accepted) tips.set(e.author, e);
+  Object.defineProperty(S, '_more', { value: { ctx, tips, last: accepted.at(-1) || null, asOf, maxSkewMs, isMember, isDevice }, writable: true });
+  return S;
+}
+
+/**
+ * The state folded on with new events, from where foldLedger (or the last foldMore) left it — the same as folding them
+ * all again, so only when each one continues its author's chain and comes after everything folded (user 2026-12-13:
+ * each click on the demo took 2 s, the whole demo folded again). → S (changed in place) | null: fold them all again.
+ */
+export function foldMore(S, events, { asOf } = {}) {
+  const m = S?._more;
+  if (!m || !events.length || !asOf || ms(asOf) < ms(m.asOf)) return null;
+  const { ctx } = m, tips = new Map(), fresh = [];
+  let last = m.last;
+  for (const e0 of events) {
+    const h = eventHash(e0);
+    if (ctx.byHash.has(h) || verifyCached(e0, h, { isMember: m.isMember, isDevice: m.isDevice })) return null;
+    if (ms(e0.at) > ms(asOf) + m.maxSkewMs || ms(e0.at) < ms(m.asOf)) return null;
+    if (S.forks.some(f => f.author === e0.author) || S.gaps.some(g => g.author === e0.author)) return null;
+    const tip = tips.get(e0.author) || m.tips.get(e0.author) || null;
+    if (e0.seq !== (tip ? tip.seq + 1 : 1) || (tip && (e0.self_parent !== tip._hash || e0.at < tip.at))) return null;
+    const e = { ...e0, _hash: h };
+    if (last && compareEvents(last, e) >= 0) return null;
+    tips.set(e.author, e); fresh.push(e); last = e;
+  }
+  FOLD = S;
+  try {
+    for (const e of fresh) {
+      ctx.byHash.set(e._hash, e);
+      sweepTo(ctx, ms(e.at));
+      ctx.ratings.at(e);
+      NOW = ms(e.at);
+      const why = applyEvent(ctx, e);
+      if (why) S.rejected.push({ hash: e._hash, author: e.author, type: e.type, at: e.at, why });
+      else S.applied.push(e._hash);
+      m.tips.set(e.author, e); m.last = e;
+    }
+    sweepTo(ctx, ms(asOf));
+  } finally { NOW = null; FOLD = null; }
+  S.as_of = m.asOf = asOf;
   return S;
 }
 

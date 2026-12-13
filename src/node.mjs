@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { liveValid } from './live.mjs';
-import { foldLedger, verifiedKeys, rememberVerified, shelfCan } from './economy.mjs';
+import { foldLedger, verifiedKeys, rememberVerified, shelfCan, foldMore } from './economy.mjs';
 import { readPieceRepo } from './piece-sync.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { appendEvents, readAllEvents, lastEventOf, branchFor } from './hashgraph-store.mjs';
@@ -151,6 +151,15 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     return out;
   }
   const invalidate = () => { cache = null; };
+  // the demo's state folded on with one new sandbox event, not the whole demo again (user 2026-12-13: 2 s a click);
+  // anything foldMore cannot continue (an older event, a broken chain): false, the caller folds it all again
+  function foldOn(event, h) {
+    if (!cache || !fixedEvents) return false;
+    const asOf = event.at > cache.S.as_of ? event.at : cache.S.as_of;
+    try { if (!foldMore(cache.S, [event], { asOf })) return false; } catch { return false; }
+    cache = { ...cache, events: [...cache.events, { ...event, _hash: h }] };
+    return true;
+  }
 
   /** The demo key of a demo person (sha256 of keySeed:handle, as the simulation made it), or this node's own. */
   function demoIdentity(id) {
@@ -188,8 +197,9 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const last = cur.events.reduce((m, e) => (e.at > m ? e.at : m), '');
     const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at: new Date(Date.parse(last) + gapMs).toISOString() });
     sandbox.push(event);
-    invalidate();
-    const h = eventHash(event), rej = state().S.rejected.find(r => r.hash === h);
+    const h = eventHash(event);
+    if (!foldOn(event, h)) invalidate();
+    const rej = state().S.rejected.find(r => r.hash === h);
     return { event: { ...event, _hash: h }, applied: !rej, why: rej?.why || '' };
   }
   // The demo people answer a sandbox offer: the nearest member who holds what it wants (for all its units; a gift:
