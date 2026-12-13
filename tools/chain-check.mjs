@@ -1595,5 +1595,23 @@ for (const on of [true, false]) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// 42. A sandbox of an older demo (user 2026-12-13: "the priority set is reseted once i click somewhere else": the demo was
+//     regenerated, the sandbox still continued the old one's chains — every new act waited behind the gap, unseen)
+{
+  const { w, rules } = setup();
+  const profiles = [...w.people].map(([name, id]) => newPerson(id, { handle: name, display_name: name, region: 'BG-22', at: w.events[0].at }));
+  w.emit('ana', 'priority', { target: 'group:industry/Agro-Food', value: 4 });
+  const next = w.events.pop(), old = { ...next, seq: next.seq + 30, self_parent: 'f'.repeat(64) };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-sbstale-')), file = path.join(dir, 'sandbox-events.json');
+  fs.writeFileSync(file, JSON.stringify({ events: [old, next], profiles: [], published: [] }));
+  const warn = console.warn; let said = ''; console.warn = (m) => { said += m; };
+  let node;
+  try { node = openNode({ home: dir, events: w.events, profiles, rules, sandboxFile: file }); } finally { console.warn = warn; }
+  const hs = new Set(node.state().events.map(e => e._hash || eventHash(e)));
+  ok(hs.has(eventHash(next)) && !hs.has(eventHash(old)) && /do not follow the demo/.test(said) && fs.readdirSync(dir).some(n => n.startsWith('sandbox-events.json.stale-')),
+    'a sandbox of an older demo: what continues the demo is kept, the rest left out (a copy kept)');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
 console.log(`all chain checks passed (${checks})`);

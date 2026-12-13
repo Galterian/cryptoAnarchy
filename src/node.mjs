@@ -65,7 +65,24 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   if (fixedEvents && sandboxFile) {
     try {
       const saved = JSON.parse(fs.readFileSync(sandboxFile, 'utf8'));
-      for (const e of saved.events || []) { sandbox.push(e); if ((saved.published || []).includes(eventHash(e))) published.add(eventHash(e)); }
+      // only what continues the demo's chains: a sandbox of an older demo (the demo regenerated since; user 2026-12-13:
+      // "the priority set is reseted") would wait forever for the seqs between, and every new act of theirs with it
+      const tip = new Map();   // author → { seq, hash } of the demo's last event, then of the sandbox's kept ones
+      for (const e of fixedEvents) if (!tip.has(e.author) || e.seq > tip.get(e.author).seq) tip.set(e.author, { seq: e.seq, e });
+      for (const t of tip.values()) { t.hash = eventHash(t.e); delete t.e; }
+      const stale = [];
+      for (const e of [...(saved.events || [])].sort((x, y) => x.seq - y.seq)) {
+        const t = tip.get(e.author) || { seq: 0, hash: null };
+        if (e.seq !== t.seq + 1 || (e.seq > 1 && e.self_parent !== t.hash)) { stale.push(e); continue; }
+        const h = eventHash(e);
+        tip.set(e.author, { seq: e.seq, hash: h });
+        sandbox.push(e); if ((saved.published || []).includes(h)) published.add(h);
+      }
+      if (stale.length) {
+        const keep = `${sandboxFile}.stale-${new Date().toISOString().slice(0, 10)}`;
+        try { fs.copyFileSync(sandboxFile, keep); } catch { /* not kept */ }
+        console.warn(`sandbox: ${stale.length} of its ${(saved.events || []).length} events do not follow the demo's chains (an older demo's): left out — the file as it was: ${keep}`);
+      }
       for (const p of saved.profiles || []) sandboxProfiles.set(p.id, p);
     } catch { /* a fresh sandbox */ }
   }
