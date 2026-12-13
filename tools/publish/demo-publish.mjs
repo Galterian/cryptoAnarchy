@@ -13,7 +13,9 @@
 //
 //   node tools/publish/demo-publish.mjs [--demo demo/demo-events.json] [--root ..] [--dry-run] [--push] [--only ana,boris]
 //   --push runs `git push rad <the demo branches>` in each repo (run it inside WSL, the rad remote lives there), the
-//   demo's GSP branches (cryptoAnarchy-<Repo>/<Group>/<Direction>/demo-<id>, the demo node writes them) too.
+//   demo's GSP branches (cryptoAnarchy-<Repo>/<Group>/<Direction>/demo-<id>) too: a demo GSP past its draft that has no
+//   branch yet gets its first preparation document (rev 1, by its creator, dated when it went into preparation); later
+//   revisions are the demo node's own saves.
 // Content is deterministic (stable keys, dates from the events), so re-publishing the same demo changes nothing.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +27,8 @@ import { eventHash } from '../../src/events.mjs';
 import { eventPath } from '../../src/hashgraph-store.mjs';
 import { commitFiles, revParse } from '../../src/gitstore.mjs';
 import { DEMO_PREFIX, DATA_REPOS, demoBranch, repoKind } from '../../src/radicle-links.mjs';
+import { gspBranch } from '../../src/gsp.mjs';
+import { saveGsp, newestOf } from '../../src/gsp-branch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const json = (x) => JSON.stringify(x, null, 1) + '\n';
@@ -71,6 +75,20 @@ export function demoRecords({ events, profiles, rules }, catalog) {
   return out;
 }
 
+/** The first preparation document of each demo GSP past its draft (pure, no git). → [{ repo, branch, doc, by, at }] */
+export function demoGspDocs({ events, profiles, rules }, catalog) {
+  const S = foldLedger(events, { rules, catalog, asOf: events.at(-1)?.at });
+  const handle = new Map(profiles.map(p => [p.id, p.handle]));
+  return [...(S.gsps?.values() || [])].filter(g => g.phase !== 'draft').map(g => {
+    const def = g.def_id ? S.new_defs?.get(`${g.repo}/${g.def_id}`)?.raw : null;
+    return { repo: DATA_REPOS[g.repo], branch: gspBranch(g, DEMO_PREFIX).name, by: handle.get(g.by) || 'demo', at: g.phases.find(p => p.phase === 'preparation')?.at || g.at,
+      doc: { id: g.id, kind: g.kind, group: g.group, title: g.title, description: g.text || '',
+        supply_chain: (def?.inputs || []).map(x => ({ what: x.def?.id || String(x.def), units: x.units })),
+        prerequisites: (def?.infrastructure || []).map(m => m.name),
+        participants: [...g.people].map(([id, p]) => ({ id, status: p.status, ...(p.role ? { role: p.role } : {}) })) } };
+  });
+}
+
 function main() {
   const args = process.argv.slice(2), flag = (f) => args.includes(f), opt = (f, d) => (args.includes(f) ? args[args.indexOf(f) + 1] : d);
   const root = path.resolve(opt('--root', path.join(HERE, '..', '..', '..')));
@@ -78,6 +96,14 @@ function main() {
   const only = opt('--only', '') ? new Set(opt('--only').split(',').map(demoBranch)) : null;
   const recs = demoRecords(demo, loadCatalog(root));
   let changed = 0, total = 0;
+  // the demo GSPs' branches that are not there yet: their first document
+  for (const x of only ? [] : demoGspDocs(demo, loadCatalog(root))) {
+    const dir = path.join(root, x.repo);
+    if (newestOf(dir, x.branch)) continue;
+    if (flag('--dry-run')) { console.log(`${x.repo} ${x.branch}: the first document of ${x.doc.title}`); continue; }
+    saveGsp(dir, x.branch, x.doc, { by: x.by, at: x.at });
+    changed++;
+  }
   for (const [repo, branches] of recs) {
     const dir = path.join(root, repo), pushed = [];
     // a demo branch published before but empty in this run keeps only a note, not stale records

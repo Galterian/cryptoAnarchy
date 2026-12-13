@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { foldLedger, invariant, poolsView, poolPriorities } from '../src/economy.mjs';
 import { loadCatalog } from '../src/catalog.mjs';
 import { loadDirections, partOf } from '../src/directions.mjs';
+import { normDefine } from '../src/gsp-define.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { loadOrCreateIdentity } from '../src/identity.mjs';
 import { findRings, findPacks, ringBody } from '../src/barter.mjs';
@@ -352,6 +353,7 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     return (h, pid) => (h.owners.get(pid) || 0) - (res.get(`${h.id}|${pid}`) || 0);
   };
 
+  const gspStarts = [];   // the GSPs made together that start later
   const shortlists = new Map();   // per region: the kinds its members argue about for the pool (so their priorities meet)
   for (let day = 0; day < days; day++) {
     w.days(1);
@@ -699,6 +701,38 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
         }
       }
     }
+    // GSPs made together (user 2026-12-12/13: "the creator should be able to add other people as pending. Then push the GSP
+    // in the preparation phase … a chat option"; "put them to the real branch path /<group>/<direction>/demo-<GSP>"): a few
+    // members start one each in its Industry direction, add people (this node's person too, left pending: theirs to
+    // accept), who join and talk; preparation, then one is started. Their branches: tools/publish/demo-publish.mjs
+    if (B && day === 14) {
+      const free = M.filter(m => !m.isMe && !m.station), meP = M.find(m => m.isMe);
+      const SPECS = [
+        { direction: 'Agro-Food/Preservation', define: { gsp: 'good', name: 'Rosehip syrup', category: 'drink', text: 'Syrup from wild rosehips, cooked slowly and bottled in glass.', unit: 'bottle', ref_value: 900, labour_hours: 0.5 }, start: true },
+        { direction: 'Manufacturing/Textiles', define: { gsp: 'good', name: 'Wool socks', category: 'clothing', text: 'Hand-knitted socks from local sheep wool.', unit: 'pair', ref_value: 1200, labour_hours: 3 }, me: true },
+        { direction: 'Manufacturing/Salvage', define: { gsp: 'service', name: 'Phone screen swap', category: 'repair', text: 'A cracked phone screen replaced with a salvaged one.', unit: 'hour', ref_value: 1500, labour_hours: 1 } },
+        { direction: 'Energy-Utilities/Power Grid', project: { gsp: 'prj_village_hall_solar_roof', title: 'A solar roof for the village hall', text: 'Panels on the village hall roof, the hall lit and heated from them.' }, me: true },
+      ];
+      for (const sp of SPECS) {
+        const [by, ...rest] = some(free, 4), dirName = sp.direction.split('/')[1];
+        let body;
+        if (sp.define) {
+          const { define, problems } = normDefine(sp.define, { catalog, by: by.name });
+          if (!define || problems.length) continue;
+          body = { gsp: define.id, kind: sp.define.gsp, title: define.name, group: define.category, text: sp.define.text, direction: sp.direction, define };
+        } else body = { gsp: sp.project.gsp, kind: 'project', title: sp.project.title, group: dirName, text: sp.project.text, direction: sp.direction };
+        emit(by, 'gsp_create', body);
+        for (const p of rest) emit(by, 'gsp_invite', { gsp: body.gsp, person: p.id.id });
+        if (sp.me && meP) emit(by, 'gsp_invite', { gsp: body.gsp, person: meP.id.id });
+        for (const p of rest.slice(0, 2)) emit(p, 'gsp_join', { gsp: body.gsp });
+        if (rest[2] && chance(0.5)) emit(rest[2], 'gsp_join', { gsp: body.gsp, decline: true });
+        emit(by, 'gsp_phase', { gsp: body.gsp, phase: 'preparation' });
+        emit(by, 'gsp_note', { gsp: body.gsp, text: pick(['I put the first draft on our branch: add what is missing.', 'Who has the tools for this? Write below.', 'Let us meet at the station on Saturday.']) });
+        for (const p of rest.slice(0, 2)) emit(p, 'gsp_note', { gsp: body.gsp, text: pick(['I can bring the materials.', 'I have two free evenings a week.', 'Count me in for the first batch.', 'I know someone with a workshop.']) });
+        if (sp.start) gspStarts.push({ by, gsp: body.gsp });
+      }
+    }
+    if (B && day === 22) for (const x of gspStarts) emit(x.by, 'gsp_phase', { gsp: x.gsp, phase: 'started' });
     if (B && (day === 12 || day === 54) && machines.length) for (const region of [...new Set(M.map(m => m.city.region))]) {
       const locals = M.filter(m => m.city.region === region && !m.isMe && !m.station), pool = `pool:${region}`;
       if (locals.length < 3) continue;

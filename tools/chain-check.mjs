@@ -11,7 +11,7 @@ import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supply
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, linkConfig, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
-import { demoRecords } from './publish/demo-publish.mjs';
+import { demoRecords, demoGspDocs } from './publish/demo-publish.mjs';
 import { normDefine, fairOf, defineGsp } from '../src/gsp-define.mjs';
 import { gspBranch, gspVisible, templateReady } from '../src/gsp.mjs';
 import { saveGsp, loadGsp, saveGspVia } from '../src/gsp-branch.mjs';
@@ -1575,13 +1575,24 @@ for (const on of [true, false]) {
 // 41. A GSP under its direction (user 2026-12-13: "the real branch path /<group>/<direction>/demo-<GSP>. When browsing and
 //     managing them the demo- prefix will never be visible")
 {
-  const { w, fold } = setup();
+  const { w, fold, rules } = setup();
   const { define: jam } = normDefine({ gsp: 'good', name: 'Quince jam', category: 'food', text: 'Quince jam, low sugar.', unit: 'jar', ref_value: 700, labour_hours: 0.4 }, { catalog, by: 'x' });
   const bad = w.emit('ana', 'gsp_create', { gsp: jam.id, kind: 'good', title: 'Quince jam', group: 'food', direction: 'no direction', define: jam });
   const okc = w.emit('ana', 'gsp_create', { gsp: jam.id, kind: 'good', title: 'Quince jam', group: 'food', direction: 'Agro-Food/Preservation', define: jam });
   const S = fold(), g = S.gsps.get(jam.id), br = gspBranch(g, 'demo-');
   ok(/direction is/.test(why(S, bad)) && !why(S, okc) && g.direction === 'Agro-Food/Preservation' && br.name === `cryptoAnarchy-Goods/Agro-Food/Preservation/demo-${jam.id}` && br.shown === `cryptoAnarchy-Goods/Agro-Food/Preservation/${jam.id}` && gspBranch({ kind: 'service', group: 'x', id: 'svc_y', direction: 'Energy-Utilities/Power Grid' }).name === 'cryptoAnarchy-Services/Energy-Utilities/Power-Grid/svc_y',
     `its branch under its direction: ${br.name} (shown ${br.shown})`);
+  // the demo's: its first preparation document, published on its demo- branch (tools/publish/demo-publish.mjs)
+  const profiles = [...w.people].map(([name, id]) => newPerson(id, { handle: name, display_name: name, region: 'BG-22', at: w.events[0].at }));
+  const none = demoGspDocs({ events: w.events, profiles, rules }, catalog);
+  w.emit('ana', 'gsp_invite', { gsp: jam.id, person: w.person('boris').id });
+  w.emit('ana', 'gsp_phase', { gsp: jam.id, phase: 'preparation' });
+  const docs = demoGspDocs({ events: w.events, profiles, rules }, catalog), d0 = docs[0];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-demogsp-'));
+  const saved = d0 && saveGsp(dir, d0.branch, d0.doc, { by: d0.by, at: d0.at }), back = d0 && loadGsp(dir, d0.branch);
+  ok(!none.length && docs.length === 1 && d0.repo === 'cryptoAnarchy-Goods' && d0.branch === br.name && d0.by === 'ana' && d0.doc.participants.length === 2 && back?.doc?.rev === 1 && back.doc.title === 'Quince jam' && !!saved.head,
+    `a demo GSP in preparation: its first document on ${d0?.branch} (rev ${back?.doc?.rev}); none while a draft`);
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
