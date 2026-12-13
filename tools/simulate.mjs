@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foldLedger, invariant, poolsView, poolPriorities } from '../src/economy.mjs';
 import { loadCatalog } from '../src/catalog.mjs';
+import { loadDirections, partOf } from '../src/directions.mjs';
 import { newPerson } from '../src/profiles.mjs';
 import { loadOrCreateIdentity } from '../src/identity.mjs';
 import { findRings, findPacks, ringBody } from '../src/barter.mjs';
@@ -46,8 +47,9 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
   const B = settlement === 'barter';
   const catalog = loadCatalog(root);
+  let dirDocs = null;   // the Infrastructure / Industry directions (their branches), read once
   const defs = catalog.list();
-  const sellable = defs.filter(d => (d.gsp === 'good' || d.gsp === 'service') && d.ref_value && d.ref_value <= 80000 && d.repo !== 'infrastructure' && d.kind !== 'factories');
+  const sellable = defs.filter(d => (d.gsp === 'good' || d.gsp === 'service') && d.ref_value && d.ref_value <= 80000 && d.repo !== 'infrastructure' && d.raw?.schema !== 'ca.factory/1');
   if (!sellable.length) throw new Error(`no catalog definitions under ${root} (run from a checkout with the data repos)`);
   const roadWork = defs.find(d => d.id === 'infra_road_work_hour');
   const compound = (d) => Array.isArray(d?.raw?.inputs) && d.raw.inputs.length > 0;
@@ -643,6 +645,9 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
     // and the goods go on the region's station shelf
     const poolKinds = makeable.filter(d => (d.repo === 'goods' || d.repo === 'services') && d.ref_value <= 40000);
     const some = (a, n) => [...a].sort(() => rnd() - 0.5).slice(0, n);
+    const machines = defs.filter(d => d.raw?.schema === 'ca.factory/1' && d.industry === 'ind_community_workshop' && d.ref_value <= 600000);
+    const machineHours = defs.filter(d => d.raw?.schema === 'ca.product/1' && d.industry === 'ind_community_workshop');
+    const duties = defs.filter(d => d.repo === 'infrastructure' && (d.voucher || d.raw?.voucher) === 'infrastructure_participation' && d.unit === 'hour');
     if (B && (day === 8 || day === 50)) for (const p of M) {
       if (p.isMe || !chance(day === 8 ? 0.6 : 0.25)) continue;
       const list = shortlists.get(p.city.region) || shortlists.set(p.city.region, some(poolKinds, 14)).get(p.city.region);
@@ -662,6 +667,49 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
           emit(p, 'give', { holding: e._h, units: n, to: pool }, { loc: st ? atStation(st) : loc(p) });
           if (d.gsp === 'good' && st) emit(st, 'station_stock', { holding: e._h, units: n }, { loc: atStation(st) });
         }
+        // the obligations the pool needs most: hours done and given to it
+        for (const x of poolPriorities(S, catalog, pool).filter(x => x.kind === 'obligation' && x.short > 0).slice(0, 2)) {
+          const d = duties.find(y => y.id === x.def);
+          if (!d) continue;
+          const p = pick(locals), n = int(2, 6), e = emit(p, 'gsp_register', { def: ref(d), units: n }, { loc: loc(p) });
+          emit(p, 'give', { holding: e._h, units: n, to: pool }, { loc: loc(p) });
+        }
+      }
+    }
+    // the pool's Industry and obligations (user 2026-12-12: "Provisioned Industry (machines that any person may use to
+    // create new goods/services/projects)"; "a priority value for each obligation as well"): members set priorities on the
+    // machines' hours and on obligations; each region provisions a few machines (the global pool sponsors them) with hours
+    if (B && (day === 9 || day === 51) && machineHours.length && duties.length) for (const p of M) {
+      if (p.isMe || !chance(day === 9 ? 0.45 : 0.3)) continue;
+      const key = `${p.city.region}|duties`, list = shortlists.get(key) || shortlists.set(key, [...some(duties, 6), ...some(machineHours, 4)]).get(key);
+      for (const d of some(list, int(2, 3))) emit(p, 'wish', { def: ref(d), units: int(2, 20), pool: `pool:${p.city.region}`, priority: int(1, 5) });
+    }
+    // the priority symbols (user 2026-12-13: "a rating to all any of the Groups and Directions and specific GSP into the
+    // Industry and Infrastructure list"): members rate groups, directions, their generic GSPs and some known GSPs
+    if (B && (day === 10 || day === 52)) {
+      dirDocs = dirDocs || ['infrastructure', 'industry'].flatMap(r => loadDirections(root, r).docs).sort((a, b) => (a.branch < b.branch ? -1 : 1));
+      if (dirDocs.length) for (const p of M) {
+        if (p.isMe || !chance(day === 10 ? 0.5 : 0.25)) continue;
+        for (const d of some(dirDocs, int(1, 3))) {
+          const gp = partOf(d.group), dp = partOf(d.direction);
+          if (chance(0.5)) emit(p, 'priority', { target: `group:${d.repo}/${gp}`, value: int(2, 5) });
+          emit(p, 'priority', { target: `direction:${d.repo}/${gp}/${dp}`, value: int(1, 5) });
+          for (const x of some([...(d.built || d.machines || []), ...d.generic], int(1, 3))) emit(p, 'priority', { target: x.id, value: int(1, 5) });
+          for (const x of some(d.gsps || [], int(0, 2))) emit(p, 'priority', { target: `def:${x.repo}/${x.id}`, value: int(1, 5) });
+        }
+      }
+    }
+    if (B && (day === 12 || day === 54) && machines.length) for (const region of [...new Set(M.map(m => m.city.region))]) {
+      const locals = M.filter(m => m.city.region === region && !m.isMe && !m.station), pool = `pool:${region}`;
+      if (locals.length < 3) continue;
+      const st = stations.find(x => x.city.region === region);
+      for (const d of some(machines, region === 'BG-22' ? 5 : 3)) {
+        const p = pick(locals), at = { loc: st ? atStation(st) : loc(p) };
+        const m = emit(p, 'gsp_register', { def: ref(d), units: 1 }, at);
+        attest(m._h, locals.filter(x => x !== p).sort(() => rnd() - 0.5));
+        emit(p, 'give', { holding: m._h, units: 1, to: pool }, at);
+        const hour = machineHours.find(x => x.id === d.raw?.produces?.[0]?.product);
+        if (hour) { const n = int(10, 40), hh = emit(p, 'gsp_register', { def: ref(hour), units: n }, at); emit(p, 'give', { holding: hh._h, units: n, to: pool }, at); }
       }
     }
     // common good: road-work hours given to the regional pool (infrastructure participation), or Lions in 'lions'

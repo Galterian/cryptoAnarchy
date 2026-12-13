@@ -31,7 +31,7 @@ export function liveValid(e) {
 // opts.tiers = false skips libp2p / Nostr / Gun entirely). opts.door() → my signed Door record (or null), opts.onDoor(d)
 // gets every Door that arrives (src/radicle-node.mjs checks the signature). opts.doorsOnly: carry only the Doors (the
 // demo: its events never enter the live tiers).
-export async function startLive(node, { network = ENV.CA_NETWORK || 'global', label = node.identity.id.slice(0, 12), log = console.log, bus: extraBus = null, tiers: useTiers = true, door = () => null, onDoor = () => {}, doorsOnly = false } = {}) {
+export async function startLive(node, { network = ENV.CA_NETWORK || 'global', label = node.identity.id.slice(0, 12), log = console.log, bus: extraBus = null, tiers: useTiers = true, door = () => null, onDoor = () => {}, doorsOnly = false, onChat = () => {}, chatSince = null } = {}) {
   const selfId = node.identity.id;
   const digest = createDigest();
   const byHash = new Map();
@@ -65,6 +65,8 @@ export async function startLive(node, { network = ENV.CA_NETWORK || 'global', la
     else if (kind === 'root' && payload?.from && payload.from !== selfId) sync.noteRemote(payload.from, payload.root);
     else if (kind === 'rpc') rpc.deliver(payload);
     else if (kind === 'door' && payload?.id && payload.id !== selfId) onDoor(payload);
+    else if (kind === 'chat' && payload && typeof payload === 'object') onChat(payload);   // GSP chats, direct messages (signed; the store verifies)
+    else if (kind === 'chatq' && payload?.from !== selfId && chatSince) for (const m of chatSince(String(payload?.since || '')).slice(-200)) broadcast('chat', m);
   }
 
   if (extraBus) { const pub = extraBus.attach((k, p) => onMessage(k, p)); sinks.push((k, p) => { pub(k, p); return true; }); tiers.extra = 'on'; }
@@ -134,6 +136,9 @@ export async function startLive(node, { network = ENV.CA_NETWORK || 'global', la
 
   return {
     tiers,
+    /** A chat message everywhere at once; ask the others what I missed since `since`. */
+    sendChat(m) { return broadcast('chat', m); },
+    askChat(since) { return broadcast('chatq', { from: selfId, since }); },
     /** Send one of my new events everywhere at once. */
     publish(e) { const h = eventHash(e); if (!digest.has(h)) { digest.add(h); byHash.set(h, stripHash(e)); } stats.published++; broadcast('ev', stripHash(e)); advertise(); },
     stats: () => ({ ...stats, events: digest.size(), root: sync.myRoot(), sync: sync.stats(), tiers: Object.fromEntries(Object.entries(tiers).filter(([k]) => !k.startsWith('_'))) }),

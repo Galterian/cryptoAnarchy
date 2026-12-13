@@ -18,6 +18,9 @@ const GOOD_CATEGORIES = ['food', 'drink', 'clothing', 'housing', 'furniture', 't
 const SERVICE_CATEGORIES = ['care', 'beauty', 'repair', 'transport', 'education', 'health', 'household', 'digital', 'legal', 'creative', 'food', 'security', 'construction', 'housing', 'utilities', 'telecom', 'fitness', 'hospitality', 'other'];
 const PROJECT_CATEGORIES = ['energy', 'mobility', 'food', 'housing', 'education', 'health', 'water', 'culture', 'digital', 'environment', 'other'];
 const INFRA_DOMAINS = ['roads', 'police', 'healthcare', 'water', 'energy', 'education', 'transport', 'parks', 'waste', 'communications', 'housing', 'militia', 'justice', 'culture', 'social', 'environment'];
+// infrastructure obligations in groups (user 2026-12-12: community work … seeding trees, replanting, gardens … repairing,
+// repainting, building …)
+export const INFRA_GROUPS = ['community_work', 'greening', 'repair_and_building', 'learning', 'health_support', 'safety'];
 const SECTORS = ['agriculture', 'automotive', 'electronics', 'construction', 'textiles', 'energy', 'food_processing', 'chemicals', 'machinery', 'software', 'pharma', 'furniture', 'bicycles', 'printing'];
 export const REPO_OF_PREFIX = { good_: 'goods', svc_: 'services', infra_: 'infrastructure', ind_: 'industry', fac_: 'industry', prod_: 'industry', prj_: 'projects' };
 export const DIR_OF_PREFIX = { good_: 'goods', svc_: 'services', infra_: 'infrastructure', ind_: 'industries', fac_: 'factories', prod_: 'products', prj_: 'projects' };
@@ -41,7 +44,7 @@ export const KINDS = {
     category: { t: 'enum', of: SERVICE_CATEGORIES }, duration_minutes: { t: 'int', min: 1, max: 525600 }, where: { t: 'enum', of: ['on_site', 'remote', 'provider_site'] },
     skills: { t: 'strings', opt: true }, consumes: { t: 'refunits', opt: true }, social_service: { t: 'bool', opt: true }, cancellation_hours: { t: 'int', min: 0, max: 720, opt: true } } },
   infrastructure: { schema: 'ca.infrastructure/1', prefix: 'infra_', gsp: ['good', 'service'], fields: { ...common, ...priced, gsp: { t: 'enum', of: ['good', 'service'] },
-    domain: { t: 'enum', of: INFRA_DOMAINS }, owner: { t: 'enum', of: ['pool'] }, scope: { t: 'enum', of: ['local', 'regional', 'central'] },
+    domain: { t: 'enum', of: INFRA_DOMAINS }, category: { t: 'enum', of: INFRA_GROUPS, opt: true }, owner: { t: 'enum', of: ['pool'] }, scope: { t: 'enum', of: ['local', 'regional', 'central'] },
     budget: { t: 'object' }, capacity: { t: 'object' }, zone: { t: 'object' }, governance: { t: 'object' }, maintenance_days: { t: 'int', min: 1, max: 36500 },
     logic: { t: 'object', opt: true } } },
   industries: { schema: 'ca.industry/1', prefix: 'ind_', gsp: null, fields: { ...common, sector: { t: 'enum', of: SECTORS }, branch: { t: 'string' },

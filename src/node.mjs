@@ -5,6 +5,8 @@
 //   const node = openNode({ home, root })    home = ~/.local/share/cryptoanarchy (identity.pem, config.json)
 //   node.act(type, body, { other_parent, loc })  → { event, result }   sign + append + refold
 //   node.state()                                 → folded ledger (cached until the next append/sync)
+import { createChatStore, makeChat } from './gsp-chat.mjs';
+import { gspBranch } from './gsp.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +75,8 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   // Events received live (gossip / Nostr / pulls) that Radicle has not brought yet. Pure cache: deleting it loses
   // nothing once the authors have pushed their ledger branches.
   const inbox = path.join(home, 'inbox');
+  // GSP chats and direct messages: kept here, carried by the live tiers (src/gsp-chat.mjs)
+  const chat = createChatStore(path.join(home, 'chat'));
 
   // read once (some hundred files, slow over \\wsl.localhost); a sync reads them again
   let catalogMemo = null;
@@ -138,6 +142,17 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     if (!p || !keySeed) return null;
     const ident = identityFromSeed(crypto.createHash('sha256').update(`${keySeed}:${p.handle}`).digest());
     return ident.id === id ? ident : null;
+  }
+  /** A chat message signed by whoever acts now (the demo person being played, or this node). */
+  function signChat(fields) {
+    const who = fixedEvents ? (actor || selfId()) : identity.id, signer = fixedEvents ? demoIdentity(who) : identity;
+    if (!signer) throw Object.assign(new Error(`cannot sign for ${String(who).slice(0, 12)} in this demo`), { status: 400 });
+    if (fixedEvents && !fields.at) {   // the demo runs on its own clock: a message comes after the sandbox's last event
+      const last = state().events.reduce((m, e) => (e.at > m ? e.at : m), '');
+      const t = Math.max(Date.now(), Date.parse(last || 0) + 1000, Date.parse(chat.last() || 0) + 1000);
+      fields = { ...fields, at: new Date(t).toISOString() };
+    }
+    return makeChat(signer, fields);
   }
   /** Demo: who the next acts are signed as (null = this node). */
   function actAs(id) {
@@ -402,5 +417,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   }
   if (fixedEvents && (sandboxFile || publishDemo)) { const t = setInterval(() => { (globalThis.__caTrace?.job ?? ((_, f) => f()))('demo save/publish', tick); }, 4000); t.unref?.(); }
   const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, attachLive: (l) => { live = l; }, live: () => live };
+  /** the branches of the GSPs I am in (the Radicle node fetches them: their carriers followed) */
+  const gspBranches = () => { const me = selfId(); return [...(state().S.gsps?.values() || [])].filter(g => g.people.has(me)).map(g => gspBranch(g).name); };
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
 }

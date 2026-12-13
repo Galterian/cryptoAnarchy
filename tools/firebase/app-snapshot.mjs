@@ -51,6 +51,14 @@ export async function buildAppSnapshot({ root, out, demoFile = path.join(root, '
       await get(`barter?limit=20&for=${e}`);
       for (const by of ['day', 'week', 'month']) await get(`histogram?by=${by}&author=${e}`);
     }
+    // the Infrastructure / Industry directions (their branches, with each one's priority symbols) and the GSPs, as each
+    // person sees them (the app asks with ?as=<the person shown>); a GSP itself for its people
+    for (const id of [me.id, ...persons]) {
+      const e = encodeURIComponent(id);
+      for (const repo of ['infrastructure', 'industry']) await get(`directions?repo=${repo}&as=${e}`);
+      await get(`gsps?as=${e}`);
+    }
+    for (const g of node.state().S.gsps?.values() || []) for (const id of new Set([me.id, ...g.people.keys()])) await get(`gsp/${encodeURIComponent(g.id)}?as=${encodeURIComponent(id)}`);
     // every voucher's supply chain; the QR card and trace of those someone holds
     const S = node.state().S;
     const live = new Set([...S.holdings.values()].filter(h => !h.revoked && [...h.owners.values()].some(u => u > 0)).map(h => h.id));

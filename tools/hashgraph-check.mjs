@@ -58,7 +58,8 @@ ok(hashgraphShare(node.state(), phone).own === before + 1, 'a new act of mine is
   const partnersOf = new Set([...ctx2.S.trades.values()].flatMap(t => (t.seller === phone ? [t.buyer] : t.buyer === phone ? [t.seller] : [])).filter(x => !String(x).startsWith('pool:')));
   ok(sh.partner_list.length > 0 && sh.partner_list.every(x => partnersOf.has(x.id) && x.trades > 0), `my partners are the people I traded with (${sh.partner_list.length})`);
   const regs = [...p.partners].map(h => p.byHash.get(h));
-  ok(regs.length > 0 && regs.every(e => e.type === 'gsp_register' || e.type === 'produce'), `their voucher info: registrations only (${regs.length})`);
+  // a registration, a product, or a station's own re-issued voucher (a good taken home off its shelf: its station_ack)
+  ok(regs.length > 0 && regs.every(e => e.type === 'gsp_register' || e.type === 'produce' || e.type === 'station_ack'), `their voucher info: registrations only (${regs.length})`);
   const held = new Set([...ctx2.S.holdings.values()].filter(hd => [...hd.owners].some(([o, u]) => u > 0 && partnersOf.has(o))).map(hd => String(hd.id).split(':')[0]));
   ok([...p.partners].every(h => held.has(h)), 'only vouchers my partners hold');
   ok(sh.cake.own + sh.cake.linked + sh.cake.vouchers + sh.cake.partners === sh.held, 'the cake layers add up to my piece');

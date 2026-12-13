@@ -50,6 +50,12 @@ export const EVENT_TYPES = {
   proposal: ['kind'],                    // pool spend / rule change / project funding / militia mandate …
   project_plan: ['project', 'steps'],     // a project's lead signs its plan: steps [text], needs [{ what, kind, why }], goal (again = revised)
   project_step: ['project', 'step', 'status'], // the lead marks a step of the plan: todo | in_progress | done, with a note
+  gsp_create: ['gsp', 'kind', 'title'],  // a new GSP (Goods / Service / Project) its creator starts: draft → preparation → started → finished
+  gsp_invite: ['gsp', 'person'],         // the creator adds a person as pending
+  gsp_join: ['gsp'],                     // a pending person accepts (decline: true = no); or one who meets an open GSP's requirements joins
+  gsp_phase: ['gsp', 'phase'],           // the creator moves it on: preparation (its branch; open: requirements) | started | finished
+  priority: ['target', 'value'],         // my priority symbols (0..5; 5 = first) on a group, a direction, a generic GSP, a definition or a GSP
+  gsp_note: ['text'],                    // a permanent chat note, public on the ledger: to a GSP's people (gsp) or to a person (to)
   vote: ['proposal', 'value'],           // −6..+6, weighted by voting power
   dispute: ['about', 'claim'],           // open a dispute about an event (resolved by elected dispute officers)
   resolve: ['dispute', 'verdict'],       // a dispute officer's verdict

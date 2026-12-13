@@ -15,7 +15,7 @@
     <a href="#wallet">Wallet</a>
     <a href="#market">Market</a>
     <a href="#barter">Station</a>
-    <a href="#projects" title="New Goods, Service or Projects">New GSP</a>
+    <a href="#projects" title="New Goods, Service or Projects">New GSP <span id="gspBadge" class="navbadge hidden"></span></a>
     <a href="#governance">Governance</a>
     <a href="#stats">Stats</a>
   </nav>
@@ -31,7 +31,7 @@
       <span id="actNote" class="muted small">Acts are always signed with this node's own key.</span>
     </div>
     <div id="walletCards" class="cards compact"></div>
-    <div class="panel" id="vouchersPanel">
+    <div data-sec="Vouchers" class="panel" id="vouchersPanel">
       <div class="row vhead">
         <h3 id="vouchersTitle" class="toggler" role="button" tabindex="0" title="show / hide my notices">My vouchers</h3>
         <span id="vstats" class="vstats"></span>
@@ -56,19 +56,19 @@
       <div class="vsubnote muted small" data-for="tradesBox">every trade I took part in — rate the other side once if you like (1..5 ★)</div>
       <div class="vsubnote muted small" data-for="lots">oldest first; spent first</div>
     </div>
-    <details class="panel fold pk"><summary><b>Monthly package</b> <span class="muted small">— voted by governance: goods and services from the common pool, infrastructure hours I owe</span></summary><div id="package"></div></details>
-    <details class="panel fold"><summary><b>My open offers</b> <span id="myOffersCount" class="muted small"></span></summary><div id="myOffers"></div></details>
+    <details data-sec="Package" class="panel fold pk"><summary><b>Monthly package</b> <span class="muted small">— voted by governance: goods and services from the common pool, infrastructure hours I owe</span></summary><div id="package"></div></details>
+    <details data-sec="Offers" class="panel fold"><summary><b>My open offers</b> <span id="myOffersCount" class="muted small"></span></summary><div id="myOffers"></div></details>
     <!-- my profile and my ratings in one place (user 2026-12-09); the name in the header opens it -->
-    <details class="panel fold" id="profilePanel"><summary><b>My profile &amp; ratings</b> <span id="profSum" class="small"></span></summary>
+    <details data-sec="Profile" class="panel fold" id="profilePanel"><summary><b>My profile &amp; ratings</b> <span id="profSum" class="small"></span></summary>
       <div class="prof2"><div><div id="profileEdit"></div></div><div><h4>Ratings</h4><div id="ratings"></div></div></div>
     </details>
-    <details class="panel fold"><summary><b>Scan</b> <span class="muted small">— a voucher, swap, pick-up or delivery QR</span></summary>
+    <details data-sec="Scan" class="panel fold"><summary><b>Scan</b> <span class="muted small">— a voucher, swap, pick-up or delivery QR</span></summary>
       <div class="muted small">a voucher QR: check it · a swap or pick-up QR: this node is the station · a delivery QR: this node is the courier or the receiver</div>
       <textarea id="scanText" rows="3" placeholder="cryptoanarchy:voucher:{…}  ·  cryptoanarchy:swap:{…}  ·  cryptoanarchy:pickup:{…}  ·  cryptoanarchy:delivery:{…}" style="width:100%"></textarea>
       <div class="row"><button id="scanCheck">Check</button> <button id="scanCam" class="hidden">Scan with camera</button> <span id="scanResult" class="small"></span></div>
       <video id="scanVideo" class="hidden" playsinline muted style="width:100%;max-height:260px"></video>
     </details>
-    <div class="actHost" data-acthome="wallet"><div class="panel" id="actPanel">
+    <div data-sec="Act" class="actHost" data-acthome="wallet"><div class="panel" id="actPanel">
       <h3 id="actTitle">Act</h3>
       <div id="actTags" class="chips acttags"></div>
       <form id="actForm" autocomplete="off">
@@ -87,6 +87,7 @@
 
   <dialog id="shopDialog" class="actdlg"><h3>Shopping barter — check before signing</h3><div id="shopBody" class="small"></div><ol id="shopLog" class="shoplog small"></ol><div class="row"><button id="shopSign" type="button">Sign &amp; append</button> <button id="shopFit" type="button" class="small">✨ fit the units (1.7B)</button> <button id="shopBack" type="button" class="small">back</button> <span id="shopMsg" class="small"></span></div></dialog>
 
+  <dialog id="gspDialog" class="actdlg gspdlg"><div class="row"><span class="muted small">a GSP</span><button type="button" id="gspClose" class="small" style="margin-left:auto">close</button></div><div id="gspBody"></div></dialog>
   <dialog id="qrDialog" class="qr">
     <h3 id="qrTitle"></h3>
     <img id="qrImg" alt="voucher QR code">
@@ -103,9 +104,9 @@
   </dialog>
 
   <section id="tab-market" class="tab">
-    <div class="panel"><div class="row"><h3 style="margin:0">Suggestions <span class="muted small">(offers that meet my wishes)</span></h3> <button type="button" id="wishBtn" class="small" style="margin-left:auto">+ wish</button></div><div id="suggestions"></div></div>
-    <details class="panel fold" open><summary><b>For my vouchers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
-    <details id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers, market values and their trend, wishes</span></summary>
+    <div data-sec="Suggestions" class="panel"><div class="row"><h3 style="margin:0">Suggestions <span class="muted small">(offers that meet my wishes)</span></h3> <button type="button" id="wishBtn" class="small" style="margin-left:auto">+ wish</button></div><div id="suggestions"></div></div>
+    <details data-sec="For my vouchers" class="panel fold" open><summary><b>For my vouchers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
+    <details data-sec="Whole market" id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers, market values and their trend, wishes</span></summary>
     <div class="row">
       <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
       <span id="offerCount" class="muted small"></span>
@@ -120,23 +121,23 @@
   </section>
 
   <section id="tab-barter" class="tab">
-    <div class="panel stationnote">📦 <b>The station is the physical delivery.</b> <span class="small">Every <b>Sign &amp; append</b> here gives a QR code — the station, you or the other person scans it, and the goods change hands.</span></div>
-    <div class="actHost" data-acthome="barter"></div>
-    <details class="panel fold"><summary><b>How it works</b> <span class="muted small">— stations, rings, packed deals</span></summary>
+    <div data-sec="Station" class="panel stationnote">📦 <b>The station is the physical delivery.</b> <span class="small">Every <b>Sign &amp; append</b> here gives a QR code — the station, you or the other person scans it, and the goods change hands.</span></div>
+    <div data-sec="Station" class="actHost" data-acthome="barter"></div>
+    <details data-sec="Station" class="panel fold"><summary><b>How it works</b> <span class="muted small">— stations, rings, packed deals</span></summary>
       <p class="explain">The golden Lion only measures; nothing is paid. At a station I swap vouchers with its pool, within ±10 %. A ring closes wishes no single offer can meet: A gives B, B gives C, C gives A. Anyone may propose a ring, every giver signs, and the last signature swaps every voucher at once — or nothing moves.</p>
     </details>
-    <div class="row ringfilter">
+    <div data-sec="Packed deals|Rings" class="row ringfilter">
       <label>Rings with <select id="ringFor"></select></label>
       <label>within <input id="ringKm" size="5" placeholder="any" inputmode="decimal"> km</label>
       <label>show <select id="ringJoin"><option value="">all</option><option value="join">I can join</option><option value="mine">I am in it</option></select></label>
       <label><input type="checkbox" id="ringFair"> only fair (within the barter tolerance)</label>
       <span id="ringCount" class="muted small"></span>
     </div>
-    <details class="panel fold" id="packsPanel" open><summary><b>Packed deals</b> <span id="packCount" class="muted small"></span> <span class="muted small">— each party gives a pack and gets a pack, balanced in gL; the ones I can join first</span></summary><div class="row"><button type="button" class="small" id="packNew">＋ my own packed deal</button> <span class="muted small">a barter with a person, no station: what I give for what I want — we both sign it, then it moves at once</span></div><div id="packs"></div></details>
-    <details class="panel fold" id="ringsPanel" open><summary><b>Suggested rings</b> <span class="muted small">— wishes × vouchers; units chosen so each side is worth about the same; the ones I can join first</span></summary>
+    <details data-sec="Packed deals" class="panel fold" id="packsPanel" open><summary><b>Packed deals</b> <span id="packCount" class="muted small"></span> <span class="muted small">— each party gives a pack and gets a pack, balanced in gL; the ones I can join first</span></summary><div class="row"><button type="button" class="small" id="packNew">＋ my own packed deal</button> <span class="muted small">a barter with a person, no station: what I give for what I want — we both sign it, then it moves at once</span></div><div id="packs"></div></details>
+    <details data-sec="Rings" class="panel fold" id="ringsPanel" open><summary><b>Suggested rings</b> <span class="muted small">— wishes × vouchers; units chosen so each side is worth about the same; the ones I can join first</span></summary>
       <div id="rings"></div>
     </details>
-    <details class="panel fold" open><summary><b>Open rings</b> <span class="muted small">— everyone says what they give and what they want; the one whose offer closes the circle makes it happen, and every voucher moves at once</span></summary>
+    <details data-sec="Rings" class="panel fold" open><summary><b>Open rings</b> <span class="muted small">— everyone says what they give and what they want; the one whose offer closes the circle makes it happen, and every voucher moves at once</span></summary>
       <div class="row"><button type="button" id="ringNew" class="small">+ put an offer in a ring</button> <button type="button" id="shelfBtn" class="small hidden" title="I am a station: goods put on or taken off my shelf">my station shelf</button></div>
       <div id="ringChains"></div>
       <h4>Proposed rings <span class="muted small">— suggested by the matcher, each giver signs</span></h4><div id="openRings"></div>
@@ -175,6 +176,7 @@
 
   <section id="tab-pools" class="tab">
     <div id="stateCards" class="cards compact"></div>
+    <div class="panel" id="poolStockPanel"><h3>Provisioned in the common pool <span class="muted small">— the priorities (P1 first) come from everyone's; set yours in Governance → Infrastructure / Industry</span></h3><div class="row"><label>pool <select id="psPool"></select></label></div><div id="poolStock"></div></div>
     <div class="panel"><h3 id="poolsTitle">Pools</h3><div id="poolsList"></div></div>
     <details class="panel fold"><summary><b id="invTitle">Invariant <span class="muted small">supply − pool debt = start packs + backing − exited</span></b></summary><div id="invariant"></div></details>
     <details class="panel fold"><summary><b>Rejected events</b> <span class="muted small">— the last 50</span></summary><div id="rejected" class="scroll short"></div></details>
@@ -182,31 +184,47 @@
 
   <section id="tab-projects" class="tab">
     <div id="projCards" class="cards compact"></div>
-    <details id="poolPrio" class="panel" open><summary><b>The common pool's priorities</b> <span class="muted small">— what the pool should get made first: the marker P1 (first) … P5 comes from everyone's priorities; set mine on each</span></summary>
-      <div class="row"><label>pool <select id="ppPool"></select></label> <span class="muted small">＋ my priority on</span> <select id="ppAddDef"></select> <select id="ppAddP"><option value="1">P1</option><option value="2">P2</option><option value="3" selected>P3</option><option value="4">P4</option><option value="5">P5</option></select> <input id="ppAddU" value="1" size="3" inputmode="numeric" title="how many a month"> <span class="muted small">a month</span> <button type="button" class="small" id="ppAdd">set</button> <span id="ppOut" class="small"></span></div>
-      <div id="ppList"></div>
+    <div data-sec="New for me" id="gspInbox" class="panel"><h3>New for me <span id="gspInboxCount" class="flag red"></span> <span class="muted small">— invitations to GSPs and unread chats</span></h3>
+      <div id="gspInboxList"></div>
+      <div class="row small">✉ write to <select id="gspDmTo"></select> <button type="button" class="small" id="gspDmGo">open</button>
+        <span class="muted">· who may write to me: rating ≥</span> <input id="gspFRating" size="3" inputmode="numeric" placeholder="any"> <span class="muted">and in ≥</span> <input id="gspFGsps" size="2" inputmode="numeric" placeholder="0"> <span class="muted">GSPs</span> <button type="button" class="small" id="gspFSave">save</button> <span id="gspFOut" class="small"></span></div>
+    </div>
+    <details data-sec="My GSPs" id="gspPanel" class="panel" open><summary><b>My GSPs</b> <span id="gspCount" class="muted small"></span> <span class="muted small">— made together: invite people (pending), prepare it on its branch, chat, open it, start it, save it as a template</span></summary>
+      <div id="gspList"></div>
+      <h4>A project as a GSP</h4>
+      <div class="row small"><input id="gspPrjTitle" placeholder="title, e.g. School garden" maxlength="80"> <select id="gspPrjGroup" aria-label="its direction" title="its Industry direction: its branch is cryptoAnarchy-Projects/&lt;group&gt;/&lt;direction&gt;/&lt;id&gt;"></select> <select id="gspPrjTpl"></select></div>
+      <div class="row"><textarea id="gspPrjText" rows="2" maxlength="2000" placeholder="what it is about"></textarea></div>
+      <div class="row"><button type="button" id="gspPrjGo">Create the project GSP</button> <span id="gspPrjOut" class="small"></span></div>
     </details>
-    <details id="newGood" class="panel"><summary><b>New Goods</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, weight, size and how long it is good, then you make it from your vouchers</span></summary><div id="ngForm" data-gsp="good"></div></details>
-    <details id="newSvc" class="panel"><summary><b>New Service</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, how long it takes and where, then you register the units you offer</span></summary><div id="nsForm" data-gsp="service"></div></details>
-    <details id="newProj" class="panel"><summary><b>New Project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
+    <details data-sec="New Goods" id="newGood" class="panel"><summary><b>New Goods</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, weight, size and how long it is good, then you make it from your vouchers</span></summary><div id="ngForm" data-gsp="good"></div></details>
+    <details data-sec="New Service" id="newSvc" class="panel"><summary><b>New Service</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, how long it takes and where, then you register the units you offer</span></summary><div id="nsForm" data-gsp="service"></div></details>
+    <details data-sec="New Project" id="newProj" class="panel"><summary><b>New Project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
       <textarea id="npIdea" rows="3" placeholder="What do you want to make happen? e.g. a vegetable garden at our school, bicycles for the neighbourhood, solar panels on the community hall …"></textarea>
       <div class="row"><button id="npPlan">Plan it with the 8B</button> <button id="npTpl" class="ghost" title="without the 8B: the project template that fits, work hours worth a share">from a template</button> <span id="npOut" class="small muted"></span></div>
       <div id="npForm"></div>
     </details>
-    <div class="panel"><h3>Projects <span class="muted small">backers bring materials and their own work hours; open a project's supply chain to see its plan, every part, hour and hop</span></h3><div id="projects"></div></div>
+    <div data-sec="Projects" class="panel"><h3>Projects <span class="muted small">backers bring materials and their own work hours; open a project's supply chain to see its plan, every part, hour and hop</span></h3><div id="projects"></div></div>
   </section>
 
   <section id="tab-governance" class="tab">
     <div id="govCards" class="cards compact"></div>
-    <details class="panel" id="govDraft"><summary><b>A new proposal</b> <span class="muted small">— the 8B reads the market and what people need, then drafts it with you — checked against the rules, signed here</span></summary>
+    <div class="panel" id="infraPanel" data-sec="Infrastructure"><h3>Infrastructure <span class="muted small">— groups → directions (each its branch <code>cryptoAnarchy-Infrastructure/&lt;group&gt;/&lt;direction&gt;</code>): what is built, the citizen effort it needs (support, expansion) and the obligations placed there. ▲ = my priority, signed at once: 5 = first (P1), the same again takes it back</span></h3>
+      <div class="row small"><input id="infraFind" placeholder="find…" size="18" aria-label="find"> <span id="infraTop"></span></div>
+      <div id="infraDirs" class="dirs"></div>
+    </div>
+    <div class="panel" id="industryPanel" data-sec="Industry"><h3>Industry <span class="muted small">— groups → directions (each its branch <code>cryptoAnarchy-Industry/&lt;group&gt;/&lt;direction&gt;</code>): the machines provisioned for anyone to use, the goods, services and projects made with them, and the known GSPs placed there. ▲ = my priority, signed at once: 5 = first (P1), the same again takes it back</span></h3>
+      <div class="row small"><input id="industryFind" placeholder="find…" size="18" aria-label="find"> <span id="industryTop"></span></div>
+      <div id="industryDirs" class="dirs"></div>
+    </div>
+    <details class="panel" data-sec="Proposals" id="govDraft"><summary><b>A new proposal</b> <span class="muted small">— the 8B reads the market and what people need, then drafts it with you — checked against the rules, signed here</span></summary>
       <textarea id="gdText" rows="3" placeholder="What should change? e.g. “eggs are always missing in Sofia”, “the station tolerance is too tight”, “more infrastructure hours for the roads” — or leave empty: the 8B proposes what the facts call for"></textarea>
       <div class="row"><button type="button" id="gdAsk">✨ analyse &amp; draft (8B)</button> <button type="button" id="gdFacts" class="small">facts only (no 8B)</button> <span id="gdOut" class="small muted"></span></div>
       <div id="gdAnalysis"></div>
       <form id="gdForm" autocomplete="off"></form>
     </details>
-    <div class="panel"><div class="row"><h3 style="margin:0">Proposals <span class="muted small">vote −6..+6, weighted by voting power; a minus vote needs a comment; open ones first</span></h3> <button id="govNew" style="margin-left:auto">New proposal</button></div><div id="proposals"></div></div>
-    <details class="panel fold"><summary><b>Officers &amp; mandates</b></summary><div id="officers"></div></details>
-    <div class="actHost" data-acthome="governance"></div>
+    <div data-sec="Proposals" class="panel"><div class="row"><h3 style="margin:0">Proposals <span class="muted small">vote −6..+6, weighted by voting power; a minus vote needs a comment; open ones first</span></h3> <button id="govNew" style="margin-left:auto">New proposal</button></div><div id="proposals"></div></div>
+    <div class="panel" data-sec="Officers &amp; mandates"><h3>Officers &amp; mandates <span class="muted small">— every kind: genesis, dispute and district officers (elected), militia mandates (voted, temporary), station keepers</span></h3><div id="officers"></div></div>
+    <div data-sec="Proposals" class="actHost" data-acthome="governance"></div>
   </section>
 
   <section id="tab-hashgraph" class="tab">

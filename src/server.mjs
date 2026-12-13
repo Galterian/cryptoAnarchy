@@ -20,8 +20,19 @@
 //   POST /api/offer-draft { holding, units?, text?, no_llm? }   the 1.7B picks what to ask for my voucher; the units are made fair here
 //   POST /api/proposal-draft { text?, no_llm? }   the 8B analyses the market and people's needs and drafts a governance
 //        proposal (checked by the fold's proposal rules); without the 8B, the ledger facts and a text proposal
+//   GET  /api/directions?repo=infrastructure|industry   the groups → directions (their branches): generic GSPs, the
+//        known GSPs placed there, each with everyone's priority and mine (sign { type: priority, target, value 0..5 })
+//   GET  /api/gsps                      the GSPs I see (mine, invitations, open ones I qualify for)
+//   GET  /api/gsp/:id                   one GSP: people, phases, its branch document (gsp.json), the template vote
+//   POST /api/gsp-branch { gsp, doc, base }   save the preparation document on the GSP's branch; when someone pushed
+//        since `base`: { conflict, theirs, mine } and nothing is written (no merge)
+//   GET  /api/chat?thread=gsp:<id>|dm:<a>|<b>   the messages (local + permanent ones from the ledger); marks them read
+//   POST /api/chat { gsp | to, text, permanent? }   send (signed, over the live tiers); permanent → a gsp_note event
+//   GET  /api/notifications             invitations and unread chats (New GSP);  POST /api/chat-filter { min_rating, min_gsps }
 //   POST /api/pack-draft { give: [{ holding, units }], want: [{ def, units }], with? }   my own packed deal (a barter with a
 //        person, no station): the person who holds what I want, the 2-party ring body and its balance — post it as `ring`
+//   GET  /api/pool-stock?pool=        the pool's provisioned goods, services, industry (machines anyone may use, their
+//        hours) and obligations, each with its priority marker; obligations with their gL factor
 //   POST /api/swap-draft { give: [{ holding, units }], text?, station?, pool?, no_llm? }   the station proposes my swap: the 1.7B
 //        picks what the pool holds, the units keep it within the station tolerance (±5 %)
 //   POST /api/assistant { text?, for? }   the 8B proposes barters (validated; the matcher answers when the 8B is away)
@@ -55,13 +66,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openRingChains } from './economy.mjs';
-import { poolPriorities, ledgerCatalog, invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain, projectPlanView, projectTemplates } from './economy.mjs';
+import { poolPriorities, poolStock, ledgerCatalog, invariant, personView, poolsView, tally, voucherTrace, provenanceTree, supplyChain, projectPlanView, projectTemplates } from './economy.mjs';
 import { eventPath } from './hashgraph-store.mjs';
 import { radicleLinks, authorBranch, DATA_REPOS, repoKind } from './radicle-links.mjs';
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody, packWith } from './barter.mjs';
+import { gspBranch, gspVisible, openProblem, templateReady, gspsOf, GSP_KINDS } from './gsp.mjs';
+import { loadDirections, partOf } from './directions.mjs';
+import { priorityView, kindOf } from './economy.mjs';
+import { DEMO_PREFIX } from './radicle-links.mjs';
+import { loadGsp, saveGsp, saveGspVia } from './gsp-branch.mjs';
+import { threadOf, dmThread } from './gsp-chat.mjs';
+import { radAvailable, fetch as radFetch, publish as radPublish, storageDir, OCI_SEED } from './radicle.mjs';
 import { propose } from './assistant.mjs';
 import { planProject, stepsOf } from './project-plan.mjs';
 import { defineGsp, groupsOf, normDefine, fairOf } from './gsp-define.mjs';
@@ -91,6 +109,52 @@ const plain = (x) => JSON.parse(JSON.stringify(x, (k, v) => (v instanceof Map ? 
 
 export function views(node) {
   const st = () => node.state();
+  // the pool a priorities / stock request is about: the one asked, else my region's; and every pool that holds or wants something
+  const poolOf = (q) => {
+    const { S } = st(), me = q.as || node.selfId?.() || node.identity.id;
+    const region = S.persons.get(me)?.region || personView(S, me)?.region || 'global', pool = /^pool:[A-Za-z0-9-]{1,40}$/.test(q.pool || '') ? q.pool : `pool:${region}`;
+    const pools = [...new Set([pool, ...(S.pool_wishes?.keys() || []), ...[...S.holdings.values()].flatMap(h => [...h.owners.keys()].filter(o => o.startsWith('pool:')))])].sort();
+    return { S, me, pool, pools, c: ledgerCatalog(node.catalog(), S) };
+  };
+  const nameOf = (id) => st().profiles.get(id)?.handle || String(id).slice(0, 10);
+  // where a GSP's branch lives: the data repo's checkout (a desktop; the demo's too, as demo-<id>); else this device's
+  // Radicle storage (the phone's own node, chaosD6's way: it fetches the followed namespaces and writes its own); else
+  // (the demo on a phone: nothing of the demo goes into the phone's namespace) the node's home
+  const gspDir = (repo) => {
+    const real = node.root && path.join(node.root, DATA_REPOS[repo]), rid = RIDS[DATA_REPOS[repo]] || null;
+    if (real && fs.existsSync(path.join(real, '.git'))) return { dir: real, via: 'checkout', rid };
+    if (!node.demo && rid) return { dir: storageDir(rid), via: 'node', rid };
+    return { dir: path.join(node.home, 'gsp-branches', DATA_REPOS[repo]), via: 'home', rid };
+  };
+  const storageOfRepo = (repo) => (RIDS[DATA_REPOS[repo]] ? storageDir(RIDS[DATA_REPOS[repo]]) : '');
+  // a demo GSP's branch is demo-<its branch> in the real repo (user 2026-12-13: "move them to the real branches but with
+  // \"demo-\" prefix"), so the demo never writes a real GSP's branch
+  // ("the real branch path /<group>/<direction>/demo-<GSP>. When browsing and managing them the demo- prefix will never be
+  // visible"): name = the git branch, shown = what the app shows
+  const branchOf = (g) => gspBranch(g, node.demo ? DEMO_PREFIX : '');
+  // a new GSP's direction (its branch path): the Industry direction its group (category) lands in, unless it names one
+  const directionFor = (body) => {
+    if (!body || body.direction || !GSP_KINDS[body.kind] || typeof body.group !== 'string' || !node.root) return body;
+    const cat = `${GSP_KINDS[body.kind]}/${body.group.trim().toLowerCase().replace(/[\s-]+/g, '_')}`;
+    const doc = loadDirections(node.root, 'industry', { storage: storageOfRepo('industry') }).docs.find(d => (d.categories || []).includes(cat));
+    return doc ? { ...body, direction: `${doc.group}/${doc.direction}` } : body;
+  };
+  const myFilter = (profiles, me) => ((me === node.identity.id ? node.myProfile?.() : null) || profiles.get(me))?.chat_filter || null;
+  /** '' when `sender` may message the owner of `profile` (its chat_filter), else who may. */
+  const chatFilterProblem = (S, profile, sender) => {
+    const f = profile?.chat_filter;
+    if (!f) return '';
+    if (f.min_rating && S.ratings.score(sender) < f.min_rating) return `people with a rating of ${f.min_rating} or more`;
+    if (f.min_gsps && gspsOf(S, sender) < f.min_gsps) return `people in ${f.min_gsps} or more GSPs`;
+    return '';
+  };
+  const gspSummary = (S, g, me, why) => {
+    const th = `gsp:${g.id}`, seen = node.chat.seenAt(me, th);
+    const unread = g.people.has(me) ? [...node.chat.list(th), ...g.notes].filter(m => m.from !== me && m.at > seen).length : 0;
+    return { id: g.id, kind: g.kind, repo: g.repo, group: g.group, title: g.title, summary: g.text.slice(0, 200), phase: g.phase, at: g.at, by: g.by, by_name: nameOf(g.by),
+      people: [...g.people].map(([id, p]) => ({ id, name: nameOf(id), status: p.status, ...(p.role ? { role: p.role } : {}) })), mine: g.people.get(me)?.status || null, creator: g.by === me,
+      open: g.open, ...(g.open && !g.people.has(me) ? { eligible: !why, why_not: why || null } : {}), branch: branchOf(g).shown, direction: g.direction, made: g.made, saved: g.saved, def_id: g.def_id, unread };
+  };
   return {
     me() {
       const { S, events, profiles } = st();
@@ -123,10 +187,183 @@ export function views(node) {
       });
     },
     poolPriorities(q = {}) {
+      const { S, me, pool, pools, c } = poolOf(q);
+      return plain({ pool, pools, items: poolPriorities(S, c, pool, me).map(x => ({ ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }) })) });
+    },
+    // the pool's provisioned Goods, Services, Industry (machines anyone may use) and obligations (user 2026-12-12)
+    poolStock(q = {}) {
+      const { S, me, pool, pools, c } = poolOf(q);
+      const r = poolStock(S, c, pool, me), g = (x) => ({ ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }) });
+      return plain({ pool, pools, good: r.good.map(g), service: r.service.map(g), industry: r.industry.map(g), obligation: r.obligation.map(g) });
+    },
+    // ---- GSPs (user 2026-12-12): draft → preparation (its Radicle branch, a chat, open to people who meet requirements)
+    // → started (only its people see it) → finished; saved as a template once enough is made and all its people agree
+    gspList(q = {}) {
       const { S } = st(), me = q.as || node.selfId?.() || node.identity.id;
-      const region = S.persons.get(me)?.region || personView(S, me)?.region || 'global', pool = /^pool:[A-Za-z0-9-]{1,40}$/.test(q.pool || '') ? q.pool : `pool:${region}`;
-      const c = ledgerCatalog(node.catalog(), S);
-      return plain({ pool, pools: [...new Set([pool, ...(S.pool_wishes?.keys() || []), ...[...S.holdings.values()].flatMap(h => [...h.owners.keys()].filter(o => o.startsWith('pool:')))])].sort(), items: poolPriorities(S, c, pool, me).map(x => ({ ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }) })) });
+      const out = [];
+      for (const g of S.gsps?.values() || []) {
+        const why = g.open ? openProblem(S, g, me, S.ratings.score(me)) : 'not open';
+        if (gspVisible(g, me, !why)) out.push(gspSummary(S, g, me, why));
+      }
+      const order = { pending: 0, involved: 1 };
+      return plain(out.sort((a, b) => (order[a.mine] ?? 2) - (order[b.mine] ?? 2) || (a.at < b.at ? 1 : -1)));
+    },
+    gsp(id, q = {}) {
+      const { S } = st(), me = q.as || node.selfId?.() || node.identity.id, g = S.gsps?.get(id);
+      if (!g) throw Object.assign(new Error(`no such GSP ${id}`), { status: 404 });
+      const why = g.open ? openProblem(S, g, me, S.ratings.score(me)) : 'not open';
+      if (!gspVisible(g, me, !why)) throw Object.assign(new Error('only its people see this GSP now'), { status: 403 });
+      const br = branchOf(g), { dir } = gspDir(br.repo), doc = dir ? loadGsp(dir, br.name) : { head: null, doc: null };
+      const def = g.def_id ? S.new_defs?.get(`${g.repo}/${g.def_id}`) : null;
+      const tp = [...S.proposals.values()].filter(p => p.kind === 'gsp_template' && p.body.gsp === g.id).sort((a, b) => (a.at < b.at ? 1 : -1))[0] || null;
+      return plain({ ...gspSummary(S, g, me, why), text: g.text, phases: g.phases, define: def?.raw || null, template_of: g.template, branch: { repo: br.repo, name: br.shown, ...doc, from: undefined },
+        template_ready: templateReady(S, g), template_units: S.rules.gsp?.template_units ?? 10,
+        template_vote: tp ? { id: tp.id, status: tp.status, by: tp.author, votes: [...tp.votes].map(([v, x]) => ({ id: v, name: nameOf(v), value: x.value })) } : null,
+        made_list: g.holdings.map(h => S.holdings.get(h)).filter(Boolean).map(h => ({ id: h.id, by: h.author, name: nameOf(h.author), units: h.units, at: h.at })) });
+    },
+    // the preparation document on the GSP's branch: saved only when nobody pushed since I opened it (no merge)
+    async gspSave(b) {
+      const { S } = st(), me = b.as || node.selfId?.() || node.identity.id, g = S.gsps?.get(b.gsp);
+      if (!g) throw Object.assign(new Error('no such GSP'), { status: 404 });
+      if (!g.people.has(me) || g.people.get(me).status !== 'involved') return { error: 'only its people edit the GSP' };
+      if (g.phase !== 'preparation' && !(g.phase === 'draft' && g.by === me)) return { error: `the GSP is ${g.phase}: it is edited in preparation` };
+      const d = b.doc || {}, t = (x, n) => (typeof x === 'string' ? x.trim().slice(0, n) : '');
+      const doc = { id: g.id, kind: g.kind, group: g.group, title: g.title, description: t(d.description, 4000),
+        supply_chain: (Array.isArray(d.supply_chain) ? d.supply_chain : []).slice(0, 40).map(x => ({ what: t(x?.what, 120), units: Number(x?.units) > 0 ? Math.round(Number(x.units) * 1000) / 1000 : 1, ...(t(x?.from, 80) ? { from: t(x.from, 80) } : {}) })).filter(x => x.what),
+        prerequisites: (Array.isArray(d.prerequisites) ? d.prerequisites : []).slice(0, 30).map(x => t(x, 200)).filter(Boolean),
+        participants: [...g.people].map(([id, p]) => ({ id, status: p.status, ...(p.role ? { role: p.role } : {}) })) };
+      const br = branchOf(g), where = gspDir(br.repo), dir = where.dir;
+      if (where.via === 'node') {   // the phone: through its own Radicle node
+        const bridge = node.radicle?.bridge;
+        if (!(bridge?.features || []).includes('append')) return { error: 'this device’s Radicle node is not running: the GSP’s branch is written by it' };
+        const r = await saveGspVia(bridge, { rid: where.rid, storage: () => storageDir(where.rid), branch: br.name, doc, base: b.base || null, by: nameOf(me), seed: OCI_SEED });
+        return plain({ ...r, from: undefined, branch: br.shown });
+      }
+      const real = !node.demo && radAvailable();
+      const r = saveGsp(dir, br.name, doc, { base: b.base || null, by: nameOf(me), ...(real ? { fetch: radFetch, publish: radPublish } : {}) });
+      return plain({ ...r, from: undefined, branch: br.shown, ...(r.conflict ? {} : { pushed: real ? r.pushed : node.demo ? `in ${DATA_REPOS[br.repo]} (the demo: published with the demo people)` : 'kept on this node (no Radicle here: not pushed)' }) });
+    },
+    // chat: a GSP's people (preparation on) or a person; permanent = on the ledger (gsp_note)
+    chatPost(b) {
+      const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
+      const text = String(b.text || '').trim();
+      if (!text) return { error: 'write something' };
+      if (b.gsp) {
+        const g = S.gsps?.get(b.gsp);
+        if (!g || !g.people.has(me)) return { error: 'only its people write in a GSP' };
+        if (g.phase === 'draft') return { error: 'the chat opens in preparation' };
+      } else {
+        if (!b.to || b.to === me || !S.persons.has(b.to)) return { error: 'to whom?' };
+        const why = chatFilterProblem(S, profiles.get(b.to), me);
+        if (why) return { error: `${nameOf(b.to)} takes messages only from ${why}` };
+      }
+      if (b.permanent) {
+        const r = node.act('gsp_note', { text, ...(b.gsp ? { gsp: b.gsp } : { to: b.to }) });
+        return plain({ applied: r.applied, why: r.why, permanent: true, ...(r.sandbox ? { sandbox: true } : {}) });
+      }
+      const m = node.signChat({ ...(b.gsp ? { gsp: b.gsp } : { to: b.to }), text });
+      node.chat.add(m);
+      node.live?.()?.sendChat?.(m);
+      node.chat.markSeen(me, threadOf(m), m.at);
+      return plain({ sent: true, message: m });
+    },
+    chat(q = {}) {
+      const { S, profiles } = st(), me = q.as || node.selfId?.() || node.identity.id;
+      const thread = String(q.thread || '');
+      let list;
+      if (thread.startsWith('gsp:')) {
+        const g = S.gsps?.get(thread.slice(4));
+        if (!g || !g.people.has(me)) throw Object.assign(new Error('only its people read a GSP chat'), { status: 403 });
+        list = [...node.chat.list(thread), ...g.notes.map(n => ({ ...n, permanent: true }))];
+      } else if (thread.startsWith('dm:')) {
+        const [a, b2] = thread.slice(3).split('|');
+        if (me !== a && me !== b2) throw Object.assign(new Error('not your conversation'), { status: 403 });
+        const other = me === a ? b2 : a, f = myFilter(profiles, me);
+        list = [...node.chat.list(thread), ...(S.notes || []).filter(n => (n.from === me && n.to === other) || (n.from === other && n.to === me)).map(n => ({ ...n, permanent: true }))]
+          .filter(m => m.from === me || !chatFilterProblem(S, { chat_filter: f }, m.from));
+      } else throw Object.assign(new Error('thread is gsp:<id> or dm:<a>|<b>'), { status: 400 });
+      list.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0));
+      const last = list.at(-1)?.at;
+      if (last && !q.peek) node.chat.markSeen(me, thread, last);
+      return plain({ thread, messages: list.map(m => ({ from: m.from, name: nameOf(m.from), text: m.text, at: m.at, mine: m.from === me, ...(m.permanent ? { permanent: true } : {}) })) });
+    },
+    // what waits for me in New GSP: invitations, and the chats with something I have not read
+    notifications(q = {}) {
+      const { S, profiles } = st(), me = q.as || node.selfId?.() || node.identity.id, f = myFilter(profiles, me);
+      const invites = [...(S.gsps?.values() || [])].filter(g => g.people.get(me)?.status === 'pending').map(g => ({ gsp: g.id, title: g.title, kind: g.kind, by: g.by, name: nameOf(g.by), at: g.people.get(me).at }));
+      const threads = new Map();
+      const note = (thread, title, m, extra = {}) => {
+        const t = threads.get(thread) || threads.set(thread, { thread, title, unread: 0, last: '', ...extra }).get(thread);
+        if (m.at > t.last) t.last = m.at;
+        if (m.from !== me && m.at > node.chat.seenAt(me, thread)) t.unread++;
+      };
+      for (const g of S.gsps?.values() || []) {
+        if (!g.people.has(me) || g.phase === 'draft') continue;
+        const th = `gsp:${g.id}`;
+        threads.set(th, { thread: th, title: g.title, gsp: g.id, unread: 0, last: '' });
+        for (const m of [...node.chat.list(th), ...g.notes]) note(th, g.title, m, { gsp: g.id });
+      }
+      const dms = [...node.chat.all().filter(m => m.to && (m.to === me || m.from === me)), ...(S.notes || []).filter(n => n.to === me || n.from === me)];
+      for (const m of dms) {
+        const other = m.from === me ? m.to : m.from;
+        if (m.from !== me && chatFilterProblem(S, { chat_filter: f }, m.from)) continue;   // my filter: not shown
+        note(dmThread(me, other), nameOf(other), m, { with: other });
+      }
+      const list = [...threads.values()].filter(t => t.last || t.gsp).sort((a, b) => b.unread - a.unread || (a.last < b.last ? 1 : -1));
+      return plain({ invites, threads: list, total: invites.length + list.reduce((a, t) => a + t.unread, 0), filter: f || null });
+    },
+    // who may message me (user 2026-12-13: "Anyone can contact you in chat unless you put a filter of rating of …,
+    // participants of GSP in number, …"): kept in my signed profile
+    chatFilter(b) {
+      const n = (x, max) => (x === undefined || x === null || x === '' ? 0 : Number(x));
+      const f = { min_rating: n(b.min_rating), min_gsps: n(b.min_gsps) };
+      if (!(f.min_rating >= 0 && f.min_rating <= 100 && Number.isInteger(f.min_gsps) && f.min_gsps >= 0 && f.min_gsps <= 200)) return { error: 'min_rating 0..100, min_gsps 0..200' };
+      const p = node.saveMyProfile({ chat_filter: f.min_rating || f.min_gsps ? f : null });
+      return plain({ saved: true, filter: p.chat_filter || null });
+    },
+    // ---- the Infrastructure and Industry directions (user 2026-12-13): their groups, directions, generic GSPs and the
+    // known GSPs placed in them (their branches), each with everyone's priority and mine (the priority symbols)
+    directionFor,
+    directions(q = {}) {
+      const { S } = st(), me = q.as || node.selfId?.() || node.identity.id, c = ledgerCatalog(node.catalog(), S);
+      const repo = q.repo === 'industry' ? 'industry' : 'infrastructure', side = (r) => (r === 'infrastructure' ? 'infrastructure' : 'industry');
+      const { docs, source } = node.root ? loadDirections(node.root, repo, { storage: storageOfRepo(repo) }) : { docs: [], source: 'none' };
+      const pv = (t) => priorityView(S, t, me);
+      const KIND = { promise: 'project' };
+      const defItem = (d) => {
+        const target = `def:${d.repo}/${d.id}`, g = d.defined?.gsp ? S.gsps?.get(d.defined.gsp) : null;
+        return { target, repo: d.repo, id: d.id, name: d.name, kind: KIND[d.gsp] || kindOf(d), unit: d.unit, value: S.market.get(d.id)?.value ?? d.ref_value ?? null,
+          ...(d.defined ? { ledger: true } : {}), ...(g ? { gsp_phase: g.phase } : {}), prio: pv(target) };
+      };
+      const placed = new Set(), byCat = new Map();
+      const dirs = docs.map(doc => {
+        for (const x of doc.gsps || []) placed.add(`${x.repo}/${x.id}`);
+        for (const k of doc.categories || []) byCat.set(k, doc);
+        return { doc, extra: [] };
+      });
+      const cell = new Map(dirs.map(x => [x.doc, x]));
+      const unplaced = [];
+      for (const d of c.list()) {
+        if (side(d.repo) !== repo || placed.has(`${d.repo}/${d.id}`)) continue;
+        const doc = byCat.get(`${d.repo}/${d.category}`);
+        (doc ? cell.get(doc).extra : unplaced).push(defItem(d));
+      }
+      for (const g of S.gsps?.values() || []) {   // a GSP without a definition (a project, a machine): by its group
+        if (g.def_id || side(g.repo) !== repo) continue;
+        const target = `gsp:${g.repo}/${g.id}`, doc = byCat.get(`${g.repo}/${String(g.group).toLowerCase()}`);
+        const it = { target, repo: g.repo, id: g.id, name: g.title, kind: g.kind, gsp_phase: g.phase, prio: pv(target) };
+        (doc ? cell.get(doc).extra : unplaced).push(it);
+      }
+      const groups = new Map();
+      for (const { doc, extra } of dirs.sort((a, b) => (a.doc.order ?? 1e9) - (b.doc.order ?? 1e9) || (a.doc.branch < b.doc.branch ? -1 : 1))) {
+        const gp = partOf(doc.group), dp = partOf(doc.direction);
+        const G = groups.get(doc.group) || groups.set(doc.group, { group: doc.group, target: `group:${repo}/${gp}`, prio: pv(`group:${repo}/${gp}`), directions: [] }).get(doc.group);
+        const gen = (x) => ({ ...x, target: x.id, prio: pv(x.id) });
+        const gsps = [...(doc.gsps || []).map(x => c.resolve({ repo: x.repo, id: x.id })).filter(Boolean).map(defItem), ...extra];
+        G.directions.push({ direction: doc.direction, target: `direction:${repo}/${gp}/${dp}`, prio: pv(`direction:${repo}/${gp}/${dp}`), branch: doc.branch, head: doc.head || null,
+          ...(repo === 'infrastructure' ? { built: (doc.built || []).map(gen) } : { machines: (doc.machines || []).map(gen) }), generic: (doc.generic || []).map(gen), gsps });
+      }
+      return plain({ repo, source, groups: [...groups.values()], unplaced });
     },
     catalog(repo) { const c = ledgerCatalog(node.catalog(), st().S); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d), ...(d.defined ? { defined: d.defined } : {}) })); },
     // New GSP: the 8B defines a new Good / Service from its group, title, description and the machines it needs
@@ -490,6 +727,12 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/project-tree') return send(200, plannedTree(node.catalog(), { repo: 'projects', id: String(q.template || '') }, { shares: Math.max(1, Math.min(10000, Number(q.shares) || 1)), start: q.start || new Date().toISOString(), available: availableIn(st().S) }) || { error: 'this template names no product to make' });
         if (p === '/api/projects') return send(200, V.projects());
         if (p === '/api/pool-priorities') return send(200, V.poolPriorities(q));
+        if (p === '/api/pool-stock') return send(200, V.poolStock(q));
+        if (p === '/api/gsps') return send(200, V.gspList(q));
+        if (p === '/api/directions') return send(200, V.directions(q));
+        if (p.startsWith('/api/gsp/')) return send(200, V.gsp(decodeURIComponent(p.slice(9)), q));
+        if (p === '/api/chat') return send(200, V.chat(q));
+        if (p === '/api/notifications') return send(200, V.notifications(q));
         if (p === '/api/project-templates') return send(200, plain(projectTemplates(node.state().S)));
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all === '1' }));
@@ -532,11 +775,15 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
         if (p === '/api/demo/advance' && node.demo) return send(200, node.advance(b));
         if (p === '/api/act' && String(b.type) === 'swap' && noStation(b.body)) return send(200, { applied: false, why: NO_STATION });
+        if (p === '/api/act' && String(b.type) === 'gsp_create') b.body = V.directionFor(b.body);
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
         if (p === '/api/profile') { const { as: _as, ...patch } = b; return send(200, node.saveMyProfile(patch)); }
         if (p === '/api/assistant') return send(200, await V.assistant(b));
         if (p === '/api/offer-draft') return streamed(b, (onText) => V.offerDraft(b, onText));
         if (p === '/api/pack-draft') return send(200, V.packDraft(b));
+        if (p === '/api/gsp-branch') return send(200, await V.gspSave(b));
+        if (p === '/api/chat') return send(200, V.chatPost(b));
+        if (p === '/api/chat-filter') return send(200, V.chatFilter(b));
         if (p === '/api/swap-draft') return streamed(b, (onText) => V.swapDraft(b, onText));
         if (p === '/api/proposal-draft') return streamed(b, (onText) => V.proposalDraft(b, onText));
         if (p === '/api/project-plan') return streamed(b, (onText) => V.projectPlan(b, onText));

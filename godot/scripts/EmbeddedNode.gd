@@ -9,8 +9,9 @@ signal node_exited(code: int)
 
 const PORT := 7457
 ## The repos this phone's Radicle node seeds (scope followed: only the namespaces it follows) — tools/publish/rids.json,
-## kept equal by tools/radicle-node-check.mjs.
-const RADICLE_RIDS := "rad:zNEavLHkv46nHkbVnAk1asJNkMcb,rad:z2MHRZGtvjKb63fWWWNwUa3PMbr1Z"
+## kept equal by tools/radicle-node-check.mjs: HashGraph, Profiles, the Infrastructure / Industry directions and the GSP
+## repos (Goods, Services, Projects: the branches of my GSPs).
+const RADICLE_RIDS := "rad:zNEavLHkv46nHkbVnAk1asJNkMcb,rad:z2MHRZGtvjKb63fWWWNwUa3PMbr1Z,rad:z3p9fB27nJHfxXRn9Hp26TzPz3YR6,rad:z3bWwFRtUgc9gqF8sSToBSvgPVwrX,rad:zeZDakqFXsngyTyBUTmhKvxcxrRh,rad:z1EoMMN17S5ozj38cQeLDiCnrTnq,rad:z4WV9sy7R3nmE1VdP1614RBBXdNCa"
 
 ## http://127.0.0.1:<port>/ once the node listens; "" before (and forever without the plugin).
 var node_url := ""

@@ -66,14 +66,16 @@ const took = host.state().S.offers.get(off.event._hash);
 ok(s2.a.answered >= 1 && took && !took.open && phone.state().S.offers.get(off.event._hash)?.open === false, `the host’s demo person took the phone’s gift; the phone sees it (${s2.a.answered})`);
 
 // a swap at a public station: the host acks it with the station's key
-const st = host.state().events.find(e => e.type === 'station_ack');
+const st = host.state().events.find(e => e.type === 'station_ack' || e.type === 'station_stock');   // a station: it scanned, or it keeps a shelf
 const S2 = phone.state().S;
 // a demo person (on the host) offers a good for tomatoes; the phone swaps its tomatoes for it at a public station
 const val = (id) => S2.market.get(id)?.value || 0;
 // a pair whose 1 : k swap is within the barter tolerance (the pool's many kinds move the market values)
 const fits = (g, t) => { const k = Math.max(1, Math.round(val(g.def.id) / val(t.def.id))); return k <= (t.owners.get(phoneId) || 0) && Math.abs(k * val(t.def.id) - val(g.def.id)) <= 0.05 * Math.max(k * val(t.def.id), val(g.def.id)); };
 const toms = [...S2.holdings.values()].filter(h => (h.owners.get(phoneId) || 0) >= 2 && !h.obligation && h.gsp === 'good' && h.minted && val(h.def.id) > 0);
-const sellers = d.profiles.map(p => p.id).filter(id => !d.players.includes(id)).flatMap(id => [...S2.holdings.values()].filter(h => (h.owners.get(id) || 0) >= 1 && h.gsp === 'good' && h.minted && !h.obligation && val(h.def.id) > 0).map(h => ({ id, h })));
+// free units only: what an open offer of theirs holds is not theirs to swap
+const offered = (h, id) => [...S2.offers.values()].filter(o => o.open && o.holding === h.id && o.seller === id).reduce((a, o) => a + o.units_left, 0);
+const sellers = d.profiles.map(p => p.id).filter(id => !d.players.includes(id)).flatMap(id => [...S2.holdings.values()].filter(h => (h.owners.get(id) || 0) - offered(h, id) >= 1 && h.gsp === 'good' && h.minted && !h.obligation && val(h.def.id) > 0).map(h => ({ id, h })));
 let tom = null, seller = null;
 for (const t of toms) { seller = sellers.find(x => x.h.def.id !== t.def.id && fits(x.h, t)); if (seller) { tom = t; break; } }
 ok(!!st && !!tom && !!seller, 'the demo has a station, the phone has goods, someone has another good');

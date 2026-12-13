@@ -44,7 +44,9 @@ for (const a of document.querySelectorAll('#tabs a')) {
   const k = a.getAttribute('href').slice(1), t = TABS[k];
   if (!t) continue;
   a.style.setProperty('--tc', t[1]);
-  a.innerHTML = `${icon(t[0])}<span>${a.textContent}</span>`;
+  const badge = a.querySelector('.navbadge');   // a count on the tab (New GSP), kept
+  a.innerHTML = `${icon(t[0])}<span>${a.textContent.trim()}</span>`;
+  if (badge) a.append(badge);
 }
 const section = () => (location.hash || '#wallet').slice(1);
 const paint = () => document.documentElement.style.setProperty('--sec', (TABS[section()] || TABS.wallet)[1]);

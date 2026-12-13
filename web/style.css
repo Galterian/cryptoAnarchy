@@ -407,6 +407,26 @@ details.planned > summary { cursor: pointer; }
 .ringchain .rc.missing { border: 1px dashed #e0b44c; background: color-mix(in srgb, #e0b44c 10%, transparent); }
 .ringchain .pfa { margin: 0 5px; opacity: .6; }
 
+/* every tab's sections: pinned buttons on top, one section shown at a time (user 2026-12-13) */
+.secnav, #statsNav { position: sticky; top: var(--hdr, 0px); z-index: 900; background: #141413; padding: 6px 0; margin: -4px 0 8px; }
+.secoff { display: none !important; }
+/* the Infrastructure / Industry directions and the priority symbols */
+.dirs details { margin: 2px 0; }
+.dirs details.dirdir { margin-left: 14px; }
+.dirs summary { cursor: pointer; padding: 3px 0; }
+.dirlist { margin: 2px 0 8px 14px; }
+.dirlist h5 { margin: 8px 0 2px; font-size: 12px; color: var(--ink-2, #c8c6bd); }
+.dirrow { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-bottom: 1px solid #ffffff0a; }
+.dirrow .nm { flex: 1 1 auto; min-width: 0; }
+.prio { display: inline-flex; align-items: center; gap: 1px; white-space: nowrap; }
+.prio .psym { background: none; border: none; padding: 0 1px; font-size: 13px; line-height: 1; cursor: pointer; color: #ffffff30; }
+.prio .psym.on { color: #e5793a; }
+.prio:hover .psym { color: #ffffff55; }
+.prio:hover .psym.on, .prio .psym:hover { color: #ff9a55; }
+.prio .pagg { margin-left: 5px; display: inline-flex; gap: 3px; align-items: center; }
+.prio.busy { opacity: .55; }
+.prio.err .psym { color: #d9534f; }
+
 /* the phone (user 2026-12-09: "update the mobile layout as well") — last in the file, so it wins */
 @media (max-width: 640px) {
   /* dialogs fill the screen: the act modal, the supply chain, the QR card */
@@ -632,3 +652,13 @@ dialog.hgmodal::backdrop { background: #000a; }
 .hgme span { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .hgme.this { color: var(--gold); }
 .hgme.this b { color: var(--gold); }
+/* GSPs: the New GSP badge, the chat */
+.navbadge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 9px; background: #d9534f; color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
+.gspdlg { width: min(860px, 96vw); }
+.gspdlg textarea, #gspPrjText { width: 100%; box-sizing: border-box; }
+.chatbox { max-height: 280px; overflow-y: auto; border: 1px solid var(--line, #ffffff22); border-radius: 6px; padding: 6px; margin: 4px 0; }
+.chatmsg { margin: 4px 0; padding: 4px 8px; border-radius: 6px; background: #ffffff08; max-width: 85%; }
+.chatmsg.mine { margin-left: auto; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.gsprow input[data-c=what] { flex: 1; }
+.gspmine { white-space: pre-wrap; border-left: 3px solid #d9534f; padding: 4px 8px; }
+.linkish { background: none; border: none; padding: 0 2px; cursor: pointer; }

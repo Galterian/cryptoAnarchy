@@ -230,7 +230,8 @@ ${v.uri}`);
       // the live tiers; in the demo only for the Doors (my nodes find each other; the demo's events stay out of them)
       if (!has('no-live') && (!demo || node.radicle)) {
         const { startLive } = await import('../src/live.mjs');
-        const live = await startLive(node, { doorsOnly: !!demo, door: () => node.radicle?.door() || null, onDoor: (d) => node.radicle?.onDoor(d) });
+        const live = await startLive(node, { doorsOnly: !!demo, door: () => node.radicle?.door() || null, onDoor: (d) => node.radicle?.onDoor(d), onChat: (m) => node.chat.add(m), chatSince: (since) => node.chat.since(since) });
+        if (!demo) setTimeout(() => live.askChat(node.chat.last()), 5000).unref?.();   // what arrived while I was offline
         if (!demo) node.attachLive(live);
         console.log(`live tiers: ${JSON.stringify(live.stats().tiers)}`);
       }

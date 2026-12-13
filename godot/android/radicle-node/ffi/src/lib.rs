@@ -12,7 +12,8 @@
 //! (patient zero) plus the people of its piece of the HashGraph (POST /follow), so it replicates only their
 //! namespaces, never the whole HashGraph. Its own events go on `refs/heads/ledger/persons/<me>` (HashGraph) and its
 //! profile on `refs/heads/persons/<me>` (Profiles) in its own namespace: POST /append (additive, events are never
-//! rewritten), then sign refs and announce. Peers it learns of (Door records over Nostr / Gun / libp2p, the JS side)
+//! rewritten), then sign refs and announce. A GSP's preparation document (`gsp.json`) goes on its branch
+//! `refs/heads/cryptoAnarchy-{Goods,Services,Projects}/<Group>/<Direction>/<id>` in its own namespace the same way. Peers it learns of (Door records over Nostr / Gun / libp2p, the JS side)
 //! are dialled with POST /connect, then followed, fetched from and announced to (POST /follow, /fetch, /announce),
 //! so phones and desktops sync with each other, not only through the seed.
 //!
@@ -58,6 +59,23 @@ const BRIDGE_FEATURES: [&str; 7] = ["append", "read", "fetch", "announce", "foll
 /// hashgraph-store.mjs branchFor(person) / profiles.mjs personBranch(id).
 const LEDGER_REF_PREFIX: &str = "refs/heads/ledger/persons/";
 const PROFILE_REF_PREFIX: &str = "refs/heads/persons/";
+/// gsp.mjs gspBranch(g): cryptoAnarchy-<Repo>/<Group>/<Direction>/<id> (or <Group>/<id>, made before the directions).
+const GSP_REPOS: [&str; 3] = ["cryptoAnarchy-Goods", "cryptoAnarchy-Services", "cryptoAnarchy-Projects"];
+
+/// A GSP's branch: one of the GSP repos, one or two path parts, its id (never a demo branch: the demo publishes nothing
+/// from the phone).
+fn gsp_ref_ok(git_ref: &str) -> bool {
+    let Some(rest) = git_ref.strip_prefix("refs/heads/") else { return false };
+    let segs: Vec<&str> = rest.split('/').collect();
+    if !(segs.len() == 3 || segs.len() == 4) || !GSP_REPOS.contains(&segs[0]) {
+        return false;
+    }
+    let part_ok = |p: &str| !p.is_empty() && p.len() <= 60 && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') && !p.starts_with('-');
+    let id = segs[segs.len() - 1];
+    let ib = id.as_bytes();
+    segs[1..segs.len() - 1].iter().all(|p| part_ok(p))
+        && (3..=64).contains(&ib.len()) && ib[0].is_ascii_lowercase() && ib.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
 const APPEND_MAX: usize = 8 << 20;
 const SMALL_MAX: usize = 256 << 10;
 const FOLLOW_MAX: usize = 2000;
@@ -269,6 +287,8 @@ fn branch_kind(git_ref: &str, me: &NodeId) -> Option<Branch> {
         Some(Branch::Ledger)
     } else if git_ref == format!("{PROFILE_REF_PREFIX}{me}") {
         Some(Branch::Profile)
+    } else if gsp_ref_ok(git_ref) {
+        Some(Branch::Gsp)
     } else {
         None
     }
@@ -278,6 +298,7 @@ fn branch_kind(git_ref: &str, me: &NodeId) -> Option<Branch> {
 enum Branch {
     Ledger,
     Profile,
+    Gsp,
 }
 
 impl Branch {
@@ -285,11 +306,12 @@ impl Branch {
         match self {
             Branch::Ledger => p == "head.json" || event_path_ok(p),
             Branch::Profile => p == "profile.json",
+            Branch::Gsp => p == "gsp.json",
         }
     }
     /// A file whose content may change from commit to commit (the others are write-once).
     fn mutable(self, p: &str) -> bool {
-        p == "head.json" || p == "profile.json"
+        p == "head.json" || p == "profile.json" || p == "gsp.json"
     }
 }
 
@@ -406,7 +428,7 @@ fn parse_append(body: &[u8]) -> Res<AppendRequest> {
 }
 
 fn check_append(req: &AppendRequest, me: &NodeId) -> Res<Branch> {
-    let kind = branch_kind(&req.git_ref, me).ok_or_else(|| format!("refusing {} (only {LEDGER_REF_PREFIX}{me} and {PROFILE_REF_PREFIX}{me})", req.git_ref))?;
+    let kind = branch_kind(&req.git_ref, me).ok_or_else(|| format!("refusing {} (only {LEDGER_REF_PREFIX}{me}, {PROFILE_REF_PREFIX}{me} and a GSP's branch)", req.git_ref))?;
     if req.files.is_empty() {
         return Err("no files".into());
     }
@@ -779,6 +801,17 @@ mod tests {
             assert!(!Branch::Ledger.path_ok(bad), "{bad}");
         }
         assert!(Branch::Profile.path_ok("profile.json") && !Branch::Profile.path_ok("head.json"));
+        // a GSP's branch: under its direction (or its group, made before), gsp.json only; never a demo one
+        for ok in ["refs/heads/cryptoAnarchy-Goods/Agro-Food/Preservation/good_quince_jam", "refs/heads/cryptoAnarchy-Projects/Landscaping/prj_school_garden",
+            "refs/heads/cryptoAnarchy-Services/Energy-Utilities/Power-Grid/svc_y"] {
+            assert_eq!(branch_kind(ok, &me), Some(Branch::Gsp), "{ok}");
+        }
+        for bad in ["refs/heads/cryptoAnarchy-Goods/Agro-Food/Preservation/demo-good_x", "refs/heads/cryptoAnarchy-HashGraph/a/b/good_x",
+            "refs/heads/cryptoAnarchy-Goods/good_x", "refs/heads/cryptoAnarchy-Goods/a/b/c/good_x", "refs/heads/cryptoAnarchy-Goods/../x/good_x",
+            "refs/heads/cryptoAnarchy-Goods/A B/C/good_x", "refs/heads/cryptoAnarchy-Goods/A/C/Good_X", "refs/heads/cryptoAnarchy-Industry/Agro-Food/Crops"] {
+            assert_eq!(branch_kind(bad, &me), None, "{bad}");
+        }
+        assert!(Branch::Gsp.path_ok("gsp.json") && !Branch::Gsp.path_ok("head.json") && Branch::Gsp.mutable("gsp.json"));
         let req = |r: &str, p: &str| AppendRequest { rid: "rad:zNEavLHkv46nHkbVnAk1asJNkMcb".into(), git_ref: r.into(),
             files: vec![(p.into(), b"{}".to_vec())], name: "n".into(), email: "e".into(), timestamp: 1, message: "m".into(), seed: ME.into() };
         assert!(check_append(&req(&format!("refs/heads/ledger/persons/{ME}"), "head.json"), &me).is_ok());

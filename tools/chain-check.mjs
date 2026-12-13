@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { projectPlanView, projectTemplates, openRingChains, poolPriorities } from '../src/economy.mjs';
+import { projectPlanView, projectTemplates, openRingChains, poolPriorities, poolStock, obligationFactor, priorityView } from '../src/economy.mjs';
+import { buildDirectionDocs, loadDirections, directionBranch, genId, DIRECTION_FILE } from '../src/directions.mjs';
 import { plannedTree, normRecipe } from '../src/project-tree.mjs';
 import { foldLedger, invariant, personView, voucherTrace, provenanceTree, supplyChain, expiresAt, wealthShare, tolerances } from '../src/economy.mjs';
 import { identityFromSeed, verifyRecord, signRecord } from '../src/identity.mjs';
@@ -12,6 +13,11 @@ import { newPerson } from '../src/profiles.mjs';
 import { radicleLinks, linkConfig, demoBranch, authorBranch, repoKind } from '../src/radicle-links.mjs';
 import { demoRecords } from './publish/demo-publish.mjs';
 import { normDefine, fairOf, defineGsp } from '../src/gsp-define.mjs';
+import { gspBranch, gspVisible, templateReady } from '../src/gsp.mjs';
+import { saveGsp, loadGsp, saveGspVia } from '../src/gsp-branch.mjs';
+import { makeChat, chatProblem, createChatStore, threadOf, dmThread } from '../src/gsp-chat.mjs';
+import { commitFiles } from '../src/gitstore.mjs';
+import { execFileSync as git0 } from 'node:child_process';
 import { findPacks, ringBody } from '../src/barter.mjs';
 import { decodeSwap, swapUri, deliveryQr, verifyDelivery } from '../src/voucher-card.mjs';
 import { eventHash } from '../src/events.mjs';
@@ -1364,6 +1370,218 @@ for (const on of [true, false]) {
   ok(t.source === 'template' && t.define.ref_value === 1500 && t.define.id === 'good_ketchup_with_chili' && /template Ketchup/.test(t.why), `based on a template: its numbers, a new id (${t.error || t.why})`);
   const t2 = await defineGsp({ S, catalog, gsp: 'service', group: 'food', name: 'x y', template: G('good_ketchup') });
   ok(/no such service template/.test(t2.error || ''), 'a Good is no template for a Service');
+}
+
+// 36. The pool's provisioned Goods, Services and Industry (machines anyone may use) and obligations, with priorities for
+//     each; an obligation's priority raises or lowers its gL reference (user 2026-12-12: "Add a priority value for each
+//     obligation as well to rise/lower its gL reference significantly"; rules 1.5.0 package.priority_factor)
+{
+  catalog.add('industry', { id: 'fac_sewing_machine', name: 'Industrial sewing machine', gsp: 'good', ref_value: 90000, lifespan: 'long', industry: 'ind_community_workshop' });
+  catalog.add('industry', { id: 'prod_sewing_machine_hour', name: 'Sewing machine (hour of use)', gsp: 'service', ref_value: 300, voucher: 'industry_effort', industry: 'ind_community_workshop' });
+  const { w, fold } = setup();
+  const P = 'pool:BG-22', road = G('infra_road_work_hour'), sew = G('prod_sewing_machine_hour');
+  const val = (S) => S.market.get('infra_road_work_hour')?.value;
+  w.emit('ana', 'wish', { def: road, units: 10, pool: P, priority: 1 });
+  w.emit('boris', 'wish', { def: road, units: 10, pool: P, priority: 1 });
+  w.emit('cveta', 'wish', { def: road, units: 4, pool: 'pool:global', priority: 2 });   // every pool's priorities count
+  let S = fold();
+  ok(obligationFactor(S, 'infra_road_work_hour').marker === 'P1' && val(S) === 2738, `a P1 obligation counts double: 13.69 → ${val(S) / 100} gL`);
+  for (const n of ['ana', 'boris']) w.emit(n, 'wish', { def: road, units: 10, pool: P, priority: 5 });
+  w.emit('cveta', 'wish', { def: road, units: 4, pool: 'pool:global', priority: 5 });
+  S = fold();
+  ok(val(S) === 685 && obligationFactor(S, 'infra_road_work_hour').factor === 0.5, `P5: half (${val(S) / 100} gL)`);
+  for (const n of ['ana', 'boris']) w.emit(n, 'wish', { def: road, units: 0, pool: P, priority: 0 });
+  w.emit('cveta', 'wish', { def: road, units: 0, pool: 'pool:global', priority: 0 });
+  S = fold();
+  ok(val(S) === 1369 && !obligationFactor(S, 'infra_road_work_hour').marker, 'no priorities left: its reference again');
+  // provisioned in the pool, by kind
+  w.emit('ana', 'wish', { def: sew, units: 20, pool: P, priority: 2 });
+  w.emit('boris', 'wish', { def: road, units: 6, pool: P, priority: 3 });
+  const hours = w.emit('ana', 'gsp_register', { def: sew, units: 12 }, { loc: SOF })._h;
+  w.emit('ana', 'give', { holding: hours, units: 12, to: P });
+  const work = w.emit('boris', 'gsp_register', { def: road, units: 5 }, { loc: SOF })._h;
+  w.emit('boris', 'give', { holding: work, units: 5, to: P });
+  const eggs = w.emit('cveta', 'gsp_register', { def: G('good_eggs_dozen'), units: 4 }, { loc: SOF })._h;
+  w.emit('cveta', 'give', { holding: eggs, units: 4, to: P });
+  S = fold();
+  const st = poolStock(S, catalog, P), pr = poolPriorities(S, catalog, P);
+  const m = st.industry.find(x => x.def === 'prod_sewing_machine_hour'), o = st.obligation.find(x => x.def === 'infra_road_work_hour');
+  ok(m?.units === 12 && m.marker === 'P2' && m.short === 8 && st.good[0]?.def === 'good_eggs_dozen' && !st.service.length, `provisioned: machine hours under Industry with their priority (${JSON.stringify(m)})`);
+  ok(o?.units === 5 && o.marker === 'P3' && o.factor === 1 && pr.find(x => x.def === 'infra_road_work_hour')?.kind === 'obligation' && pr.find(x => x.def === 'prod_sewing_machine_hour')?.kind === 'industry', 'obligations in the pool with their factor; priorities tell the kind');
+  ok(invariant(S).drift === 0, 'provisioned pool: invariant drift 0');
+}
+
+// 37. A GSP's life (user 2026-12-12: "the creator should be able to add other people as pending. Then push the GSP in the
+//     preparation phase … a chat option … open the GSP to people that meet the requirements … once the GSP is started
+//     only the involved people will see it until finished. Once a threshold … it can be saved as template … (if the GSP
+//     creators voted as Agree)")
+{
+  const { w, a, b, c, st, fold } = setup();
+  const { define: soap } = normDefine({ gsp: 'good', name: 'Lavender soap', category: 'household', text: 'Cold-process soap with lavender oil.', unit: 'bar', ref_value: 600, labour_hours: 0.3 }, { catalog, by: a.id });
+  const def = { repo: 'goods', id: soap.id }, gsp = soap.id;
+  const noDef = w.emit('boris', 'gsp_create', { gsp: 'good_x_soap', kind: 'good', title: 'X soap', group: 'household' });
+  const made = w.emit('ana', 'gsp_create', { gsp, kind: 'good', title: 'Lavender soap', group: 'household', text: 'We make soap together.', define: soap });
+  const again = w.emit('boris', 'gsp_create', { gsp, kind: 'good', title: 'Mine', group: 'household', define: soap });
+  const early = w.emit('ana', 'gsp_register', { def, units: 2 });
+  w.emit('ana', 'gsp_invite', { gsp, person: b.id });
+  w.emit('ana', 'gsp_invite', { gsp, person: c.id });
+  const notMine = w.emit('cveta', 'gsp_invite', { gsp, person: st.id });
+  const draftNote = w.emit('ana', 'gsp_note', { gsp, text: 'hello' });
+  const notCreator = w.emit('boris', 'gsp_phase', { gsp, phase: 'preparation' });
+  w.emit('ana', 'gsp_phase', { gsp, phase: 'preparation', open: { group_gsps: 1 } });
+  w.emit('boris', 'gsp_join', { gsp });
+  w.emit('cveta', 'gsp_join', { gsp, decline: true });
+  const stNo = w.emit(NAMES[3], 'gsp_join', { gsp });
+  let S = fold(), g = S.gsps.get(gsp);
+  ok(/comes with its definition/.test(why(S, noDef)) && !why(S, made) && /exists already/.test(why(S, again)) && S.new_defs.get(`goods/${gsp}`)?.defined?.gsp === gsp, `created as a draft: its definition reserved in the ledger (${why(S, noDef)} · ${why(S, made)})`);
+  ok(/in draft: it is made once it is started/.test(why(S, early)) && /only its creator adds/.test(why(S, notMine)) && /opens in preparation/.test(why(S, draftNote)) && /only its creator moves/.test(why(S, notCreator)), `not made before it starts; only its creator invites and moves it on (${why(S, early)})`);
+  ok(g.phase === 'preparation' && g.people.get(b.id)?.status === 'involved' && !g.people.has(c.id) && /GSP\(s\) of the group household/.test(why(S, stNo)), `preparation: boris accepted, cveta declined, the open GSP wants a household GSP behind ${NAMES[3]} (${why(S, stNo)})`);
+  ok(gspBranch(g).name === 'cryptoAnarchy-Goods/Household/good_lavender_soap', `its branch: ${gspBranch(g).name}`);
+  w.emit('ana', 'gsp_phase', { gsp, phase: 'preparation', open: { min_rating: 0 } });   // the requirements eased
+  w.emit(NAMES[3], 'gsp_join', { gsp });
+  w.emit('boris', 'gsp_note', { gsp, text: 'I bring the lavender' });
+  w.emit('boris', 'gsp_note', { to: c.id, text: 'want to join us?' });
+  const outsider = w.emit('cveta', 'gsp_note', { gsp, text: 'me too' });
+  w.emit('ana', 'gsp_phase', { gsp, phase: 'started' });
+  const stranger = w.emit('cveta', 'gsp_register', { def, units: 1 });
+  w.emit('boris', 'gsp_register', { def, units: 6 });
+  const tooSoon = w.emit('boris', 'proposal', { kind: 'gsp_template', gsp, title: 'save the soap' });
+  w.emit('ana', 'gsp_register', { def, units: 4 });
+  S = fold(); g = S.gsps.get(gsp);
+  ok(g.people.get(st.id)?.status === 'involved' && g.notes.length === 1 && S.notes?.length === 1 && /only its people write/.test(why(S, outsider)), 'the open GSP took the 4th; the chat note is on the ledger, a direct one too; outsiders do not write in it');
+  ok(/only the people of the GSP/.test(why(S, stranger)) && g.made === 10 && g.holdings.length === 2 && /once 10 are made \(6 so far\)/.test(why(S, tooSoon)) && templateReady(S, g), `started: only its people make it (${g.made} made); a template once 10 are made`);
+  ok(gspVisible(g, b.id) && !gspVisible(g, c.id), 'started: only its people see it');
+  const tp = w.emit('boris', 'proposal', { kind: 'gsp_template', gsp, title: 'save the soap' });
+  const outVote = w.emit('cveta', 'vote', { proposal: tp._h, value: 3 });
+  w.emit('ana', 'vote', { proposal: tp._h, value: 4 });
+  S = fold();
+  ok(S.proposals.get(tp._h)?.status === 'open' && /only the GSP's people vote/.test(why(S, outVote)), 'the template vote: its people only; it waits for every one of them');
+  w.emit(NAMES[3], 'vote', { proposal: tp._h, value: 2 });
+  w.emit('ana', 'gsp_phase', { gsp, phase: 'finished' });
+  const after = w.emit('cveta', 'gsp_register', { def, units: 1 });
+  S = fold(); g = S.gsps.get(gsp);
+  ok(S.proposals.get(tp._h)?.status === 'passed' && g.saved && S.new_defs.get(`goods/${gsp}`)?.template && g.phase === 'finished' && !why(S, after) && gspVisible(g, c.id), `all agreed: saved as a template; finished: everyone sees and makes it (${why(S, after)})`);
+  const pj = w.emit('cveta', 'gsp_create', { gsp: 'prj_bench_repair', kind: 'project', title: 'Bench repair', group: 'Landscaping', template: G('prj_school_garden') });
+  S = fold();
+  ok(!why(S, pj) && gspBranch(S.gsps.get('prj_bench_repair')).name === 'cryptoAnarchy-Projects/Landscaping/prj_bench_repair' && invariant(S).drift === 0, `a project GSP: its branch ${gspBranch(S.gsps.get('prj_bench_repair') || { kind: 'project', group: '', id: '' }).name}; drift 0`);
+}
+
+// 38. The GSP's branch: saved only over the newest head, else a conflict (no merge); the chat: signed, kept once
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-gspb-')), br = 'cryptoAnarchy-Goods/Household/good_lavender_soap';
+  const doc = { id: 'good_lavender_soap', title: 'Lavender soap', description: 'v1', supply_chain: [{ what: 'lavender oil', units: 0.1 }], prerequisites: [] };
+  const r1 = saveGsp(dir, br, doc, { by: 'ana', at: '2026-12-13T10:00:00Z' });
+  const r2 = saveGsp(dir, br, { ...doc, description: 'v2' }, { base: r1.head, by: 'boris', at: '2026-12-13T10:05:00Z' });
+  const stale = saveGsp(dir, br, { ...doc, description: 'mine from v1' }, { base: r1.head, by: 'cveta', at: '2026-12-13T10:06:00Z' });
+  ok(r1.head && r2.head && r2.doc.rev === 2 && stale.conflict && stale.theirs.description === 'v2' && stale.mine.description === 'mine from v1' && loadGsp(dir, br).doc.description === 'v2', `pushed over an older head: a conflict, theirs and my edits back, nothing written (rev ${r2.doc?.rev})`);
+  // someone else's newer push in their Radicle namespace
+  const other = commitFiles(dir, 'tmp-other', { 'gsp.json': JSON.stringify({ ...doc, description: 'theirs', rev: 3 }) }, { date: '2026-12-13T11:00:00Z' });
+  git0('git', ['update-ref', `refs/namespaces/z6MkOther/refs/heads/${br}`, other], { cwd: dir });
+  git0('git', ['update-ref', '-d', 'refs/heads/tmp-other'], { cwd: dir });
+  const mine = saveGsp(dir, br, { ...doc, description: 'mine from v2' }, { base: r2.head, by: 'ana', at: '2026-12-13T11:10:00Z' });
+  const redo = saveGsp(dir, br, { ...doc, description: 'theirs + mine again' }, { base: mine.head, by: 'ana', at: '2026-12-13T11:12:00Z' });
+  ok(mine.conflict && mine.head === other && mine.theirs.description === 'theirs' && !redo.conflict && redo.doc.rev === 4 && loadGsp(dir, br).doc.description === 'theirs + mine again', 'a newer head in another namespace wins; added again over it: rev 4');
+  const A = identityFromSeed(Buffer.alloc(32, 7)), B = identityFromSeed(Buffer.alloc(32, 8));
+  const m1 = makeChat(A, { gsp: 'good_lavender_soap', text: 'the oil arrived', at: '2026-12-13T12:00:00Z' });
+  const m2 = makeChat(B, { to: A.id, text: 'hi', at: '2026-12-13T12:01:00Z' });
+  const chatDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-chat-')), store = createChatStore(chatDir);
+  ok(store.add(m1) && !store.add(m1) && store.add(m2) && !store.add({ ...m2, text: 'forged' }) && chatProblem({ ...m2, text: 'forged' }) === 'bad signature', 'chat: signed, kept once; a changed message is refused');
+  ok(threadOf(m1) === 'gsp:good_lavender_soap' && threadOf(m2) === dmThread(B.id, A.id) && store.list(dmThread(A.id, B.id)).length === 1 && store.since('2026-12-13T12:00:30Z').length === 1, 'threads: a GSP and a pair of people; what came since');
+  store.markSeen(A.id, threadOf(m1), m1.at);
+  const reopened = createChatStore(chatDir);
+  ok(reopened.seenAt(A.id, threadOf(m1)) === m1.at && reopened.all().length === 2 && !reopened.add(m2), 'kept on the node: the messages and what I have read survive a restart');
+}
+
+// 39. The priority symbols (user 2026-12-13: "rework it as a rating to all any of the Groups and Directions and specific
+//     GSP into the Industry and Infrastructure list (just the rating star should be priority symbol …)"): 1..5 on a group,
+//     a direction, a generic GSP, a definition or a GSP; 5 = P1; 0 takes mine back; a definition's count in its priority
+{
+  const { w, fold } = setup();
+  const t = 'direction:industry/Agro-Food/Crops', gen = 'gen:infrastructure/Construction/Civil-Works/filling_potholes';
+  w.emit('ana', 'priority', { target: t, value: 5 });
+  w.emit('boris', 'priority', { target: t, value: 4 });
+  w.emit('cveta', 'priority', { target: t, value: 2 });
+  w.emit('cveta', 'priority', { target: t, value: 4 });   // changed: the last counts
+  w.emit('ana', 'priority', { target: gen, value: 3 });
+  const bad = w.emit('ana', 'priority', { target: 'roads', value: 2 }), big = w.emit('ana', 'priority', { target: t, value: 6 });
+  const unk = w.emit('ana', 'priority', { target: 'def:goods/good_nope', value: 2 }), noGsp = w.emit('ana', 'priority', { target: 'gsp:goods/good_nope', value: 2 });
+  let S = fold(), v = priorityView(S, t);
+  ok(v.marker === 'P2' && v.people === 3 && Math.abs(v.avg - 13 / 3) < 0.01 && priorityView(S, gen).marker === 'P3', `3 people on a direction: avg ${v.avg} ▲ → ${v.marker}; a generic GSP P3`);
+  ok(/priority: a target/.test(why(S, bad)) && /0 … 5/.test(why(S, big)) && /unknown definition/.test(why(S, unk)) && /no such GSP/.test(why(S, noGsp)), `checked: ${why(S, bad)} · ${why(S, unk)}`);
+  // a definition: its symbols count in its priority, an obligation's in its gL (5 ▲ = P1 = ×2)
+  const val = (S) => S.market.get('infra_road_work_hour')?.value;
+  for (const n of ['ana', 'boris']) w.emit(n, 'priority', { target: 'def:infrastructure/infra_road_work_hour', value: 5 });
+  S = fold();
+  ok(obligationFactor(S, 'infra_road_work_hour').marker === 'P1' && val(S) === 2738, `an obligation rated 5 ▲ by two: P1, ×2 → ${val(S) / 100} gL`);
+  for (const n of ['ana', 'boris']) w.emit(n, 'priority', { target: 'def:infrastructure/infra_road_work_hour', value: 0 });
+  w.emit('cveta', 'priority', { target: t, value: 0 });
+  S = fold();
+  ok(val(S) === 1369 && priorityView(S, t).people === 2 && !priorityView(S, 'group:industry/Agro-Food').marker && invariant(S).drift === 0, 'taken back: its reference again; the direction keeps 2; drift 0');
+}
+
+// 40. The directions: one branch per direction (cryptoAnarchy-<Repo>/<Group>/<Direction>), its generic GSPs and the known
+//     GSPs placed there; read as the newest head across the namespaces — of the checkout and of this device's Radicle storage
+//     (the phone's own node, user 2026-12-13: "the phone app should have a radicle git node … like the chaosD6 one")
+{
+  const infra = { state_infrastructure: [{ group: 'Construction', direction: 'Civil Works', built_infrastructure: ['Bridges'], required_citizen_effort: { support: ['Filling potholes'], expansion: ['Paving new roads'] } }] };
+  const industry = { provisioned_industry: [{ group: 'Agro-Food', direction: 'Crops', provisioned_industry: ['Tractors'], citizen_outputs: { goods: ['Grains'], services: ['Harvesting'], projects: ['Windbreak planting'] } }] };
+  const place = (d) => (d.repo === 'infrastructure' ? 'Construction/Civil Works' : d.id === 'good_eggs_dozen' ? 'Agro-Food/Crops' : null);
+  const { docs, unplaced } = buildDirectionDocs({ infra, industry, catalog, place, categories: { 'goods/food': 'Agro-Food/Crops' } });
+  const cw = docs.get('infrastructure')[0], cr = docs.get('industry')[0];
+  ok(cw.branch === 'cryptoAnarchy-Infrastructure/Construction/Civil-Works' && cw.generic[0].id === 'gen:infrastructure/Construction/Civil-Works/filling_potholes' && cw.generic.map(x => x.kind).join() === 'support,expansion'
+    && cr.machines[0].id === genId('industry', 'Agro-Food', 'Crops', 'Tractors') && cr.generic.length === 3 && cr.gsps.some(x => x.id === 'good_eggs_dozen') && cr.categories[0] === 'goods/food' && unplaced.length > 0,
+    `a direction's branch ${cw.branch}: built, support, expansion; ${cr.branch}: machines, goods, services, projects, the known GSPs (${unplaced.length} not placed in this test)`);
+  let threw = '';
+  try { buildDirectionDocs({ infra, industry, catalog, place, categories: { 'goods/food': 'Agro-Food/Nowhere' } }); } catch (e) { threw = e.message; }
+  ok(/no direction/.test(threw), `a category needs a direction: ${threw}`);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-dirs-')), dir = path.join(root, 'cryptoAnarchy-Industry');
+  fs.mkdirSync(dir); git0('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  commitFiles(dir, cr.branch, { [DIRECTION_FILE]: JSON.stringify(cr) }, { date: '2026-12-13T10:00:00Z' });
+  commitFiles(dir, 'cryptoAnarchy-Industry/Agro-Food/good_x', { 'gsp.json': '{}' }, { date: '2026-12-13T10:00:00Z' });   // a GSP's branch: not a direction
+  commitFiles(dir, `demo-${cr.branch}`, { [DIRECTION_FILE]: JSON.stringify({ ...cr, direction: 'demo' }) }, { date: '2026-12-13T12:00:00Z' });
+  const L = loadDirections(root, 'industry');
+  ok(L.source === 'branches' && L.docs.length === 1 && L.docs[0].direction === 'Crops', `read from its branch (a GSP's branch and demo-… are not directions): ${L.docs.length}`);
+  const theirs = commitFiles(dir, 'tmp', { [DIRECTION_FILE]: JSON.stringify({ ...cr, gsps: [...cr.gsps, { repo: 'goods', id: 'good_x', name: 'X' }] }) }, { date: '2026-12-13T11:00:00Z' });
+  git0('git', ['update-ref', `refs/namespaces/z6MkOther/refs/heads/${cr.branch}`, theirs], { cwd: dir });
+  git0('git', ['update-ref', '-d', 'refs/heads/tmp'], { cwd: dir });
+  // (a root is cached for a while: a fresh copy sees the newer head at once)
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-dirs2-'));
+  fs.cpSync(dir, path.join(root2, 'cryptoAnarchy-Industry'), { recursive: true });
+  const L2 = loadDirections(root2, 'industry');
+  ok(L2.docs[0].gsps.length === cr.gsps.length + 1 && L2.docs[0].from.startsWith('refs/namespaces/'), `a newer head in another namespace wins: ${L2.docs[0].from}`);
+  // the phone: no checkout, its node's storage (a bare repo, every followed namespace)
+  const root3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-dirs3-')), store = path.join(root3, 'storage');
+  fs.mkdirSync(store); git0('git', ['init', '-q', '--bare'], { cwd: store });
+  const seeded = commitFiles(store, 'tmp', { [DIRECTION_FILE]: JSON.stringify(cw) }, { date: '2026-12-13T09:00:00Z' });
+  git0('git', ['update-ref', `refs/namespaces/z6MkDesk/refs/heads/${cw.branch}`, seeded], { cwd: store });
+  git0('git', ['update-ref', '-d', 'refs/heads/tmp'], { cwd: store });
+  const L3 = loadDirections(root3, 'infrastructure', { storage: store }), L4 = loadDirections(root3, 'industry');
+  ok(L3.source === 'branches' && L3.docs[0].branch === directionBranch('infrastructure', 'Construction', 'Civil Works') && L3.docs[0].from.startsWith('refs/namespaces/z6MkDesk/') && L4.source === 'none', `the phone reads them from its Radicle node's storage (${L3.docs[0]?.from}); nothing: none`);
+  // a GSP's document written through the node (POST /append into my namespace), over the newest head, else a conflict
+  const br = 'cryptoAnarchy-Goods/Agro-Food/Preservation/good_quince_jam', calls = [];
+  const bridge = { nid: 'z6MkPhone', call: async (route, body) => {
+    calls.push(route);
+    if (route === 'fetch') return { ok: true };
+    if (route === 'append') { const ref = `refs/namespaces/z6MkPhone/${body.ref}`; return { ok: true, oid: (() => { const c = commitFiles(store, 'tmp2', body.files, { date: new Date(body.timestamp * 1000).toISOString() }); git0('git', ['update-ref', ref, c], { cwd: store }); git0('git', ['update-ref', '-d', 'refs/heads/tmp2'], { cwd: store }); return c; })() }; }
+    throw new Error(route);
+  } };
+  const gdoc = { id: 'good_quince_jam', title: 'Quince jam', description: 'v1' };
+  const v1 = await saveGspVia(bridge, { rid: 'rad:zX', storage: () => store, branch: br, doc: gdoc, by: 'ana', at: '2026-12-13T10:00:00Z', seed: 'z6MkSeed' }).catch(e => ({ error: e.message }));
+  const stale = await saveGspVia(bridge, { rid: 'rad:zX', storage: () => store, branch: br, doc: { ...gdoc, description: 'old' }, base: null, by: 'ana', at: '2026-12-13T10:05:00Z', seed: 'z6MkSeed' });
+  const v2 = await saveGspVia(bridge, { rid: 'rad:zX', storage: () => store, branch: br, doc: { ...gdoc, description: 'v2' }, base: v1.head, by: 'ana', at: '2026-12-13T10:06:00Z', seed: 'z6MkSeed' });
+  ok(v1.head && v1.doc.rev === 1 && stale.conflict && stale.theirs.description === 'v1' && v2.doc.rev === 2 && loadGsp(store, br).doc.description === 'v2' && calls.filter(c => c === 'fetch').length === 3, `the phone saves a GSP through its node: fetched first, appended (rev ${v2.doc?.rev}), a stale base is a conflict`);
+}
+
+// 41. A GSP under its direction (user 2026-12-13: "the real branch path /<group>/<direction>/demo-<GSP>. When browsing and
+//     managing them the demo- prefix will never be visible")
+{
+  const { w, fold } = setup();
+  const { define: jam } = normDefine({ gsp: 'good', name: 'Quince jam', category: 'food', text: 'Quince jam, low sugar.', unit: 'jar', ref_value: 700, labour_hours: 0.4 }, { catalog, by: 'x' });
+  const bad = w.emit('ana', 'gsp_create', { gsp: jam.id, kind: 'good', title: 'Quince jam', group: 'food', direction: 'no direction', define: jam });
+  const okc = w.emit('ana', 'gsp_create', { gsp: jam.id, kind: 'good', title: 'Quince jam', group: 'food', direction: 'Agro-Food/Preservation', define: jam });
+  const S = fold(), g = S.gsps.get(jam.id), br = gspBranch(g, 'demo-');
+  ok(/direction is/.test(why(S, bad)) && !why(S, okc) && g.direction === 'Agro-Food/Preservation' && br.name === `cryptoAnarchy-Goods/Agro-Food/Preservation/demo-${jam.id}` && br.shown === `cryptoAnarchy-Goods/Agro-Food/Preservation/${jam.id}` && gspBranch({ kind: 'service', group: 'x', id: 'svc_y', direction: 'Energy-Utilities/Power Grid' }).name === 'cryptoAnarchy-Services/Energy-Utilities/Power-Grid/svc_y',
+    `its branch under its direction: ${br.name} (shown ${br.shown})`);
 }
 
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }

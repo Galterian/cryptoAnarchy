@@ -12,7 +12,8 @@
 //                    wallet.json              what the person holds of that repo's kinds now
 //
 //   node tools/publish/demo-publish.mjs [--demo demo/demo-events.json] [--root ..] [--dry-run] [--push] [--only ana,boris]
-//   --push runs `git push rad <the demo branches>` in each repo (run it inside WSL, the rad remote lives there).
+//   --push runs `git push rad <the demo branches>` in each repo (run it inside WSL, the rad remote lives there), the
+//   demo's GSP branches (cryptoAnarchy-<Repo>/<Group>/<Direction>/demo-<id>, the demo node writes them) too.
 // Content is deterministic (stable keys, dates from the events), so re-publishing the same demo changes nothing.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -80,7 +81,10 @@ function main() {
   for (const [repo, branches] of recs) {
     const dir = path.join(root, repo), pushed = [];
     // a demo branch published before but empty in this run keeps only a note, not stale records
-    if (!only) for (const b of execFileSync('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${DEMO_PREFIX}*`], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean))
+    const demoRefs = execFileSync('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${DEMO_PREFIX}*`], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean);
+    // the demo's GSP branches (cryptoAnarchy-<Repo>/<Group>/<Direction>/demo-<id>, written by the demo node itself): pushed as they are
+    const gspBranches = execFileSync('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${repo}/`], { cwd: dir, encoding: 'utf8' }).split('\n').filter(b => b && b.split('/').pop().startsWith(DEMO_PREFIX));
+    if (!only) for (const b of demoRefs.filter(b => !b.includes('/')))
       if (!branches.has(b)) branches.set(b, { files: { 'README.md': `# ${b} (demo)\n\nNo records of this kind in the current demo run.\n` }, date: demo.events.at(-1).at, message: `[demo ${b.slice(DEMO_PREFIX.length)}] no records in this run` });
     for (const [branch, r] of branches) {
       if (only && !only.has(branch)) continue;
@@ -93,6 +97,8 @@ function main() {
       if (after !== before) changed++;
       pushed.push(branch);
     }
+    if (!only && !flag('--dry-run')) pushed.push(...gspBranches);
+    else if (flag('--dry-run') && gspBranches.length) console.log(`${repo}: ${gspBranches.length} demo GSP branches`);
     if (flag('--push') && pushed.length) {
       // to the remote's rad:// URL only: a `rad` remote may carry more push URLs (a GitHub mirror), and the demo people
       // go to Radicle only (user 2026-12-10: "why after each sign & append I am asked to github push?")

@@ -256,6 +256,36 @@ function showTab() {
   else if (ACT_HOMES[name] && name !== 'wallet' && !loaded.wallet) { loaded.wallet = true; renderWallet().catch(e => console.error(e)); }   // the act form is built with the wallet
 }
 window.addEventListener('hashchange', showTab);
+// ---- every tab's sections (user 2026-12-13: "make all the App parts to have the sections like Stats part sections
+// navigation: pinned buttons"): a tab's top-level parts marked data-sec="<name>" (or "A|B": in both) are its sections;
+// pinned buttons on top show one at a time (the last one seen per tab is kept); the unmarked parts always show
+function setupSections() {
+  for (const tab of $$('.tab')) {
+    const parts = [...tab.children].filter(x => x.dataset.sec);
+    const names = [...new Set(parts.flatMap(x => x.dataset.sec.split('|')))];
+    if (names.length < 2) continue;
+    tab.insertAdjacentHTML('afterbegin', `<nav class="subtabs secnav">${names.map(n => `<button type="button" data-secgo="${esc(n)}">${esc(n)}</button>`).join('')}</nav>`);
+    let saved = null;
+    try { saved = localStorage.getItem(`ca.sec.${tab.id}`); } catch { /* no storage */ }
+    showSec(tab, names.includes(saved) ? saved : names[0]);
+  }
+  onData('secgo', b => { showSec(b.closest('.tab'), b.dataset.secgo); window.scrollTo({ top: 0 }); });
+  // pinned under the header when the header is on top (on the phone it is the bottom bar)
+  const hdr = () => { const r = $('header').getBoundingClientRect(); document.documentElement.style.setProperty('--hdr', `${r.top < 4 && r.bottom < innerHeight / 2 ? Math.round(r.height) : 0}px`); };
+  hdr(); window.addEventListener('resize', hdr);
+}
+function showSec(tab, name) {
+  for (const x of [...tab.children].filter(x => x.dataset.sec)) {
+    const on = x.dataset.sec.split('|').includes(name);
+    x.classList.toggle('secoff', !on);
+    if (on && x.tagName === 'DETAILS' && !x.dataset.secOpened) { x.dataset.secOpened = '1'; x.open = true; }   // a section shows its content
+  }
+  $$('.secnav [data-secgo]', tab).forEach(b => b.classList.toggle('on', b.dataset.secgo === name));
+  try { localStorage.setItem(`ca.sec.${tab.id}`, name); } catch { /* no storage */ }
+  if (tab.id === 'tab-governance' && (name === 'Infrastructure' || name === 'Industry') && S.me) drawDirections(name === 'Industry' ? 'industry' : 'infrastructure').catch(e => console.error(e));
+}
+/** Show the section that holds `el` (something opened from elsewhere). */
+function revealSec(el) { const p = el?.closest?.('[data-sec]'); if (p?.classList.contains('secoff')) showSec(p.closest('.tab'), p.dataset.sec.split('|')[0]); }
 
 function roNote() { const n = $('#roNote'); if (!n) return; n.classList.remove('flash'); void n.offsetWidth; n.classList.add('flash'); n.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
 // the app's version; on the phone, a newer published APK shows a banner to download it (user 2026-12-10)
@@ -293,8 +323,10 @@ async function boot() {
   $('#asof').textContent = `as of ${String(state.as_of).replace('T', ' ').slice(0, 16)}`;
   $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
   $('#myid').title = `${me.id} — my profile & ratings`;
-  $('#myid').onclick = () => { if (location.hash !== '#wallet') location.hash = '#wallet'; const p = $('#profilePanel'); p.open = true; setTimeout(() => p.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
+  $('#myid').onclick = () => { if (location.hash !== '#wallet') location.hash = '#wallet'; const p = $('#profilePanel'); revealSec(p); p.open = true; setTimeout(() => p.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
   hgShareBadge();
+  startGspPoll();
+  setupSections();
   showTab();
 }
 
@@ -637,10 +669,23 @@ function setupNewGsp(box) {
         <span class="k">title <span class="muted">(optional)</span></span><input name="s_title" maxlength="120">` : ''}
         <span class="k"></span><label class="check small"><input type="checkbox" name="s_pool" value="pool:${esc(S.me.wallet.region || 'global')}"> give it to the common pool (${esc(poolName(`pool:${S.me.wallet.region || 'global'}`))})</label>
       </div>
-      <div class="row"><button type="button" data-s-go>${isGood ? `Make it` : 'Register it'}</button> <span class="small" data-s-res></span></div>
+      <div class="row"><button type="button" data-s-go>${isGood ? `Make it` : 'Register it'}</button>${catalogDef ? '' : ` <button type="button" class="ghost" data-s-gsp title="a GSP: add people as pending, prepare it together on its branch, chat, then start it">Create the GSP with others</button>`} <span class="small" data-s-res></span></div>
       <div class="small muted">${isGood ? 'made where my wallet is; a new Good still needs its attests' : 'my vouchers of it: offer them, or redeem them when the service is done'}</div>`;
     if (isGood) { const rb = host.querySelector('[data-rows=s_inputs] .rowbox'); addRow(rb, 'gives', {}); host.querySelector('[data-s-add]').onclick = () => addRow(rb, 'gives', {}); }
     host.querySelector('[data-s-go]').onclick = () => sign(catalogDef, host);
+    const gb = host.querySelector('[data-s-gsp]');
+    if (gb) gb.onclick = async () => {
+      const res = host.querySelector('[data-s-res]');
+      res.className = 'small muted'; res.textContent = 'checking…';
+      try {
+        const c = await post('gsp-define', { gsp, define: edited() });
+        if (!c.define) throw new Error((c.problems || []).join('; ') || 'not a definition');
+        if (c.fair?.verdict === 'rejected') throw new Error(`${nf.format(c.define.ref_value / 100)} gL is outside the fair line (≈ ${nf.format(c.fair.cost / 100)} gL)`);
+        const d = c.define;
+        const r = await gspAct('gsp_create', { gsp: d.id, kind: gsp, title: d.name, group: d.category || groupOfForm(), text: d.text || '', define: d }, res);
+        if (r) { drawGspList().catch(() => {}); openGsp(d.id); }
+      } catch (e) { res.className = 'small err'; res.textContent = e.message; }
+    };
   };
   const sign = async (catalogDef, host) => {
     const res = host.querySelector('[data-s-res]'), units = Math.trunc(Number(host.querySelector('[name=s_units]').value));
@@ -668,7 +713,7 @@ function setupNewGsp(box) {
       if (toPool?.checked) {   // made for the common pool (its priorities)
         const g = await post('act', { type: 'give', body: { holding: r.event._hash, units, to: toPool.value } }).catch(e => ({ applied: false, why: e.message }));
         given = g.applied === false ? ` — not given to the pool yet: ${g.why}` : ` and given to ${poolName(toPool.value)}`;
-        drawPoolPrio().catch(() => {});
+        loaded.pools = false;
       }
       say(`${isGood ? 'made' : 'registered'}: ${define?.name || catalogDef.name} ×${units}${define ? ' — a new definition in the ledger' : ''}${given}${r.sandbox ? ' (sandbox)' : ''}`, 'ok');
       S.catalog = await api('catalog').catch(() => S.catalog); S.catalogById = new Map(S.catalog.map(d => [d.id, d]));
@@ -681,45 +726,32 @@ function setupNewGsp(box) {
 // The common pool's priorities (user 2026-12-12: "a priority of the pool's services and goods that should be produced by
 // the common pool … not as a rating value but a priority marker (calculated by all people's priority sets)"): my priority
 // on each item is a pool wish (wish { def, units, pool, priority }); the marker P1 … P5 and the rank come from everyone's.
-async function drawPoolPrio() {
-  const box = $('#ppList'), sel = $('#ppPool');
+const KIND_NAME = { good: 'Goods', service: 'Services', industry: 'Industry', obligation: 'Obligations' };
+// The pool's provisioned items (user 2026-12-12: "Define in the pool the Provisioned Goods, Provisioned Services, Provisioned
+// Industry (machines that any person may use …)"), with the obligations, each with its priority marker
+async function drawPoolStock() {
+  const box = $('#poolStock'), sel = $('#psPool');
   if (!box) return;
-  const r = await api(`pool-priorities?as=${encodeURIComponent(S.actAs || S.me.id)}${sel.value ? `&pool=${encodeURIComponent(sel.value)}` : ''}`).catch(e => ({ error: e.message }));
+  const r = await api(`pool-stock?as=${encodeURIComponent(S.actAs || S.me.id)}${sel.value ? `&pool=${encodeURIComponent(sel.value)}` : ''}`).catch(e => ({ error: e.message }));
   if (r.error) { box.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
-  if (!sel.dataset.ready || sel.options.length !== r.pools.length) { sel.innerHTML = r.pools.map(p => `<option value="${esc(p)}">${esc(poolName(p))}</option>`).join(''); sel.dataset.ready = '1'; }
-  sel.value = r.pool;
+  if (sel.options.length !== r.pools.length) sel.innerHTML = r.pools.map(p => `<option value="${esc(p)}">${esc(poolName(p))}</option>`).join('');
+  sel.value = r.pool; sel.onchange = drawPoolStock;
   const MARK = { P1: 'red', P2: 'yellow', P3: 'fresh', P4: 'open', P5: '' };
-  const mySel = (x) => `<select class="small" data-ppset="${esc(x.repo)}/${esc(x.def)}" data-units="${x.mine?.units || Math.max(1, Math.round(x.units / x.people))}">${['', 1, 2, 3, 4, 5].map(p => `<option value="${p}" ${(x.mine?.priority || '') === p ? 'selected' : ''}>${p ? `P${p}` : '—'}</option>`).join('')}</select>`;
-  box.innerHTML = table([
-    { h: '#', n: 1, f: x => x.rank },
-    { h: 'priority', s: x => -x.score, f: x => `<span class="flag ${MARK[x.marker] || ''}" title="the average of ${x.people} people's priorities: ${x.avg} (P1 first) · score ${x.score}">${x.marker}</span> <span class="small muted">${x.people} ${x.people === 1 ? 'person' : 'people'}</span>` },
+  const part = (k, title, note) => `<details class="ringfold" ${r[k].length ? 'open' : ''}><summary><b>${title}</b> <span class="muted small">${r[k].length} kinds · ${note}</span></summary>${table([
     { h: 'item', f: x => `${esc(x.name)} <span class="muted small">${esc(x.group || '')}</span>` },
-    { h: 'a month', n: 1, f: x => `${x.units} <span class="muted small">${esc(x.unit || '')}</span>` },
-    { h: 'in the pool', n: 1, f: x => x.in_pool },
-    { h: 'short', n: 1, f: x => (x.short ? `<b>${x.short}</b>` : '<span class="flag passed">covered</span>') },
-    { h: 'my priority', s: x => x.mine?.priority || 9, f: mySel },
-    { h: '', f: x => `<button class="small" data-ppmake="${esc(x.gsp)}|${esc(x.def)}">${x.gsp === 'service' ? 'offer it' : 'make it'}</button>` },
-  ], r.items, `no priorities for ${poolName(r.pool)} yet — set the first: what should the common pool get made?`, { key: 'poolprio', searchMin: 6 });
-  $('#ppAddDef').innerHTML = `<option value=""></option>${optgroups(S.catalog.filter(d => d.gsp === 'good' || d.gsp === 'service'), d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)}</option>`)}`;
+    { h: 'in the pool', n: 1, f: x => `${x.units} <span class="muted small">${esc(x.unit || '')}</span>` },
+    { h: 'each', n: 1, s: x => x.value || 0, f: x => glb(x.value) },
+    { h: 'priority', s: x => x.rank ?? 1e9, f: x => (x.marker ? `<span class="flag ${MARK[x.marker] || ''}">${x.marker}</span>${x.short ? ` <span class="small">${x.short} short</span>` : ''}` : '<span class="muted small">—</span>') + (k === 'obligation' && x.factor !== 1 ? ` <span class="flag ${x.factor > 1 ? 'red' : 'open'}">gL ×${x.factor}</span>` : '') },
+  ], r[k], `nothing provisioned yet`, { key: `ps-${k}`, searchMin: 8 })}</details>`;
+  box.innerHTML = part('good', 'Provisioned Goods', 'what the pool holds to hand out') + part('service', 'Provisioned Services', 'service vouchers given to the pool')
+    + part('industry', 'Provisioned Industry', 'machines anyone may use, and their hours — inputs to make new goods, services and projects')
+    + part('obligation', 'Obligations (infrastructure participation)', 'hours given to the pool; a priority moves an obligation’s gL');
 }
-async function setPoolPrio(defRef, priority, units, out) {
-  const [repo, ...id] = defRef.split('/');
-  try {
-    const r = await post('act', { type: 'wish', body: { def: { repo, id: id.join('/') }, units: priority ? Math.max(1, units) : 0, pool: $('#ppPool').value, priority } });
-    if (r.applied === false) throw new Error(r.why);
-    await drawPoolPrio();
-  } catch (e) { if (out) { out.className = 'small err'; out.textContent = e.message; } else alert(e.message); }
-}
-function setupPoolPrio() {
-  $('#ppPool').onchange = drawPoolPrio;
-  document.addEventListener('change', (ev) => { const s = ev.target.closest?.('[data-ppset]'); if (s) setPoolPrio(s.dataset.ppset, Number(s.value) || 0, Number(s.dataset.units) || 1, $('#ppOut')); });
-  $('#ppAdd').onclick = () => { const d = $('#ppAddDef').value; if (!d) { $('#ppOut').className = 'small err'; $('#ppOut').textContent = 'pick an item'; return; } setPoolPrio(d, Number($('#ppAddP').value), Number($('#ppAddU').value) || 1, $('#ppOut')); };
-  onData('ppmake', b => { const [gsp, def] = b.dataset.ppmake.split('|'); openNewGsp(gsp, def, $('#ppPool').value); });
-}
-/** From a priority: the New Goods / New Service panel, on that catalog item, given to that pool when made. */
+/** From a known GSP (Governance → Industry): the New Goods / New Service panel, on that catalog item, given to that pool when made. */
 function openNewGsp(gsp, defId, pool) {
   const panel = $(gsp === 'service' ? '#newSvc' : '#newGood'), box = $(gsp === 'service' ? '#nsForm' : '#ngForm');
-  panel.open = true;
+  if (location.hash !== '#projects') location.hash = '#projects';
+  revealSec(panel); panel.open = true;
   const d = S.catalogById.get(defId), g = $('[name=g_group]', box);
   if (d && [...g.options].some(o => o.value === d.category)) { g.value = d.category; g.dispatchEvent(new Event('change')); }
   const w = $('[name=g_which]', box); w.value = defId; w.dispatchEvent(new Event('change'));
@@ -727,12 +759,217 @@ function openNewGsp(gsp, defId, pool) {
   panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+// =============================================================================================== GSPs
+// A GSP's life (user 2026-12-12): its creator adds people as pending, pushes it into preparation (its own Radicle
+// branch: description, supply chain, prerequisites — saved only over the newest head, else my edits come back to add
+// again), a chat for its people (signed messages over the live tiers; “permanent” puts one on the ledger), open to
+// people who meet requirements, started (only its people see and make it), finished; saved as a template when enough is
+// made and all its people agree. Invitations and unread chats show in New GSP and on its tab.
+const PHASE_FLAG = { draft: 'open', preparation: 'yellow', started: 'fresh', finished: 'passed' };
+const GSP_KIND = { good: 'Goods', service: 'Service', project: 'Project', industry: 'Industry' };
+const asQ = () => `as=${encodeURIComponent(S.actAs || S.me.id)}`;
+const gspBadge = (n) => { const b = $('#gspBadge'); if (!b) return; b.textContent = n > 99 ? '99+' : String(n || ''); b.classList.toggle('hidden', !n); b.title = n ? `${n} new in New GSP: invitations and chats` : ''; };
+let gspPoll = null;
+function startGspPoll() {   // the tab's badge, wherever I am
+  if (gspPoll || STATIC) return;
+  const tick = () => { if (!document.hidden && S.me) api(`notifications?${asQ()}&peek=1`).then(n => gspBadge(n.total)).catch(() => {}); };
+  gspPoll = setInterval(tick, 20000); tick();
+}
+async function gspAct(type, body, out, other_parent) {
+  out.className = 'small muted'; out.textContent = 'signing…';
+  const r = await post('act', { type, body, ...(other_parent ? { other_parent } : {}) }).catch(e => ({ applied: false, why: e.message }));
+  out.className = r.applied === false ? 'small err' : 'small ok';
+  out.textContent = r.applied === false ? r.why : `signed${r.sandbox ? ' (sandbox)' : ''}`;
+  return r.applied !== false ? r : null;
+}
+async function drawGspInbox() {
+  const box = $('#gspInbox');
+  if (!box) return;
+  const n = await api(`notifications?${asQ()}&peek=1`).catch(e => ({ error: e.message }));
+  if (n.error) { $('#gspInboxList').innerHTML = `<div class="err small">${esc(n.error)}</div>`; return; }
+  gspBadge(n.total);
+  $('#gspInboxCount').textContent = n.total ? `${n.total} new` : '';
+  const inv = n.invites.map(x => `<div class="row small"><span class="flag yellow">invited</span> <b>${esc(x.title)}</b> <span class="muted">${esc(GSP_KIND[x.kind] || x.kind)} · by ${esc(x.name)}</span>
+    <button class="small" data-gspjoin="${esc(x.gsp)}">accept</button> <button class="small" data-gspdecline="${esc(x.gsp)}">decline</button> <button class="small" data-gspopen="${esc(x.gsp)}">open</button> <span class="small"></span></div>`).join('');
+  const th = n.threads.filter(t => t.last).map(t => `<div class="row small">${t.unread ? `<span class="flag red">${t.unread} new</span>` : '<span class="flag">read</span>'} ${t.gsp ? '💬' : '✉'} <b>${esc(t.title)}</b> <span class="muted">${day(t.last)}</span>
+    <button class="small" ${t.gsp ? `data-gspopen="${esc(t.gsp)}"` : `data-dmopen="${esc(t.with)}"`}>open</button></div>`).join('');
+  $('#gspInboxList').innerHTML = inv || th ? inv + th : '<div class="empty">nothing new — invitations and chats show here</div>';
+  if (document.activeElement?.id !== 'gspFRating' && document.activeElement?.id !== 'gspFGsps') { $('#gspFRating').value = n.filter?.min_rating || ''; $('#gspFGsps').value = n.filter?.min_gsps || ''; }
+}
+async function drawGspList() {
+  const box = $('#gspList');
+  if (!box) return;
+  const list = await api(`gsps?${asQ()}`).catch(e => ({ error: e.message }));
+  if (list.error) { box.innerHTML = `<div class="err small">${esc(list.error)}</div>`; return; }
+  const pend = (g) => g.people.filter(p => p.status === 'pending').length;
+  const cols = [
+    { h: 'GSP', f: g => `<b>${esc(g.title)}</b> <span class="muted small">${esc(GSP_KIND[g.kind] || g.kind)} · ${esc(g.group)}</span>${g.unread ? ` <span class="flag red">${g.unread} new</span>` : ''}` },
+    { h: 'phase', s: g => ['draft', 'preparation', 'started', 'finished'].indexOf(g.phase), f: g => `<span class="flag ${PHASE_FLAG[g.phase]}">${g.phase}</span>${g.saved ? ' <span class="flag passed">template</span>' : ''}${g.open && g.phase === 'preparation' ? ' <span class="flag fresh">open</span>' : ''}` },
+    { h: 'people', n: 1, s: g => g.people.length, f: g => `${g.people.filter(p => p.status === 'involved').length}${pend(g) ? ` <span class="muted small">+${pend(g)} pending</span>` : ''}` },
+    { h: 'me', f: g => (g.creator ? 'creator' : g.mine ? esc(g.mine) : g.eligible ? '<span class="flag fresh">I may join</span>' : g.why_not ? `<span class="muted small">needs ${esc(g.why_not)}</span>` : '—') },
+    { h: '', f: g => `<button class="small" data-gspopen="${esc(g.id)}">open</button>` },
+  ];
+  const mine = list.filter(g => g.mine), open = list.filter(g => !g.mine && g.phase === 'preparation'), done = list.filter(g => !g.mine && g.phase === 'finished');
+  $('#gspCount').textContent = `${mine.length} mine${open.length ? ` · ${open.length} open to join` : ''}`;
+  box.innerHTML = table(cols, mine, 'no GSP of mine yet — New Goods / New Service: “Create the GSP with others”, or a project below', { key: 'gspmine', searchMin: 8 })
+    + (open.length ? `<h4>Open to join</h4>${table(cols, open, '', { key: 'gspopenl' })}` : '')
+    + (done.length ? `<details class="ringfold"><summary class="small">finished GSPs (${done.length})</summary>${table(cols, done, '', { key: 'gspdone' })}</details>` : '');
+}
+const docOfForm = (box) => ({
+  description: $('[name=gd_desc]', box)?.value || '',
+  supply_chain: $$('.gsprow', box).map(r => ({ what: $('[data-c=what]', r).value.trim(), units: Number($('[data-c=units]', r).value.replace(',', '.')) || 1, from: $('[data-c=from]', r).value.trim() })).filter(x => x.what),
+  prerequisites: ($('[name=gd_pre]', box)?.value || '').split('\n').map(x => x.trim()).filter(Boolean),
+});
+const chainRow = (x = {}) => `<div class="gsprow rowpair"><input data-c="what" value="${esc(x.what || '')}" placeholder="what (an input, a part, work)" maxlength="120"><input data-c="units" value="${esc(x.units ?? 1)}" size="4" inputmode="decimal"><input data-c="from" value="${esc(x.from || '')}" placeholder="from (who / where)" maxlength="80" size="12"><button type="button" class="small" data-del>×</button></div>`;
+const docText = (d) => [`description: ${d.description || ''}`, ...(d.supply_chain || []).map(x => `supply chain: ${x.what} ×${x.units}${x.from ? ` from ${x.from}` : ''}`), ...(d.prerequisites || []).map(x => `prerequisite: ${x}`)].join('\n');
+async function openGsp(id) {
+  const d = $('#gspDialog');
+  S.gspView = { thread: `gsp:${id}`, gsp: id };
+  if (!d.open) d.showModal();
+  await drawGsp(id);
+}
+async function drawGsp(id, note = '') {
+  const box = $('#gspBody');
+  const g = await api(`gsp/${encodeURIComponent(id)}?${asQ()}`).catch(e => ({ error: e.message }));
+  if (g.error) { box.innerHTML = `<div class="err">${esc(g.error)}</div>`; return; }
+  S.gspView = { thread: `gsp:${id}`, gsp: id, base: g.branch.head || null, g };
+  const inv = g.mine === 'involved', cr = g.creator, ph = g.phase;
+  const doc = g.branch.doc || { description: g.text, supply_chain: (g.define?.inputs || []).map(x => ({ what: defName(x.def.id), units: x.units })), prerequisites: (g.define?.infrastructure || []).map(x => `machine: ${x.name}`) };
+  const editable = inv && (ph === 'preparation' || (ph === 'draft' && cr));
+  const others = [...S.map.persons].filter(p => !g.people.some(x => x.id === p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const vote = g.template_vote, myVote = vote?.votes.find(v => v.id === (S.actAs || S.me.id));
+  box.innerHTML = `<h3>${esc(g.title)} <span class="flag ${PHASE_FLAG[ph]}">${ph}</span>${g.saved ? ' <span class="flag passed">saved as a template</span>' : ''}</h3>
+    <div class="small muted">${esc(GSP_KIND[g.kind] || g.kind)} · ${esc(g.direction ? g.direction.replace('/', ' / ') : g.group)} · created by ${esc(g.by_name)} ${day(g.at)} · branch <code>${esc(g.branch.name)}</code>${g.branch.head ? ` @ ${esc(g.branch.head.slice(0, 8))} (rev ${g.branch.doc?.rev || '?'}, ${esc(g.branch.doc?.updated_by || '')})` : ' — nothing pushed yet'}</div>
+    ${note ? `<div class="small">${note}</div>` : ''}
+    <h4>People</h4><div class="row small">${g.people.map(p => `<span class="chip ${p.status === 'pending' ? 'ex' : 'in'}">${esc(p.name)} <span class="muted">${esc(p.role || p.status)}</span></span>${p.id !== (S.actAs || S.me.id) ? ` <button type="button" class="small linkish" data-dmopen="${esc(p.id)}" title="message ${esc(p.name)}">✉</button>` : ''}`).join(' ')}</div>
+    ${cr && (ph === 'draft' || ph === 'preparation') ? `<div class="row small">add <select data-gsp-person><option value=""></option>${others.map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('')}</select> as pending <button type="button" class="small" data-gsp-invite>add</button> <span class="small" data-gsp-out1></span></div>` : ''}
+    ${g.mine === 'pending' ? `<div class="row"><span class="flag yellow">you are invited</span> <button type="button" data-gspjoin="${esc(g.id)}">accept</button> <button type="button" data-gspdecline="${esc(g.id)}">decline</button> <span class="small"></span></div>` : ''}
+    ${!g.mine && g.eligible && ph === 'preparation' ? `<div class="row"><span class="flag fresh">open — you meet its requirements</span> <button type="button" data-gspjoin="${esc(g.id)}">join</button> <span class="small"></span></div>` : ''}
+    ${!g.mine && g.open && !g.eligible && g.why_not ? `<div class="small muted">open to people with ${esc(g.why_not)}</div>` : ''}
+    <h4>Preparation ${editable ? '<span class="muted small">— edit and push: saved on its branch only when nobody pushed since you opened it</span>' : ''}</h4>
+    ${editable ? `<div class="gspdoc"><textarea name="gd_desc" rows="4" placeholder="what it is, how it is made, who does what">${esc(doc.description || '')}</textarea>
+      <div class="small muted">supply chain</div><div data-gsp-chain>${(doc.supply_chain || []).map(chainRow).join('')}</div><button type="button" class="small" data-gsp-addrow>+ step</button>
+      <div class="small muted">prerequisites (one a line)</div><textarea name="gd_pre" rows="3" placeholder="a permit, a place, a machine, a skill…">${esc((doc.prerequisites || []).join('\n'))}</textarea>
+      <div class="row">${ph === 'draft' ? `<button type="button" data-gsp-prep>Push it into preparation</button>` : `<button type="button" data-gsp-push>Push my changes</button>`} <span class="small" data-gsp-out2></span></div><div data-gsp-conflict></div></div>`
+    : `<div class="small">${esc(doc.description || '—')}</div>${(doc.supply_chain || []).length ? `<div class="small"><b>supply chain</b> ${doc.supply_chain.map(x => `${esc(x.what)} ×${x.units}${x.from ? ` <span class="muted">from ${esc(x.from)}</span>` : ''}`).join(' · ')}</div>` : ''}${(doc.prerequisites || []).length ? `<div class="small"><b>prerequisites</b> ${doc.prerequisites.map(esc).join(' · ')}</div>` : ''}`}
+    ${cr && ph === 'preparation' ? `<h4>Open it <span class="muted small">— to people who meet these (empty = no requirement)</span></h4><div class="row small">rating ≥ <input name="go_rating" size="3" value="${g.open?.min_rating || ''}" inputmode="numeric"> · GSPs of the group ${esc(g.group)} ≥ <input name="go_group" size="2" value="${g.open?.group_gsps || ''}" inputmode="numeric"> · GSPs in all ≥ <input name="go_all" size="2" value="${g.open?.min_gsps || ''}" inputmode="numeric">
+      <button type="button" class="small" data-gsp-open>${g.open ? 'change' : 'open it'}</button>${g.open ? ' <button type="button" class="small" data-gsp-close>close it</button>' : ''} <span class="small" data-gsp-out3></span></div>` : ''}
+    ${cr && NEXT_PHASE_UI[ph] && ph !== 'draft' ? `<div class="row"><button type="button" data-gsp-next="${NEXT_PHASE_UI[ph]}">${ph === 'preparation' ? 'Start it' : 'Finish it'}</button> <span class="muted small">${ph === 'preparation' ? 'from then only its people see and make it; the invitations end' : 'everyone sees it again; anyone may make it'}</span> <span class="small" data-gsp-out4></span></div>` : ''}
+    ${(ph === 'started' && inv) || ph === 'finished' ? `<h4>Make it <span class="muted small">${g.made} made so far${g.made_list.length ? ` (${g.made_list.map(m => `${esc(m.name)} ×${m.units}`).join(', ')})` : ''}</span></h4>${g.kind === 'project'
+      ? (g.template_of ? `<div class="row small">shares <input name="gm_units" value="10" size="4" inputmode="numeric"> <button type="button" class="small" data-gsp-make>register the project</button> <span class="small" data-gsp-out5></span></div>` : '<div class="small muted">a project GSP registers its project from a template project</div>')
+      : `<div class="row small">units <input name="gm_units" value="1" size="4" inputmode="numeric"> <button type="button" class="small" data-gsp-make>${g.kind === 'service' ? 'register them' : 'make them'}</button> <span class="small" data-gsp-out5></span></div>`}` : ''}
+    ${(ph === 'started' || ph === 'finished') && inv && !g.saved ? `<h4>Save it as a template</h4>${vote && vote.status === 'open'
+      ? `<div class="small">a vote is open (proposed by ${esc(nameOf(vote.by))}): ${vote.votes.map(v => `${esc(v.name)} ${v.value > 0 ? 'agrees' : 'disagrees'}`).join(', ') || 'no votes yet'} — it passes when every one of its people agrees</div>${vote.by !== (S.actAs || S.me.id) && !myVote ? `<div class="row"><button type="button" class="small" data-gsp-agree="${esc(vote.id)}">agree</button> <button type="button" class="small" data-gsp-disagree="${esc(vote.id)}">disagree</button> <span class="small" data-gsp-out6></span></div>` : ''}`
+      : g.template_ready ? `<div class="row small"><button type="button" class="small" data-gsp-tpl>propose to save it as a template</button> <span class="muted">its people vote; all must agree</span> <span class="small" data-gsp-out6></span></div>${vote ? `<div class="small muted">the last vote: ${esc(vote.status)}</div>` : ''}`
+      : `<div class="small muted">once ${g.kind === 'project' ? 'its project delivered' : `${g.template_units} are made (${g.made} so far)`}</div>`}` : ''}
+    ${ph !== 'draft' && g.mine ? `<h4>Chat <span class="muted small">— to its ${g.people.length} people; signed, kept on their nodes</span></h4><div class="chatbox" data-chat></div>
+      <div class="row"><textarea name="gc_text" rows="2" maxlength="1000" placeholder="a proposal, a question, news…"></textarea></div>
+      <div class="row small"><label class="check"><input type="checkbox" name="gc_perm"> permanent <span class="muted">(on the public ledger)</span></label> <button type="button" data-chat-send>Send</button> <span class="small" data-gsp-out7></span></div>` : ph === 'draft' ? '<div class="small muted">the chat opens in preparation</div>' : ''}`;
+  wireGsp(box, g);
+  if (ph !== 'draft' && g.mine) drawChat(box, `gsp:${g.id}`);
+}
+const NEXT_PHASE_UI = { draft: 'preparation', preparation: 'started', started: 'finished' };
+function wireGsp(box, g) {
+  const q = (s) => box.querySelector(s), id = g.id, again = (note) => Promise.all([drawGsp(id, note), drawGspList(), drawGspInbox()]).catch(e => console.error(e));
+  q('[data-gsp-invite]')?.addEventListener('click', async () => { const p = q('[data-gsp-person]').value; if (!p) return; if (await gspAct('gsp_invite', { gsp: id, person: p }, q('[data-gsp-out1]'))) again(); });
+  q('[data-gsp-addrow]')?.addEventListener('click', () => q('[data-gsp-chain]').insertAdjacentHTML('beforeend', chainRow()));
+  q('[data-gsp-chain]')?.addEventListener('click', (ev) => { if (ev.target.matches('[data-del]')) ev.target.closest('.gsprow').remove(); });
+  const push = async (thenPhase) => {
+    const out = q('[data-gsp-out2]'), mine = docOfForm(box);
+    out.className = 'small muted'; out.textContent = 'pushing…';
+    const r = await post('gsp-branch', { gsp: id, doc: mine, base: S.gspView.base }).catch(e => ({ error: e.message }));
+    if (r.error) { out.className = 'small err'; out.textContent = r.error; return; }
+    if (r.conflict) {   // no merge (user 2026-12-12): theirs is shown; my edits come back to add again
+      await drawGsp(id, `<span class="flag red">conflict</span> someone pushed this GSP since you opened it${r.theirs?.updated_by ? ` (${esc(r.theirs.updated_by)}, rev ${r.theirs.rev})` : ''} — your changes were <b>not</b> saved. Their version is below; your changes, to add again:`);
+      box.querySelector('[data-gsp-conflict]')?.insertAdjacentHTML('beforeend', `<pre class="small gspmine">${esc(docText(mine))}</pre>`);
+      return;
+    }
+    if (thenPhase) { if (!(await gspAct('gsp_phase', { gsp: id, phase: 'preparation', head: r.head }, out))) return; }
+    again(`<span class="flag passed">pushed</span> rev ${r.doc?.rev} on <code>${esc(r.branch)}</code> — ${esc(typeof r.pushed === 'string' ? r.pushed : r.pushed?.results?.every(x => x.ok) ? 'pushed to Radicle' : `Radicle: ${r.pushed?.results?.map(x => x.out).join('; ') || 'not pushed'}`)}`);
+  };
+  q('[data-gsp-push]')?.addEventListener('click', () => push(false));
+  q('[data-gsp-prep]')?.addEventListener('click', () => push(true));
+  const openReq = () => ({ min_rating: Number(q('[name=go_rating]').value) || 0, group_gsps: Number(q('[name=go_group]').value) || 0, min_gsps: Number(q('[name=go_all]').value) || 0 });
+  q('[data-gsp-open]')?.addEventListener('click', async () => { if (await gspAct('gsp_phase', { gsp: id, phase: 'preparation', open: openReq() }, q('[data-gsp-out3]'))) again(); });
+  q('[data-gsp-close]')?.addEventListener('click', async () => { if (await gspAct('gsp_phase', { gsp: id, phase: 'preparation', open: null }, q('[data-gsp-out3]'))) again(); });
+  q('[data-gsp-next]')?.addEventListener('click', async (ev) => { if (await gspAct('gsp_phase', { gsp: id, phase: ev.target.dataset.gspNext }, q('[data-gsp-out4]'))) again(); });
+  q('[data-gsp-make]')?.addEventListener('click', async () => {
+    const units = Math.trunc(Number(q('[name=gm_units]').value));
+    const def = g.kind === 'project' ? g.template_of : { repo: g.repo, id: g.def_id };
+    if (await gspAct('gsp_register', { def, units, gsp: id, ...(g.kind === 'project' ? { title: g.title } : {}) }, q('[data-gsp-out5]'))) { for (const k of ['wallet', 'market']) loaded[k] = false; again(); }
+  });
+  q('[data-gsp-tpl]')?.addEventListener('click', async () => { if (await gspAct('proposal', { kind: 'gsp_template', gsp: id, title: `save ${g.title} as a template` }, q('[data-gsp-out6]'))) again(); });
+  q('[data-gsp-agree]')?.addEventListener('click', async (ev) => { if (await gspAct('vote', { proposal: ev.target.dataset.gspAgree, value: 3 }, q('[data-gsp-out6]'))) again(); });
+  q('[data-gsp-disagree]')?.addEventListener('click', async (ev) => { const c = prompt('why not? (a no needs a comment)'); if (!c) return; if (await gspAct('vote', { proposal: ev.target.dataset.gspDisagree, value: -3, comment: c }, q('[data-gsp-out6]'))) again(); });
+  q('[data-chat-send]')?.addEventListener('click', () => sendChat(box, { gsp: id }));
+}
+// a chat thread in a box: drawn now and every few seconds while its dialog is open (what I see counts as read)
+async function drawChat(box, thread) {
+  const host = box.querySelector('[data-chat]');
+  if (!host) return;
+  const r = await api(`chat?thread=${encodeURIComponent(thread)}&${asQ()}`).catch(e => ({ error: e.message }));
+  if (r.error) { host.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
+  const atEnd = host.scrollTop + host.clientHeight >= host.scrollHeight - 8;
+  host.innerHTML = r.messages.length ? r.messages.map(m => `<div class="chatmsg${m.mine ? ' mine' : ''}"><span class="small muted">${esc(m.name)} · ${esc(String(m.at).slice(0, 16).replace('T', ' '))}${m.permanent ? ' · <span class="flag">permanent</span>' : ''}</span><div>${esc(m.text)}</div></div>`).join('') : '<div class="empty small">no messages yet</div>';
+  if (atEnd) host.scrollTop = host.scrollHeight;
+  S.chatSeenTick = Date.now();
+}
+async function sendChat(box, to) {
+  const ta = box.querySelector('[name=gc_text]'), perm = box.querySelector('[name=gc_perm]'), out = box.querySelector('[data-gsp-out7]');
+  const text = ta.value.trim();
+  if (!text) return;
+  out.className = 'small muted'; out.textContent = perm.checked ? 'signing the permanent note…' : 'sending…';
+  const r = await post('chat', { ...to, text, permanent: perm.checked }).catch(e => ({ error: e.message }));
+  if (r.error || r.applied === false) { out.className = 'small err'; out.textContent = r.error || r.why; return; }
+  out.className = 'small ok'; out.textContent = r.permanent ? 'on the ledger' : 'sent';
+  ta.value = ''; perm.checked = false;   // permanent is for one note (user 2026-12-13: unchecked again once it is sent)
+  await drawChat(box, S.gspView.thread);
+}
+async function openDm(personId) {
+  const d = $('#gspDialog'), me = S.actAs || S.me.id;
+  S.gspView = { thread: `dm:${[me, personId].sort().join('|')}`, dm: personId };
+  $('#gspBody').innerHTML = `<h3>✉ ${esc(nameOf(personId))}</h3><div class="small muted">a direct message: signed, carried over the live tiers, kept on your two nodes; “permanent” puts it on the public ledger</div>
+    <div class="chatbox" data-chat></div><div class="row"><textarea name="gc_text" rows="2" maxlength="1000" placeholder="write…"></textarea></div>
+    <div class="row small"><label class="check"><input type="checkbox" name="gc_perm"> permanent <span class="muted">(on the public ledger)</span></label> <button type="button" data-chat-send>Send</button> <span class="small" data-gsp-out7></span></div>`;
+  if (!d.open) d.showModal();
+  $('#gspBody [data-chat-send]').onclick = () => sendChat($('#gspBody'), { to: personId });
+  await drawChat($('#gspBody'), S.gspView.thread);
+}
+function setupGsp() {
+  onData('gspopen', b => openGsp(b.dataset.gspopen));
+  onData('dmopen', b => openDm(b.dataset.dmopen));
+  onData('gspjoin', async b => { if (await gspAct('gsp_join', { gsp: b.dataset.gspjoin }, b.parentElement.querySelector('span.small:last-child') || b)) { drawGspInbox(); drawGspList(); if ($('#gspDialog').open && S.gspView?.gsp) drawGsp(S.gspView.gsp); } });
+  onData('gspdecline', async b => { if (await gspAct('gsp_join', { gsp: b.dataset.gspdecline, decline: true }, b.parentElement.querySelector('span.small:last-child') || b)) { drawGspInbox(); drawGspList(); if ($('#gspDialog').open) $('#gspDialog').close(); } });
+  $('#gspClose').onclick = () => $('#gspDialog').close();
+  $('#gspDialog').addEventListener('close', () => { S.gspView = null; drawGspInbox(); drawGspList(); });
+  setInterval(() => { if ($('#gspDialog').open && S.gspView?.thread && !document.hidden) drawChat($('#gspBody'), S.gspView.thread).catch(() => {}); }, 4000);
+  $('#gspDmGo').onclick = () => { const p = $('#gspDmTo').value; if (p) openDm(p); };
+  $('#gspDmTo').innerHTML = `<option value=""></option>${[...S.map.persons].filter(p => p.id !== (S.actAs || S.me.id)).sort((a, b) => a.name.localeCompare(b.name)).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('')}`;
+  $('#gspFSave').onclick = async () => {
+    const out = $('#gspFOut'), r = await post('chat-filter', { min_rating: $('#gspFRating').value, min_gsps: $('#gspFGsps').value }).catch(e => ({ error: e.message }));
+    out.className = r.error ? 'small err' : 'small ok'; out.textContent = r.error || (r.filter ? 'saved in my profile' : 'anyone may write to me');
+  };
+  // a project made as a GSP (goods and services start from New Goods / New Service)
+  $('#gspPrjTpl').innerHTML = `<option value="">— no template —</option>${S.catalog.filter(d => d.gsp === 'promise').map(d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)}</option>`).join('')}`;
+  // its direction: the Industry directions (Governance → Industry) — the project's branch goes under it
+  api(`directions?repo=industry&${asQ()}`).then(r => { $('#gspPrjGroup').innerHTML = `<option value="">— its direction —</option>${(r.groups || []).map(g => `<optgroup label="${esc(g.group)}">${g.directions.map(d => `<option value="${esc(`${g.group}/${d.direction}`)}">${esc(d.direction)}</option>`).join('')}</optgroup>`).join('')}`; }).catch(() => {});
+  $('#gspPrjGo').onclick = async () => {
+    const out = $('#gspPrjOut'), title = $('#gspPrjTitle').value.trim(), direction = $('#gspPrjGroup').value, tpl = $('#gspPrjTpl').value;
+    const group = (direction.split('/')[1] || 'Other').replace(/[^A-Za-z0-9 _-]+/g, ' ').trim().slice(0, 40) || 'Other';
+    if (!title) { out.className = 'small err'; out.textContent = 'a title'; return; }
+    const id = `prj_${title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 50) || 'project'}`;
+    const [repo, ...tid] = tpl.split('/');
+    const r = await gspAct('gsp_create', { gsp: id, kind: 'project', title, group, ...(direction ? { direction } : {}), text: $('#gspPrjText').value.trim(), ...(tpl ? { template: { repo, id: tid.join('/') } } : {}) }, out);
+    if (r) { $('#gspPrjTitle').value = ''; $('#gspPrjText').value = ''; drawGspList(); openGsp(id); }
+  };
+}
+
 async function renderProjects() {
   S.savedTpl = await api('project-templates').catch(() => []);   // finished projects, reusable as templates
   if (!$('#npForm').dataset.ready) { $('#npForm').dataset.ready = '1'; setupNewProject(); }
   for (const id of ['#ngForm', '#nsForm']) if ($(id) && !$(id).dataset.ready) { $(id).dataset.ready = '1'; setupNewGsp($(id)); }
-  if ($('#ppList') && !$('#ppList').dataset.ready) { $('#ppList').dataset.ready = '1'; setupPoolPrio(); }
-  drawPoolPrio().catch(e => console.error(e));
+  if ($('#gspInbox') && !$('#gspInbox').dataset.ready) { $('#gspInbox').dataset.ready = '1'; setupGsp(); }
+  drawGspInbox().catch(e => console.error(e)); drawGspList().catch(e => console.error(e));
   const list = await api('projects');
   const B = isBarter();
   const flag = { delivered: 'passed', funding: 'fresh', 'in progress': 'yellow', defaulted: 'red' };
@@ -3377,6 +3614,7 @@ async function renderPoolsBarter(st, props) {
     ['Members', `${st.members} / ${st.persons}`], ['Events', st.events], ['Trades (barter + gifts)', st.trades], ['Open offers', st.open_offers],
     ['Vouchers measured', glb(inv.measured_value) || '—'], ['Goods attested', glb(t.goods_minted) || '—'], ['Lopsided barters flagged', t.barter_greedy || 0], ['Burned (measured)', glb(t.goods_burned) || '—'],
   ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  drawPoolStock().catch(e => console.error(e));
   $('#poolsTitle').innerHTML = 'Common pools <span class="muted small">(vouchers given to the pool: road work, clinic hours …; spent by pool_spend votes)</span>';
   // by person, not by place (user 2026-12-09): who gave to a common pool, how much, and to which pool (its city)
   const place = (to) => { const r = String(to).slice(5); return r === 'global' ? 'central pool' : REGION[r] || r; };
@@ -3415,10 +3653,68 @@ async function renderGovernanceTab() {
     ['Pass line', `> ${G.pass_pct ?? 60} % weighted positive`], ['Quorum', `${G.min_votes ?? 10} votes`],
   ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   renderGovernance(st, props);
+  for (const [k, sec] of [['infrastructure', '#infraPanel'], ['industry', '#industryPanel']]) if (!$(sec)?.classList.contains('secoff')) drawDirections(k).catch(e => console.error(e));
   // a new proposal is made here, in the Governance tab (user 2026-12-09: "dont return me to my wallet in Act")
-  $('#govNew').onclick = () => { $('#govDraft').open = true; $('#govDraft').scrollIntoView({ behavior: 'smooth' }); $('#gdText').focus(); };
+  $('#govNew').onclick = () => { revealSec($('#govDraft')); $('#govDraft').open = true; $('#govDraft').scrollIntoView({ behavior: 'smooth' }); $('#gdText').focus(); };
   if (!$('#govDraft').dataset.ready) { $('#govDraft').dataset.ready = '1'; setupProposalDraft(); }
 }
+
+// ---- the Infrastructure and Industry directions (user 2026-12-13: "rework it as a rating to all any of the Groups and
+// Directions and specific GSP into the Industry and Infrastructure list (just the rating star should be priority symbol,
+// but no other dropdowns and confirmations)"): groups → directions (each its branch) → generic GSPs and the known GSPs;
+// on each the priority symbols ▲: a click signs my priority at once (5 = first, P1); my level again takes it back.
+const PRIO_MARK = { P1: 'red', P2: 'yellow', P3: 'fresh', P4: 'open', P5: '' };
+const DIR_KIND = { good: 'Goods', service: 'Service', project: 'Project', industry: 'Industry', obligation: 'Obligation', support: 'support', expansion: 'expansion' };
+const prioOf = (p) => (p.people ? `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span><span class="muted small">${p.people}</span>` : '');
+const prioHtml = (t, p) => `<span class="prio" data-target="${esc(t)}" data-mine="${p.mine}" title="${p.people ? `everyone: ${p.marker} (${p.avg} ▲ of 5 from ${p.people})` : 'no priority yet'}${p.mine ? ` · mine: ${p.mine} ▲` : ''} — click: my priority (5 = first; the same again: take it back)">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="psym${n <= p.mine ? ' on' : ''}" data-prioset="${n}" aria-label="priority ${n}">▲&#xFE0E;</button>`).join('')}<span class="pagg">${prioOf(p)}</span></span>`;
+S.dirOpen = new Set();
+async function drawDirections(repo) {
+  const id = repo === 'industry' ? 'industry' : 'infra', box = $(`#${id}Dirs`);
+  if (!box) return;
+  const r = await api(`directions?repo=${repo}&${asQ()}`).catch(e => ({ error: e.message }));
+  if (r.error) { box.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
+  if (!r.groups.length) { box.innerHTML = `<div class="empty">no direction branches on this node — tools/directions/build.mjs writes them; a Radicle fetch brings others'</div>`; return; }
+  const all = [];
+  const row = (x, kindName) => { all.push(x); const known = x.repo && x.id && !String(x.target).startsWith('gen:');
+    return `<div class="dirrow" data-find="${esc(`${x.name} ${kindName || ''}`.toLowerCase())}"><span class="nm">${known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>` : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name)}</span>
+      <span class="muted small">${esc(kindName || DIR_KIND[x.kind] || x.kind || '')}${x.value ? ` · ${glb(x.value)}` : ''}${x.ledger ? ' · ✦ ledger' : ''}${x.gsp_phase ? ` · <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}</span>${prioHtml(x.target, x.prio)}</div>`; };
+  const list = (title, xs, kindName) => (xs.length ? `<h5>${title} <span class="muted small">${xs.length}</span></h5>${xs.map(x => row(x, kindName ? kindName(x) : null)).join('')}` : '');
+  const open = (k) => (S.dirOpen.has(k) ? ' open' : '');
+  box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${open(g.target)}><summary><b>${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
+    ${g.directions.map(d => `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
+      ${repo === 'infrastructure'
+        ? list('Built infrastructure', d.built, () => 'built') + list('Support <span class="muted small">— keeping it working</span>', d.generic.filter(x => x.kind === 'support'), () => 'generic · support') + list('Expansion', d.generic.filter(x => x.kind === 'expansion'), () => 'generic · expansion')
+        : list('Provisioned industry <span class="muted small">— machines anyone may use</span>', d.machines, () => 'machine') + list('Goods', d.generic.filter(x => x.kind === 'good'), () => 'generic · good') + list('Services', d.generic.filter(x => x.kind === 'service'), () => 'generic · service') + list('Projects', d.generic.filter(x => x.kind === 'project'), () => 'generic · project')}
+      ${list('Known GSPs', d.gsps)}</div></details>`).join('')}</details>`).join('')
+    + (r.unplaced.length ? `<details class="dirgroup"><summary><b>Not placed yet</b> <span class="muted small">${r.unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${r.unplaced.map(x => row(x)).join('')}</div></details>` : '');
+  for (const d of $$('details[data-key]', box)) d.addEventListener('toggle', () => { if (d.open) S.dirOpen.add(d.dataset.key); else S.dirOpen.delete(d.dataset.key); });
+  // the first priorities: everyone's, the highest first
+  const top = [...r.groups.flatMap(g => [g, ...g.directions.map(d => ({ ...d, name: `${g.group} / ${d.direction}` }))]).map(x => ({ ...x, name: x.name || x.group })), ...all].filter(x => x.prio.people).sort((a, b) => b.prio.avg - a.prio.avg || b.prio.people - a.prio.people).slice(0, 8);
+  $(`#${id}Top`).innerHTML = top.length ? `<span class="muted">first:</span> ${top.map(x => `${esc(x.name)} ${prioOf(x.prio)}`).join(' · ')}` : '<span class="muted">no priorities yet — the ▲ on any group, direction or GSP</span>';
+  const find = $(`#${id}Find`);
+  find.oninput = () => {
+    const q = find.value.trim().toLowerCase();
+    for (const el of $$('.dirrow', box)) el.classList.toggle('hidden', !!q && !el.dataset.find.includes(q));
+    for (const d of $$('details.dirdir, details.dirgroup', box)) { const hit = !q || $$('.dirrow:not(.hidden)', d).length || d.querySelector('summary').textContent.toLowerCase().includes(q); d.classList.toggle('hidden', !hit); if (q && hit) d.open = true; }
+  };
+  if (find.value) find.oninput();
+}
+onData('prioset', async (b) => {
+  const box = b.closest('.prio'), target = box.dataset.target, n = Number(b.dataset.prioset), mine = Number(box.dataset.mine) || 0;
+  if (STATIC) { roNote(); return; }
+  const value = n === mine ? 0 : n, paint = (v) => $$('.psym', box).forEach((x, i) => x.classList.toggle('on', i < v));
+  paint(value); box.classList.add('busy'); box.classList.remove('err');
+  try {
+    const r = await post('act', { type: 'priority', body: { target, value } });
+    if (r.applied === false) throw new Error(r.why);
+    box.dataset.mine = String(value);
+    clearTimeout(S.dirRedraw);   // everyone's markers again, once the clicks settle
+    S.dirRedraw = setTimeout(() => { for (const k of ['infrastructure', 'industry']) if (!$(`#${k === 'industry' ? 'industry' : 'infra'}Panel`)?.classList.contains('secoff')) drawDirections(k).catch(() => {}); }, 900);
+  } catch (e) { paint(mine); box.classList.add('err'); box.title = e.message; }
+  finally { box.classList.remove('busy'); }
+});
+onData('dirmake', b => { const [gsp, def] = b.dataset.dirmake.split('|'); openNewGsp(gsp, def, `pool:${S.me.wallet?.region || 'global'}`); });
+onData('dirprov', b => prefill('gsp_register', { def: b.dataset.dirprov, units: 1 }));
 
 // ---- a governance proposal drafted by the 8B (user 2026-12-09: "use 8B to analyze the market and the person needs …
 // the proposal for governance change is a deeper analysis required that takes my text and analysis he made and show
@@ -3577,17 +3873,23 @@ function renderGovernance(st, props) {
   const mand = Array.isArray(st.mandates) ? st.mandates : [];
   const genesisOff = S.me.rules.governance?.genesis_officers || [];
   const active = (x) => x.from <= st.as_of && st.as_of <= x.until;
-  $('#officers').innerHTML = (offList.length || genesisOff.length
-    ? table([{ h: 'role', f: o => esc(o.role.replace('_', ' ')) }, { h: 'person', f: o => who(o.person) }, { h: 'region', f: o => esc(o.region || '') }, { h: 'term', f: o => (o.genesis ? 'genesis' : `${day(o.from)} → ${day(o.until)}${active(o) ? '' : ' <span class="muted">(ended)</span>'}`) }],
-      [...genesisOff.map(p => ({ role: 'dispute_officer', person: p, region: 'global', genesis: true })), ...offList])
-    : '<div class="empty">no elected officers</div>')
-    + `<h3>Militia mandates</h3>${mand.length ? mand.map(m => `<div class="small"><span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span> ${esc(m.region || '')} ${day(m.from)} → ${day(m.until)} ${esc(m.purpose || '')}</div>`).join('') : '<div class="empty">no militia mandate — they are voted, temporary (1..30 days) and expire by themselves</div>'}`;
+  // every kind of officer (user 2026-12-13: "the 'Officers & mandate' (for all kind of officers)")
+  const term = (o) => (o.genesis ? 'genesis' : `${day(o.from)} → ${day(o.until)}${active(o) ? '' : ' <span class="muted">(ended)</span>'}`);
+  const kind = (title, note, rows, cols, empty) => `<h4>${title} <span class="muted small">${rows.length ? `${rows.length} · ` : ''}${note}</span></h4>${rows.length ? table(cols, rows, '', { key: `off-${title}`, searchMin: 10 }) : `<div class="empty small">${empty}</div>`}`;
+  const offCols = [{ h: 'person', f: o => who(o.person) }, { h: 'region', f: o => esc(o.region || '') }, { h: 'term', f: term }];
+  const stations = Array.isArray(st.stations) ? st.stations : [];
+  $('#officers').innerHTML = kind('Genesis officers', 'the founding members: they resolve disputes until officers are elected', genesisOff.map(p => ({ person: p, region: 'global', genesis: true })), offCols, 'none')
+    + kind('Dispute officers', 'elected (officer_election): they resolve the disputes of their region', offList.filter(o => o.role === 'dispute_officer'), offCols, 'none elected — a proposal: officer_election, role dispute_officer')
+    + kind('District officers', 'elected (officer_election): the peace officer of a district', offList.filter(o => o.role === 'district_officer'), offCols, 'none elected — a proposal: officer_election, role district_officer')
+    + kind('Militia mandates', 'voted, temporary (1..30 days), they expire by themselves', mand, [{ h: '', f: m => `<span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span>` }, { h: 'region', f: m => esc(m.region || '') }, { h: 'term', f: m => `${day(m.from)} → ${day(m.until)}` }, { h: 'purpose', f: m => esc(m.purpose || '') }], 'none — a proposal: militia_mandate')
+    + kind('Station keepers', 'whoever scans swaps and pick-ups at a station', stations, [{ h: 'station', f: x => who(x.id) }, { h: 'region', f: x => esc(x.region || '') }, { h: 'scans', n: 1, s: x => x.acks || 0, f: x => x.acks || 0 }], 'no station yet');
 }
 // a rating reason → its proposal in Governance
 function focusProp() {
   const el = S.focusProp && document.getElementById(`prop-${S.focusProp}`);
   if (!el) return;
   S.focusProp = null;
+  revealSec(el);
   el.scrollIntoView({ block: 'center' });
   el.classList.add('focus');
   setTimeout(() => el.classList.remove('focus'), 2500);

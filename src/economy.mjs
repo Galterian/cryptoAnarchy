@@ -23,6 +23,7 @@ import { defineProblem } from './gsp-define.mjs';
 import { ID_RE } from './identity.mjs';
 import { createRatings } from './ratings.mjs';
 import { normRecipe } from './project-tree.mjs';
+import { GSP_KINDS, DIRECTION_RE, GSP_ID, NEXT_PHASE, isIn, openProblem, templateReady } from './gsp.mjs';
 
 const DAY = 86_400_000;
 const POOL = (region) => `pool:${region || 'global'}`;
@@ -511,6 +512,76 @@ function packageProblem(ctx, items) {
  * score Σ(6 − priority) (a P1 counts 5, a P5 counts 1), units a month wanted, what the pool holds, the shortfall. Ranked by
  * score, then the average. me: my own priority on each.
  */
+// what a pool item is (user 2026-12-12: "Provisioned Goods, Provisioned Services, Provisioned Industry (machines that any
+// person may use …)" and the obligations): industry = machines and their hours, obligation = infrastructure participation
+export const kindOf = (d) => (!d ? null : d.repo === 'industry' ? 'industry' : d.repo === 'infrastructure' ? 'obligation' : d.gsp === 'service' ? 'service' : d.gsp === 'good' ? 'good' : d.gsp);
+const PRIORITY_FACTOR = [2, 1.5, 1, 0.75, 0.5];
+/** P1 … P5 of an item from everyone's priorities in every pool, or null. */
+function priorityOf(S, def) {
+  let sum = 0, n = 0;
+  for (const pm of S.pool_wishes?.values() || []) for (const x of pm.get(def)?.values() || []) { sum += x.priority; n++; }
+  for (const x of S.def_ratings?.get(def)?.values() || []) { sum += 6 - x.value; n++; }   // the priority symbols: 5 = P1
+  return n ? Math.min(5, Math.max(1, Math.round(sum / n))) : null;
+}
+/** An obligation's priority raises or lowers its gL reference (user 2026-12-12: "a priority value for each obligation as
+ *  well to rise/lower its gL reference significantly"): ref × package.priority_factor[P − 1]. */
+export function obligationFactor(S, def) {
+  const p = priorityOf(S, def), f = S.rules.package?.priority_factor || PRIORITY_FACTOR;
+  return p ? { marker: `P${p}`, factor: f[p - 1] ?? 1 } : { marker: null, factor: 1 };
+}
+function obligationValue(ctx, d) {
+  const m = marketOf(ctx, d), { marker, factor } = obligationFactor(ctx.S, d.id);
+  m.value = Math.max(1, Math.round(d.ref_value * factor));
+  m.priority = marker ? { marker, factor } : null;
+}
+// A priority rating (user 2026-12-13: "rework it as a rating to all any of the Groups and Directions and specific GSP into
+// the Industry and Infrastructure list (just the rating star should be priority symbol, but no other dropdowns and
+// confirmations)"): 1 … 5 priority symbols on a group, a direction, a generic GSP of a direction, a definition or a GSP;
+// 5 symbols = P1 (first), 0 takes mine back. A definition's rating counts in its pool priority (and an obligation's gL).
+export const PRIORITY_TARGET = /^(group|direction|gen|def|gsp):(goods|services|projects|infrastructure|industry)\/[A-Za-z0-9_\-./&' ]{1,200}$/;
+function applyPriority(ctx, e) {
+  const { S, catalog } = ctx, b = e.body, me = e.author;
+  if (!member(ctx, me)) return 'priority: a member';
+  const t = typeof b.target === 'string' ? b.target : '';
+  if (!PRIORITY_TARGET.test(t) || t.includes('//') || t.endsWith('/')) return 'priority: a target group:|direction:|gen:|def:|gsp:<repo>/…';
+  if (!Number.isInteger(b.value) || b.value < 0 || b.value > 5) return 'priority: 0 … 5 priority symbols';
+  const kind = t.slice(0, t.indexOf(':')), rest = t.slice(kind.length + 1), [repo, ...tail] = rest.split('/'), id = tail.join('/');
+  let def = null;
+  if (kind === 'def') { def = catalog.resolve({ repo, id }) || S.new_defs?.get(rest) || null; if (!def) return 'priority: unknown definition'; }
+  if (kind === 'gsp' && !S.gsps?.get(id)) return 'priority: no such GSP';
+  const m = (S.priorities || (S.priorities = new Map())).get(t) || S.priorities.set(t, new Map()).get(t);
+  if (b.value) m.set(me, { value: b.value, at: e.at }); else m.delete(me);
+  if (def) {
+    const dm = (S.def_ratings || (S.def_ratings = new Map())).get(def.id) || S.def_ratings.set(def.id, new Map()).get(def.id);
+    if (b.value) dm.set(me, { value: b.value }); else dm.delete(me);
+    if (kindOf(def) === 'obligation') obligationValue(ctx, def);
+  }
+  return '';
+}
+/** A target's priority from everyone's symbols: { marker P1 … P5, avg symbols, people, mine } (marker null: nobody yet). */
+export function priorityView(S, target, me = null) {
+  const m = S.priorities?.get(target), xs = m ? [...m.values()] : [];
+  const avg = xs.length ? xs.reduce((a, x) => a + x.value, 0) / xs.length : 0;
+  return { marker: xs.length ? `P${6 - Math.min(5, Math.max(1, Math.round(avg)))}` : null, avg: Math.round(avg * 100) / 100, people: xs.length, mine: (me && m?.get(me)?.value) || 0 };
+}
+/** The common pool's provisioned items by kind: goods, services, industry (machines anyone may use, their hours), obligations. */
+export function poolStock(S, catalog, pool, me = null) {
+  const prio = new Map(poolPriorities(S, catalog, pool, me).map(x => [x.def, x]));
+  const by = new Map();
+  for (const h of S.holdings.values()) {
+    const n = !h.revoked && !h.obligation ? h.owners.get(pool) || 0 : 0;
+    if (n <= 0) continue;
+    const x = by.get(h.def.id) || by.set(h.def.id, { def: h.def.id, repo: h.def.repo, name: h.def.name, unit: h.def.unit, kind: kindOf(h.def), units: 0, holdings: 0 }).get(h.def.id);
+    x.units += n; x.holdings++;
+  }
+  const out = { pool, good: [], service: [], industry: [], obligation: [] };
+  for (const x of by.values()) {
+    const p = prio.get(x.def), value = S.market.get(x.def)?.value ?? catalog.resolve({ repo: x.repo, id: x.def })?.ref_value ?? null;
+    (out[x.kind] || (out[x.kind] = [])).push({ ...x, value, ...(p ? { marker: p.marker, rank: p.rank, wanted: p.units, short: p.short } : {}), ...(x.kind === 'obligation' ? { factor: obligationFactor(S, x.def).factor } : {}) });
+  }
+  for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k].sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || b.units - a.units || (a.def < b.def ? -1 : 1));
+  return out;
+}
 export function poolPriorities(S, catalog, pool, me = null) {
   const held = new Map();
   for (const h of S.holdings.values()) { const n = !h.revoked && h.owners.get(pool); if (n > 0) held.set(h.def.id, (held.get(h.def.id) || 0) + n); }
@@ -519,8 +590,9 @@ export function poolPriorities(S, catalog, pool, me = null) {
     const xs = [...people.values()], n = xs.length, d = catalog.list().find(c => c.id === def);
     if (!n) continue;
     const avg = xs.reduce((a, x) => a + x.priority, 0) / n, units = xs.reduce((a, x) => a + x.units, 0), have = held.get(def) || 0;
-    out.push({ def, repo: d?.repo || null, name: d?.name || def, gsp: d?.gsp || null, unit: d?.unit || null, people: n, avg: Math.round(avg * 100) / 100, marker: `P${Math.round(avg)}`,
+    out.push({ def, repo: d?.repo || null, name: d?.name || def, gsp: d?.gsp || null, kind: kindOf(d), unit: d?.unit || null, people: n, avg: Math.round(avg * 100) / 100, marker: `P${Math.round(avg)}`,
       score: xs.reduce((a, x) => a + 6 - x.priority, 0), units, in_pool: have, short: Math.max(0, units - have), value: S.market.get(def)?.value ?? d?.ref_value ?? null,
+      ...(kindOf(d) === 'obligation' ? { factor: obligationFactor(S, def).factor, ref_value: d.ref_value } : {}),
       ...(me && people.get(me) ? { mine: people.get(me) } : {}) });
   }
   return out.sort((a, b) => b.score - a.score || a.avg - b.avg || (a.def < b.def ? -1 : 1)).map((x, i) => ({ rank: i + 1, ...x }));
@@ -603,6 +675,17 @@ function newHolding(ctx, e, b) {
   }
   if (!def) return `unknown GSP def ${JSON.stringify(b.def)}`;
   if (!Number.isInteger(b.units) || b.units < 1 || b.units > (def.max_units || 1e6)) return 'bad units';
+  // a GSP's own Good / Service, or a project made as a GSP (user 2026-12-12: "once the GSP is started only the involved
+  // people will see it until finished"): made by its people once it is started
+  const gid = b.gsp !== undefined ? b.gsp : def.defined?.gsp;
+  let g = null;
+  if (gid !== undefined && gid !== null) {
+    g = ctx.S.gsps?.get(gid);
+    if (!g) return 'no such GSP';
+    if (g.phase !== 'started' && g.phase !== 'finished') return `the GSP ${g.title} is in ${g.phase}: it is made once it is started`;
+    if (g.phase === 'started' && !isIn(g, me)) return `only the people of the GSP ${g.title} make it until it is finished`;
+    if (g.kind === 'project' ? def.gsp !== 'promise' : def.id !== g.def_id) return 'this is not what the GSP makes';
+  }
   const h = {
     id: e._hash, def, gsp: def.gsp, kind: def.kind, author: me, at: e.at, region: regionOf(ctx, e),
     owners: new Map([[me, b.units]]), units: b.units, attests: new Set(), minted: false, title: String(b.title || def.name).slice(0, 120),
@@ -614,6 +697,7 @@ function newHolding(ctx, e, b) {
     h.delivers = b.delivers || def.delivers || null;
     h.paid = new Map();
   }
+  if (g) { h.gsp_of = g.id; g.holdings.push(h.id); g.made += b.units; }
   if (defined) {   // kept for every later event; the machines it needs: the global pool sponsors them
     (ctx.S.new_defs || (ctx.S.new_defs = new Map())).set(`${def.repo}/${def.id}`, def);
     for (const m of def.raw.infrastructure || []) (ctx.S.infra_requests || (ctx.S.infra_requests = [])).push({ def: def.id, for: def.name, name: m.name, text: m.text || '', by: me, at: e.at, sponsor: 'pool:global', event: e._hash });
@@ -842,6 +926,10 @@ function applyEvent(ctx, e) {
     case 'produce': return applyProduce(ctx, e);
     case 'project_plan': return applyProjectPlan(ctx, e);
     case 'project_step': return applyProjectStep(ctx, e);
+    case 'gsp_create': return applyGspCreate(ctx, e);
+    case 'gsp_invite': case 'gsp_join': case 'gsp_phase': return applyGspPeople(ctx, e);
+    case 'gsp_note': return applyGspNote(ctx, e);
+    case 'priority': return applyPriority(ctx, e);
     case 'move': {
       const h = S.holdings.get(b.holding);
       if (!owner(ctx, me)) return 'author is not a member';
@@ -985,12 +1073,12 @@ function applyEvent(ctx, e) {
       if (b.pool !== undefined) {
         if (!member(ctx, me)) return 'only a member sets the pool’s priorities';
         if (!isPool(b.pool) || b.pool.length > 60) return 'wish: pool must be pool:<region>';
-        if (d.gsp !== 'good' && d.gsp !== 'service') return 'a pool priority is a Good or a Service';
+        if (d.gsp !== 'good' && d.gsp !== 'service') return 'a pool priority is a Good, a Service, a machine (Industry) or an obligation';
         if (!Number.isInteger(b.priority) || b.priority < 0 || b.priority > 5) return 'wish: priority 1 (first) … 5, 0 removes it';
         const pm = (S.pool_wishes || (S.pool_wishes = new Map())).get(b.pool) || S.pool_wishes.set(b.pool, new Map()).get(b.pool);
         const dm = pm.get(d.id) || pm.set(d.id, new Map()).get(d.id);
-        if (!b.priority || !b.units) { dm.delete(me); if (!dm.size) pm.delete(d.id); return ''; }
-        dm.set(me, { priority: b.priority, units: b.units, at: e.at });
+        if (!b.priority || !b.units) { dm.delete(me); if (!dm.size) pm.delete(d.id); } else dm.set(me, { priority: b.priority, units: b.units, at: e.at });
+        if (kindOf(d) === 'obligation') obligationValue(ctx, d);
         return '';
       }
       const wl = S.wishes.get(me) || S.wishes.set(me, new Map()).get(me);
@@ -1142,12 +1230,15 @@ function applyEvent(ctx, e) {
       const p = S.proposals.get(b.proposal);
       if (!p || p.status !== 'open') return 'proposal is not open';
       if (p.author === me) return 'cannot vote on your own proposal';
+      const tg = p.kind === 'gsp_template' ? S.gsps?.get(p.body.gsp) : null;
+      if (p.kind === 'gsp_template' && !(tg && isIn(tg, me))) return 'only the GSP\'s people vote on its template';
       const G = R.governance;
       if (!Number.isInteger(b.value) || b.value < G.vote_min || b.value > G.vote_max) return `vote ${G.vote_min}..${G.vote_max}`;
       if (b.value < 0 && !String(b.comment || '').trim()) return 'a minus vote needs a comment';
       if (G.one_vote && p.votes.has(me)) return 'already voted (a vote is final)';
       p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at });
       ratings.bump(me, 'governance', ratingConfig(R).governance.vote, `voted ${b.value > 0 ? '+' : ''}${b.value} on “${p.body?.title || p.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
+      if (tg) gspTemplateVote(S, p, tg, e.at);
       return '';
     }
     case 'dispute': {
@@ -1929,7 +2020,7 @@ export function openRingChains(S, { limit = 20 } = {}) {
 }
 
 // ---- governance -----------------------------------------------------------------------------------------------
-const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militia_mandate', 'project_funding', 'monthly_package', 'text'];
+const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militia_mandate', 'project_funding', 'monthly_package', 'text', 'gsp_template'];
 // rule_change may edit any numeric/boolean leaf of the rules except these (identity of the money, the founders, the
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
@@ -1964,6 +2055,116 @@ function leadProject(ctx, e) {
   if (h.author !== e.author) return [null, 'only the project lead signs its plan'];
   return [h, ''];
 }
+// ---- the GSP life (user 2026-12-12): draft → preparation (its Radicle branch, a chat, open to people who meet
+// requirements) → started (only its people make it and see it) → finished; a template once enough is made and all agree
+function applyGspCreate(ctx, e) {
+  const { S, catalog } = ctx, b = e.body, me = e.author;
+  if (!member(ctx, me)) return 'only a member creates a GSP';
+  const repo = GSP_KINDS[b.kind];
+  if (!repo) return `gsp_create: kind ${Object.keys(GSP_KINDS).join(' | ')}`;
+  if (typeof b.gsp !== 'string' || !GSP_ID.test(b.gsp)) return 'gsp_create: gsp is an id (a-z, 0-9, _)';
+  if (S.gsps?.has(b.gsp)) return `gsp_create: the GSP ${b.gsp} exists already`;
+  const text = (x, n) => (typeof x === 'string' ? x.trim().slice(0, n) : '');
+  const title = text(b.title, 120);
+  if (!title) return 'gsp_create: a title';
+  if (typeof b.group !== 'string' || !/^[A-Za-z0-9 _-]{1,40}$/.test(b.group)) return 'gsp_create: a group';
+  if (b.direction !== undefined && (typeof b.direction !== 'string' || !DIRECTION_RE.test(b.direction))) return 'gsp_create: direction is "Group/Direction"';
+  let def = null;
+  if (b.kind === 'good' || b.kind === 'service') {   // its own new definition, reserved in the ledger from now on
+    if (b.define === undefined) return 'gsp_create: a new Good / Service comes with its definition (define)';
+    const why = defineProblem(b.define, { def: { repo, id: b.define?.id } }, { catalog, S, by: me });
+    if (why) return `gsp_create: ${why}`;
+    if (b.define.id !== b.gsp) return 'gsp_create: gsp is its definition\'s id';
+    if (S.new_defs?.has(`${repo}/${b.gsp}`)) return `gsp_create: ${b.gsp} is defined already`;
+    def = normaliseDef(b.define, repo, hashOf(b.define));
+    def.defined = { by: me, at: e.at, event: e._hash, gsp: b.gsp };
+  } else if (b.kind === 'project') {
+    if (!b.gsp.startsWith('prj_')) return 'gsp_create: a project GSP id starts with prj_';
+    if (catalog.resolve({ repo: 'projects', id: b.gsp })) return 'gsp_create: that is a catalog project: pick another id';
+    if (b.template !== undefined && catalog.resolve(b.template)?.gsp !== 'promise') return 'gsp_create: template is a project';
+  } else return 'gsp_create: a machine (industry) GSP needs its definition first';
+  const g = { id: b.gsp, kind: b.kind, repo, group: b.group, direction: b.direction || null, title, text: text(b.text, 2000), by: me, at: e.at, event: e._hash, phase: 'draft', phases: [{ phase: 'draft', at: e.at }],
+    people: new Map([[me, { status: 'involved', role: 'creator', at: e.at }]]), open: null, def_id: def ? def.id : null, template: b.template || null,
+    holdings: [], made: 0, notes: [], saved: null };
+  (S.gsps || (S.gsps = new Map())).set(g.id, g);
+  if (def) {
+    (S.new_defs || (S.new_defs = new Map())).set(`${repo}/${def.id}`, def);
+    for (const m of def.raw.infrastructure || []) (S.infra_requests || (S.infra_requests = [])).push({ def: def.id, for: def.name, name: m.name, text: m.text || '', by: me, at: e.at, sponsor: 'pool:global', event: e._hash });
+  }
+  return '';
+}
+function applyGspPeople(ctx, e) {
+  const { S, ratings } = ctx, b = e.body, me = e.author, t = e.type;
+  const g = S.gsps?.get(b.gsp);
+  if (!g) return `${t}: no such GSP`;
+  const creator = g.by === me;
+  if (t === 'gsp_invite') {
+    if (!creator) return 'gsp_invite: only its creator adds people';
+    if (g.phase !== 'draft' && g.phase !== 'preparation') return `gsp_invite: the GSP is ${g.phase}`;
+    if (!member(ctx, b.person)) return 'gsp_invite: a member';
+    if (g.people.get(b.person)?.status === 'involved') return 'gsp_invite: already in it';
+    g.people.set(b.person, { status: 'pending', at: e.at, by: me });
+    S.notices.push({ to: b.person, kind: 'gsp_invite', gsp: g.id, by: me, at: e.at });
+    return '';
+  }
+  if (t === 'gsp_join') {
+    if (!member(ctx, me)) return 'gsp_join: a member';
+    const p = g.people.get(me);
+    if (p?.status === 'involved') return 'gsp_join: already in it';
+    if (b.decline === true) { if (p?.status !== 'pending') return 'gsp_join: not invited'; g.people.delete(me); return ''; }
+    if (g.phase === 'started' || g.phase === 'finished') return `gsp_join: the GSP is ${g.phase}`;
+    if (p?.status !== 'pending') {   // not invited: an open GSP takes whoever meets its requirements
+      const why = g.phase === 'preparation' ? openProblem(S, g, me, ratings.score(me)) : 'the GSP is a draft: ask its creator to add you';
+      if (why) return `gsp_join: ${why}`;
+    }
+    g.people.set(me, { status: 'involved', at: e.at, ...(p ? { invited_by: p.by } : { joined_open: true }) });
+    S.notices.push({ to: g.by, kind: 'gsp_join', gsp: g.id, by: me, at: e.at });
+    return '';
+  }
+  // gsp_phase: its creator moves it on; preparation again changes who may join (open)
+  if (!creator) return 'gsp_phase: only its creator moves it on';
+  const ph = b.phase;
+  if (ph === 'preparation' && g.phase === 'preparation') { /* the requirements only */ }
+  else if (NEXT_PHASE[g.phase] !== ph) return `gsp_phase: ${g.phase} → ${NEXT_PHASE[g.phase] || '(finished)'}`;
+  if (b.open !== undefined) {
+    if (ph !== 'preparation') return 'gsp_phase: open only in preparation';
+    if (b.open === null) g.open = null;
+    else {
+      const o = b.open, n = (x, max) => (x === undefined ? 0 : Number.isFinite(x) && x >= 0 && x <= max ? x : NaN);
+      const open = { min_rating: n(o?.min_rating, 100), group_gsps: n(o?.group_gsps, 50), min_gsps: n(o?.min_gsps, 200) };
+      if (Object.values(open).some(Number.isNaN)) return 'gsp_phase: open { min_rating 0..100, group_gsps 0..50, min_gsps 0..200 }';
+      g.open = { ...open, at: e.at };
+    }
+  }
+  if (b.head !== undefined) { if (!/^[a-f0-9]{40}$/.test(String(b.head))) return 'gsp_phase: head is a commit id'; g.head = b.head; }
+  if (ph !== g.phase) {
+    g.phase = ph; g.phases.push({ phase: ph, at: e.at });
+    for (const [id, p] of g.people) if (p.status === 'pending' && ph === 'started') g.people.delete(id);   // the invitations end when it starts
+    for (const [id, p] of g.people) if (p.status === 'involved' && id !== me) S.notices.push({ to: id, kind: 'gsp_phase', gsp: g.id, phase: ph, at: e.at });
+  }
+  return '';
+}
+// a permanent chat note (user 2026-12-13: the "permanent" option): on the ledger, public; the everyday chat is off it
+function applyGspNote(ctx, e) {
+  const { S } = ctx, b = e.body, me = e.author;
+  if (!member(ctx, me)) return 'gsp_note: a member';
+  const text = typeof b.text === 'string' ? b.text.trim().slice(0, 1000) : '';
+  if (!text) return 'gsp_note: a text';
+  if ((b.gsp === undefined) === (b.to === undefined)) return 'gsp_note: to a GSP (gsp) or to a person (to)';
+  const note = { id: e._hash, from: me, text, at: e.at, ...(b.gsp !== undefined ? { gsp: b.gsp } : { to: b.to }) };
+  if (b.gsp !== undefined) {
+    const g = S.gsps?.get(b.gsp);
+    if (!g) return 'gsp_note: no such GSP';
+    if (!g.people.has(me)) return 'gsp_note: only its people write in a GSP';
+    if (g.phase === 'draft') return 'gsp_note: the chat opens in preparation';
+    g.notes.push(note);
+  } else {
+    if (!member(ctx, b.to) || b.to === me) return 'gsp_note: to another member';
+    (S.notes || (S.notes = [])).push(note);
+  }
+  return '';
+}
+
 function applyProjectPlan(ctx, e) {
   const [h, why] = leadProject(ctx, e);
   if (why) return `project_plan: ${why}`;
@@ -2007,6 +2208,7 @@ export function projectTemplates(S) {
   const out = [];
   for (const h of S.holdings.values()) {
     if (h.gsp !== 'promise' || h.revoked || !h.plan?.steps?.length) continue;
+    if (h.gsp_of && !S.gsps?.get(h.gsp_of)?.saved) continue;   // a GSP's project: once its people agreed to save it
     const allDone = h.plan.steps.every(s => s.status === 'done');
     if (!allDone && !h.fulfilled) continue;
     const o = [...S.offers.values()].filter(x => x.holding === h.id && x.seller === h.author).sort((a, b) => (a.at < b.at ? -1 : 1))[0];
@@ -2064,6 +2266,16 @@ function applyProposal(ctx, e) {
   if (b.kind === 'militia_mandate' && !(Number.isFinite(b.days) && b.days > 0 && b.days <= maxDays)) return `a militia mandate is temporary: 1..${maxDays} days`;
   if (b.kind === 'rule_change') { const why = ruleValueProblem(R, b.path, b.value); if (why) return why; }
   if (b.kind === 'monthly_package') { const why = packageProblem(ctx, b.items); if (why) return why; }
+  // save a GSP as a template (user 2026-12-12: "once a threshold of GSP produces goods … it can be saved as template …
+  // (if the GSP creators voted as Agree)"): its people vote; it passes once every one of them agreed
+  if (b.kind === 'gsp_template') {
+    const g = S.gsps?.get(b.gsp);
+    if (!g) return 'gsp_template: no such GSP';
+    if (!isIn(g, e.author)) return 'gsp_template: only its people propose it';
+    if (g.saved) return 'gsp_template: saved already';
+    if ([...S.proposals.values()].some(p => p.kind === 'gsp_template' && p.body.gsp === g.id && p.status === 'open')) return 'gsp_template: a vote on it is open';
+    if (!templateReady(S, g)) return g.kind === 'project' ? 'gsp_template: once the project delivered' : `gsp_template: once ${R.gsp?.template_units ?? 10} are made (${g.made} so far)`;
+  }
   const days = Number.isFinite(b.vote_days) && b.vote_days > 0 ? Math.min(b.vote_days, 60) : R.governance.default_days;
   S.proposals.set(e._hash, { id: e._hash, author: e.author, kind: b.kind, body: b, region: b.region || regionOf(ctx, e), at: e.at, closes_at: iso(ms(e.at) + days * DAY), votes: new Map(), status: 'open',
     ...(def ? { def: def.id } : {}), ...(gov.min_votes > R.governance.min_votes ? { min_votes: gov.min_votes } : {}) });
@@ -2081,8 +2293,19 @@ export function tally(p, G) {
   return { n, mean: Math.round(mean * 100) / 100, positive_pct: Math.round(positive_pct * 10) / 10, verdict };
 }
 
+/** Every one of a GSP's people agreed (the proposer by proposing): saved as a template; a no ends the vote. */
+function gspTemplateVote(S, p, g, at) {
+  const people = [...g.people].filter(([, x]) => x.status === 'involved').map(([id]) => id).filter(id => id !== p.author);
+  if ([...p.votes.values()].some(v => v.value <= 0)) { p.status = 'rejected'; p.tally = { verdict: 'rejected', n: p.votes.size }; return; }
+  if (!people.every(id => p.votes.get(id)?.value > 0)) return;
+  p.status = 'passed'; p.tally = { verdict: 'passed', n: p.votes.size };
+  g.saved = { at, proposal: p.id };
+  const d = g.def_id && S.new_defs?.get(`${g.repo}/${g.def_id}`);
+  if (d) d.template = { at, gsp: g.id };
+}
 function closeProposal(ctx, p, at) {
   const { S, R } = ctx;
+  if (p.kind === 'gsp_template') { if (p.status !== 'open') return; const g = S.gsps?.get(p.body.gsp); if (g) gspTemplateVote(S, p, g, iso(at)); if (p.status === 'open') { p.status = 'not_enough_votes'; p.tally = { verdict: 'not_enough_votes', n: p.votes.size }; } return; }
   p.tally = tally(p, R.governance);
   p.status = p.tally.verdict;
   if (p.status !== 'passed') return;

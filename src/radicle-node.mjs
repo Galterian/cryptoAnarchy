@@ -257,7 +257,26 @@ export function makeRadicleNode({ node, bridge: getBridge = () => openBridge(), 
   const doors = new Map(), synced = new Map(), peers = new Map();
   const ensure = async () => (bridge ||= await getBridge());
   const can = (f) => (bridge?.features || []).includes(f);
-  const repoRids = () => [rids['cryptoAnarchy-HashGraph'], rids['cryptoAnarchy-Profiles']].filter(Boolean);
+  const repoRids = () => [rids['cryptoAnarchy-HashGraph'], rids['cryptoAnarchy-Profiles'], rids['cryptoAnarchy-Infrastructure'], rids['cryptoAnarchy-Industry']].filter(Boolean);
+  let reposAt = 0;
+  // the Infrastructure / Industry directions and the branches of my GSPs (user 2026-12-13: "the phone app should have a
+  // radicle git node … like the chaosD6 one"): their carriers followed, the repos fetched from the seed — only those.
+  // The demo too: the directions are only read (its GSP branches stay in the node's home)
+  async function syncRepos() {
+    const want = new Map();   // rid → (branch) => wanted
+    for (const r of ['Infrastructure', 'Industry']) { const rid = rids[`cryptoAnarchy-${r}`], top = `cryptoAnarchy-${r}/`; if (rid) want.set(rid, (b) => b.startsWith(top) && b.split('/').length === 3); }
+    const mine = new Map();
+    for (const b of (demo ? [] : node.gspBranches?.()) || []) { const rid = rids[b.split('/')[0]]; if (rid) (mine.get(rid) || mine.set(rid, new Set()).get(rid)).add(b); }
+    for (const [rid, set] of mine) { const prev = want.get(rid); want.set(rid, (b) => set.has(b) || !!prev?.(b)); }
+    let followed = 0, fetched = 0;
+    for (const [rid, wanted] of want) {
+      const carriers = await seedCarriers(rid).catch(() => new Map());
+      const nids = [...new Set([...carriers].filter(([b]) => wanted(b)).flatMap(([, n]) => n))].filter(n => n !== bridge.nid && n !== OCI_SEED);
+      if (nids.length) followed += (await bridge.call('follow', { follow: nids }).catch(() => ({ followed: 0 }))).followed || 0;
+      if (await bridge.call('fetch', { rid, seed: OCI_SEED }).then(() => true, () => false)) fetched++;
+    }
+    return { repos: want.size, fetched, followed };
+  }
   async function tick() {
     if (running) return { ok: false, error: 'busy' };
     running = true;
@@ -268,6 +287,7 @@ export function makeRadicleNode({ node, bridge: getBridge = () => openBridge(), 
       const prof = demo || !can('append') ? null : node.myProfile?.();
       if (prof && prof.rev !== profileRev && rids['cryptoAnarchy-Profiles']) { out.profile = await publishProfile(bridge, { rid: rids['cryptoAnarchy-Profiles'], profile: prof }); profileRev = prof.rev; }
       status = await bridge.call('status').catch(() => status);
+      if (Date.now() - reposAt > 30 * 60_000) { reposAt = Date.now(); out.repos = await syncRepos(); }
       out.peers = await syncDoors();
       if (out.ledger?.appended) log(`radicle node: ${out.ledger.appended} of my events on my branch → ${out.ledger.oid?.slice(0, 10)}`);
       last = out; error = null;
