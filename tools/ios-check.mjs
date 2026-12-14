@@ -34,6 +34,8 @@ ok(handler === 'caScan' && app.includes('window.webkit?.messageHandlers?.caScan'
 ok(['runJavaScriptConfirmPanelWithMessage', 'runJavaScriptAlertPanelWithMessage', 'runJavaScriptTextInputPanelWithPrompt', 'webViewWebContentProcessDidTerminate', 'requestMediaCapturePermissionFor', 'UIApplication.shared.open'].every(k => swift.WebViewController.includes(k)),
   'WebViewController: confirm / alert / prompt, a crashed page reloaded, the camera granted, other sites in Safari');
 ok(/@main/.test(swift.AppDelegate) && /NodeService\.shared\.start\(\)/.test(swift.AppDelegate) && /metadataObjectTypes = \[\.qr\]/.test(swift.QRScanner), 'the app delegate starts the node; the scanner reads QR codes');
+ok(/NSURLErrorCannotConnectToHost/.test(swift.WebViewController) && /guard e\.domain == NSURLErrorDomain, unreachable\.contains\(e\.code\) else \{ return \}/.test(swift.WebViewController),
+  'a failed navigation is retried only when the node is unreachable (a cancelled one, fast taps or a link to Safari, is not a restart)');
 // 4. the icon: 1024 × 1024, opaque (the App Store refuses an alpha channel)
 {
   const png = fs.readFileSync(path.join(core, 'ios/CryptoAnarchy/Assets.xcassets/AppIcon.appiconset/icon-1024.png'));

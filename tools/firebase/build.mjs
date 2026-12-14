@@ -72,6 +72,13 @@ ${body}
             <span class="btn-sub">Direct install (sideload) · release${APK_V ? ` v${esc(APK_V.name)}` : ''}</span>
           </span>
         </a>
+        <a class="btn-app ios" href="/crypto-anarchy/ios">
+          <span class="btn-ico">📱</span>
+          <span class="btn-txt">
+            <span class="btn-lead">iPhone app</span>
+            <span class="btn-sub">Try it in the browser · App Store soon</span>
+          </span>
+        </a>
         <a class="btn-app play" href="${PLAY}" target="_blank" rel="noreferrer noopener">
           <span class="btn-ico">▶</span>
           <span class="btn-txt">
@@ -84,7 +91,8 @@ ${body}
     <div class="footer-fine">
       The APK (net.cryptoanarchy.app, Android 7+, arm64) is the release build, signed with cryptoAnarchy's own key; the app tells you when
       a newer one is out. Installing from untrusted sources must be enabled once in Android settings. An earlier debug build
-      must be uninstalled once (another signing key). The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
+      must be uninstalled once (another signing key). The iPhone app (iOS 15+) is the same node in a native shell, built on a Mac;
+      until it is in the App Store its screens can be tried in the browser. The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
       cryptoAnarchy is a separate project from chaosD6 and shares only this site.
     </div>
   </footer>
@@ -144,7 +152,7 @@ ${repoList}
     <h2 class="page-title lvl2">Try it</h2>
     <p class="page-sub">On a desktop: <code>node bin/ca.mjs simulate --out demo/demo-events.json</code>, then <code>node bin/ca.mjs serve --demo demo/demo-events.json</code>
       and open <code>http://127.0.0.1:7457</code> — a demo world of 40 people where you can barter as yourself or as any of them. On a phone: the APK below
-      runs the same node and the same demo. A fresh desktop in one go — full clones, the Radicle node, your place in the demo, the node:
+      (Android) or the <a href="/crypto-anarchy/ios">iPhone app</a> runs the same node and the same demo. A fresh desktop in one go — full clones, the Radicle node, your place in the demo, the node:
       <code>bash tools/desktop/fresh-start.sh</code> (it asks your name and location; Enter = Sofia, BG-22).</p>
 `);
 
@@ -314,6 +322,40 @@ ${rows}
 `);
 })();
 
+// the iPhone app (user 2026-12-14: "next to the android app show you the iOS app"): not in the App Store yet, so its
+// screens — the same web UI the app shows full screen — in an iPhone frame, on the read-only demo app
+const iosPage = page('cryptoAnarchy — the iPhone app', `    <h1 class="page-title">The iPhone app</h1>
+    <p class="page-sub">The same cryptoAnarchy node as the Android app, in a native iOS shell: your own node on 127.0.0.1 with your own key,
+      the demo world of 40 people, the wallet, the market, stations, projects and governance. Not in the App Store yet — below, its screens in the browser.</p>
+    <div class="ios-try">
+      <div class="iphone"><div class="iphone-island"></div>
+        ${demoPage ? '<iframe class="iphone-screen" src="/crypto-anarchy/app/" title="cryptoAnarchy on an iPhone (the demo, read-only)" loading="lazy"></iframe>' : '<div class="iphone-screen iphone-none">the demo app is not on the site yet</div>'}
+      </div>
+      <div class="ios-about">
+        <h2 class="page-title lvl2">What you see</h2>
+        <ul class="ca-list">
+          <li>The app's screens on the demo ledger, as on a 390 × 844 iPhone: tap a tab (Wallet, Market, Station, Projects, Governance, Stats), open a voucher's supply chain, pick another demo person in <b>View</b>.</li>
+          <li>Read-only, like the <a href="/crypto-anarchy/app/">demo app</a>: nothing is signed here. The app itself asks your name and location on its first start and gives you a demo person of your region with about 5,000 gL of vouchers.</li>
+          <li><a href="/crypto-anarchy/app/" target="_blank">Open it full screen</a> — on an iPhone, Safari → Share → <i>Add to Home Screen</i> keeps it a tap away.</li>
+        </ul>
+        <h2 class="page-title lvl2">The app</h2>
+        <table class="ca-table">
+          <tr><td>Bundle</td><td><code>net.cryptoanarchy.app</code>, iOS 15+, iPhone and iPad</td></tr>
+          <tr><td>Inside</td><td>nodejs-mobile's Node 18 running the cryptoAnarchy node, a WKWebView with its web UI, a native QR scanner (AVFoundation)</td></tr>
+          <tr><td>Differs from Android</td><td>iOS runs no child processes: no Radicle node or git on the phone; it plays the demo on its own and keeps GSP documents on the device</td></tr>
+          <tr><td>Built</td><td>on a Mac with Xcode (<code>bash tools/ios/build.sh</code>); every change is compiled and run in an iPhone simulator on GitHub's macOS runner</td></tr>
+          <tr><td>Status</td><td>simulator builds; App Store and TestFlight come with an Apple developer account</td></tr>
+        </table>
+        <h2 class="page-title lvl2">The real app, today</h2>
+        <ul class="ca-list">
+          <li><b>A Mac with Xcode:</b> <code>bash tools/ios/build.sh --run</code> builds it and starts it in the iPhone simulator.</li>
+          <li><b>No Mac:</b> the simulator build (<code>CryptoAnarchy-simulator.app</code>, zipped) runs in the browser on a cloud iPhone simulator such as appetize.io.</li>
+          <li><b>Windows / Linux:</b> <code>bash tools/ios/emulate.sh</code> runs the app's node as the iPhone does; open <code>http://127.0.0.1:7471</code> in Chrome's iPhone view (F12 → Ctrl+Shift+M).</li>
+        </ul>
+      </div>
+    </div>
+`);
+
 const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 .brand .logo { font-weight: 800; }
 .ca-list { line-height: 1.6; padding-left: 1.2em; }
@@ -323,6 +365,19 @@ const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 .ca-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .repo-list .ri-meta code { font-size: .85em; opacity: .75; }
 .muted { opacity: .65; }
+.btn-app.ios .btn-sub { color: #d59a3f; }
+/* the iPhone page: the app in a 390 × 844 iPhone frame; on a phone, the frame gives way to the screen itself */
+.ios-try { display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; margin: 1em 0 2em; }
+.iphone { position: relative; flex: none; width: 390px; height: 844px; padding: 12px; border-radius: 56px; background: #1b1f24; box-shadow: 0 0 0 2px #3a4048, 0 18px 50px rgba(0,0,0,.45); }
+.iphone-island { position: absolute; top: 23px; left: 50%; width: 120px; height: 34px; margin-left: -60px; border-radius: 20px; background: #000; z-index: 2; pointer-events: none; }
+.iphone-screen { display: block; width: 100%; height: 100%; border: 0; border-radius: 44px; background: #0d1117; padding-top: 47px; box-sizing: border-box; }
+.iphone-none { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.ios-about { flex: 1 1 320px; min-width: 0; }
+@media (max-width: 480px) {
+  .iphone { width: 100%; height: 80vh; padding: 0; border-radius: 12px; box-shadow: none; }
+  .iphone-island { display: none; }
+  .iphone-screen { border-radius: 12px; padding-top: 0; }
+}
 `;
 
 fs.rmSync(OUT, { recursive: true, force: true });
@@ -330,7 +385,7 @@ fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
 // the demo HashGraph everybody plays (demo/ is not in the repo): a fresh desktop and the iOS build download it (tools/demo-fetch.sh)
 const demoFile = (() => { try { return fs.readFileSync(path.join(ROOT, 'demo', 'demo-events.json'), 'utf8'); } catch { return null; } })();
 if (demoFile) fs.mkdirSync(path.join(OUT, 'crypto-anarchy', 'demo'), { recursive: true });
-const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
+const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ios.html': iosPage, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
 // the web app itself, read-only, on the demo ledger (user 2026-12-09: "see the demo-* users as readonly menus")
 if (demoPage) { const r = await buildAppSnapshot({ root: path.resolve(ROOT, '..'), out: path.join(OUT, 'crypto-anarchy', 'app'), log: (m) => console.log(m) }); console.log(`app snapshot: ${r.paths} answers in ${r.shards} shards, ${(r.bytes / 1e6).toFixed(1)} MB`); }

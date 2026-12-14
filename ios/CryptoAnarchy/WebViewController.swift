@@ -80,10 +80,21 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         splash.isHidden = true
         spinner.stopAnimating()
     }
+    // Only a node that cannot be reached is retried, and on the page that failed. A navigation cancelled by the next
+    // one (fast taps: NSURLErrorCancelled) or by the policy above (a link sent to Safari: WebKit's 102, "frame load
+    // interrupted") also ends here: reloading the start page then looked like the app restarting (user 2026-12-14, Appetize).
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.webView.load(URLRequest(url: NodeService.shared.baseURL)) }
+        let e = error as NSError
+        NSLog("[web] navigation failed: \(e.domain) \(e.code) \(e.localizedDescription)")
+        let unreachable: Set<Int> = [NSURLErrorCannotConnectToHost, NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet]
+        guard e.domain == NSURLErrorDomain, unreachable.contains(e.code) else { return }
+        let failed = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? NodeService.shared.baseURL
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.webView.load(URLRequest(url: failed)) }
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("[web] the web content process ended (memory?): reloading the page")
+        webView.reload()
+    }
 
     // MARK: the camera (getUserMedia) for the page's own scanners: it is the app's own page
     @available(iOS 15.0, *)
