@@ -29,7 +29,22 @@ bash tools/ios/build.sh --project-only && open ios/CryptoAnarchy.xcodeproj   # w
 project with XcodeGen (installed with Homebrew when missing) and builds. A device build needs an Apple developer team
 (Xcode → Settings → Accounts); the simulator build needs none.
 
+## Built on GitHub (no Mac needed)
+
+`.github/workflows/ios.yml` runs on GitHub's macOS runner on every push to `main` that touches the app, or by hand
+(Actions → iOS → Run workflow). It lays the checkout out like `crypto-anarchy/` (the five definition repos cloned
+read-only from the Radicle seed's radicle-httpd), runs `tools/ios-check.mjs`, builds the unsigned simulator app
+(`tools/ios/build.sh`) and runs it in an iPhone simulator (`tools/ios/sim-test.sh`): the node answers inside the app,
+the first start takes a BG-22 person as "Test iPhone", a restart keeps them. The run's artifact holds
+`CryptoAnarchy-simulator.app`, the two screenshots, the node's logs and `xcodebuild.log`. A signed `.ipa` for a real
+iPhone still needs an Apple developer team (`build.sh --release --team …` on a Mac).
+
 ## Tested without a Mac
+
+`bash tools/ios/build.sh --run` off a Mac (or `bash tools/ios/emulate.sh [--fresh]`) starts the iPhone's node here — read-only,
+Node 18 `--jitless`, no child processes, on port 7471 — to open in Chrome's iPhone emulation (F12 → Ctrl+Shift+M).
+`--stop` stops it.
+
 
 `node tools/ios-check.mjs` (in `check-all`): the project, the shell, the node and the page fit together. On 2026-12-14
 the staged bundle ran read-only under Node 18.20.4 (nodejs-mobile's version) with `--jitless` (iOS allows no JIT) and

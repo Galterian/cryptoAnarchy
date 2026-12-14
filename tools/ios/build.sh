@@ -8,6 +8,7 @@
 #                                                 a signed .ipa → dist/ios/CryptoAnarchy.ipa (your Apple developer team)
 #   bash tools/ios/build.sh --project-only        only the Xcode project (open ios/CryptoAnarchy.xcodeproj in Xcode)
 #
+# Elsewhere (Linux, WSL) --run starts tools/ios/emulate.sh: the iPhone's node for Chrome's iPhone emulation.
 # Needs macOS with Xcode 15+ (and its command line tools), Node 18+, Homebrew for XcodeGen (installed when missing).
 # The version: package.json's; the build number: CA_IOS_BUILD (else the time, yymmddHHMM).
 set -euo pipefail
@@ -21,11 +22,16 @@ while [ $# -gt 0 ]; do
     --team) TEAM="$2"; shift 2 ;;
     --export) EXPORT="$2"; shift 2 ;;
     --project-only) ONLY=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument $1 (--help)" >&2; exit 2 ;;
   esac
 done
-[ "$(uname)" = Darwin ] || { echo "tools/ios/build.sh needs macOS and Xcode (elsewhere: tools/ios/stage-node.sh and tools/ios-check.mjs)" >&2; exit 1; }
+if [ "$(uname)" != Darwin ]; then
+  # no Xcode off a Mac: --run plays the app's node as the iPhone does, for Chrome's iPhone emulation
+  echo "[ios] the Swift app is compiled only on macOS with Xcode."
+  [ "$RUN" = 1 ] && { echo "[ios] here: the iPhone's node for Chrome (tools/ios/emulate.sh)"; exec bash tools/ios/emulate.sh; }
+  echo "[ios] here: bash tools/ios/build.sh --run (or tools/ios/emulate.sh) for Chrome's iPhone emulation; node tools/ios-check.mjs" >&2; exit 1
+fi
 command -v xcodebuild >/dev/null || { echo "Xcode is missing (App Store → Xcode, then: sudo xcode-select -s /Applications/Xcode.app)" >&2; exit 1; }
 command -v xcodegen >/dev/null || { echo "[ios] installing XcodeGen"; brew install xcodegen; }
 [ "$RELEASE" = 1 ] && [ -z "$TEAM" ] && { echo "--release needs --team <your Apple developer team id> (Xcode → Settings → Accounts)" >&2; exit 2; }
@@ -40,10 +46,12 @@ bash tools/ios/stage-node.sh
 (cd ios && xcodegen generate --quiet)
 echo "[ios] ios/CryptoAnarchy.xcodeproj"
 [ "$ONLY" = 1 ] && exit 0
-mkdir -p dist/ios
+mkdir -p dist/ios ios/build
+# xcodebuild's whole log in ios/build/xcodebuild.log; on a failure its errors are shown
+xb() { xcodebuild "$@" > ios/build/xcodebuild.log 2>&1 || { echo "[ios] xcodebuild failed (ios/build/xcodebuild.log):" >&2; grep -E '(error|fatal):' -A3 ios/build/xcodebuild.log | head -80 >&2; tail -n 25 ios/build/xcodebuild.log >&2; exit 1; }; tail -n 2 ios/build/xcodebuild.log; }
 if [ "$RELEASE" = 0 ]; then
-  xcodebuild -project ios/CryptoAnarchy.xcodeproj -scheme CryptoAnarchy -configuration Debug -sdk iphonesimulator \
-    -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build | tail -n 3
+  xb -project ios/CryptoAnarchy.xcodeproj -scheme CryptoAnarchy -configuration Debug -sdk iphonesimulator \
+    -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
   APP=ios/build/Build/Products/Debug-iphonesimulator/CryptoAnarchy.app
   rm -rf dist/ios/CryptoAnarchy-simulator.app && cp -R "$APP" dist/ios/CryptoAnarchy-simulator.app
   echo "[ios] dist/ios/CryptoAnarchy-simulator.app"
@@ -58,8 +66,8 @@ if [ "$RELEASE" = 0 ]; then
   fi
 else
   ARCHIVE=ios/build/CryptoAnarchy.xcarchive
-  xcodebuild -project ios/CryptoAnarchy.xcodeproj -scheme CryptoAnarchy -configuration Release -sdk iphoneos \
-    -archivePath "$ARCHIVE" -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" archive | tail -n 3
+  xb -project ios/CryptoAnarchy.xcodeproj -scheme CryptoAnarchy -configuration Release -sdk iphoneos \
+    -archivePath "$ARCHIVE" -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" archive
   cat > ios/build/ExportOptions.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -69,7 +77,7 @@ else
   <key>signingStyle</key><string>automatic</string>
 </dict></plist>
 PLIST
-  xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/export -allowProvisioningUpdates | tail -n 3
+  xb -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/export -allowProvisioningUpdates
   cp ios/build/export/*.ipa dist/ios/CryptoAnarchy.ipa
   echo "[ios] dist/ios/CryptoAnarchy.ipa ($EXPORT)"
 fi

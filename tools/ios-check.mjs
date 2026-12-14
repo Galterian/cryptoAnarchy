@@ -59,6 +59,13 @@ ok(/@main/.test(swift.AppDelegate) && /NodeService\.shared\.start\(\)/.test(swif
   ok(o.a === true && o.l === 'one' && o.rev === 1 && o.conflict && o.theirs === 'one' && o.next === 2, `a GSP document without git: kept on the device, the same conflict rule (${r.stdout?.trim() || r.stderr?.trim().slice(0, 200)})`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
+// 6. the GitHub macOS runner (.github/workflows/ios.yml): the definition repos are the published ones, then build and simulator
+{
+  const wf = read('.github/workflows/ios.yml'), rids = JSON.parse(read('tools/publish/rids.json'));
+  const pairs = [...wf.matchAll(/\b(Goods|Services|Projects|Infrastructure|Industry):(z\w+)/g)];
+  ok(pairs.length === 5 && pairs.every(([, r, id]) => rids[`cryptoAnarchy-${r}`] === `rad:${id}`) && /bash tools\/ios\/build\.sh/.test(wf) && /bash tools\/ios\/sim-test\.sh/.test(wf),
+    `the macOS runner: the 5 definition repos' RIDs as published (${pairs.length}), build.sh, then sim-test.sh`);
+}
 
 if (fails) { console.log(`${fails}/${checks} iOS checks FAILED`); process.exit(1); }
 console.log(`all iOS checks passed (${checks})`);
