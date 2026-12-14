@@ -15,8 +15,8 @@ concurrency:
 
 jobs:
   ios:
-    # macos-14 (Xcode 15.4, iOS 17 simulators): run #3 waited for a macos-15 runner that never came online (2026-12-15)
-    runs-on: macos-14
+    # macos-15: macos-14 is refused ("The configuration 'macos-14-arm64-us-default' is not supported", 2026-12-15)
+    runs-on: macos-15
     timeout-minutes: 45
     defaults: { run: { working-directory: cryptoAnarchy } }
     steps:
