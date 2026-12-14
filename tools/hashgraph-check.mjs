@@ -131,5 +131,18 @@ ok(hashgraphShare(node.state(), phone).own === before + 1, 'a new act of mine is
   ok(store.status().verified === s2.stored - 1, 'a changed event on the drive fails its signature');
 }
 
+// the views that name a GSP's people (the GSP, its chat, my GSPs): their shown names (user 2026-12-14: "profiles is not defined")
+{
+  const V = views(node), g = [...(S.gsps?.values() || [])][0];
+  const shownOf = (id) => profiles.get(id)?.display_name || profiles.get(id)?.handle;
+  if (!g) ok(false, 'the simulation has a GSP');
+  else {
+    let gv, ch, list, err = null;
+    try { gv = V.gsp(g.id, { as: g.by }); ch = V.chat({ as: g.by, thread: `gsp:${g.id}` }); list = V.gspList({ as: g.by }); } catch (e) { err = e.message; }
+    ok(!err && gv?.by_name === shownOf(g.by) && gv.people.every(p => p.name === (shownOf(p.id) || p.id.slice(0, 10))) && Array.isArray(ch?.messages) && Array.isArray(list),
+      `a GSP, its chat and my GSPs name their people (${err || gv?.by_name})`);
+  }
+}
+
 console.log(fails ? `${fails}/${checks} hashgraph checks FAILED` : `all hashgraph checks passed (${checks})`);
 process.exit(fails ? 1 : 0);

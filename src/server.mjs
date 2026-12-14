@@ -119,7 +119,7 @@ export function views(node) {
     const pools = [...new Set([pool, ...(S.pool_wishes?.keys() || []), ...[...S.holdings.values()].flatMap(h => [...h.owners.keys()].filter(o => o.startsWith('pool:')))])].sort();
     return { S, me, pool, pools, c: ledgerCatalog(node.catalog(), S) };
   };
-  const nameOf = (id) => st().shown(profiles.get(id)) || String(id).slice(0, 10);
+  const nameOf = (id) => shown(st().profiles.get(id)) || String(id).slice(0, 10);
   // where a GSP's branch lives: the data repo's checkout (a desktop; the demo's too, as demo-<id>); else this device's
   // Radicle storage (the phone's own node, chaosD6's way: it fetches the followed namespaces and writes its own); else
   // (the demo on a phone: nothing of the demo goes into the phone's namespace) the node's home
