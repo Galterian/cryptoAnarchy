@@ -12,6 +12,7 @@ import { loadCatalog } from '../../src/catalog.mjs';
 import { demoBranch, branchHead, linkConfig, DATA_REPOS } from '../../src/radicle-links.mjs';
 import { demoRecords } from '../publish/demo-publish.mjs';
 import { buildAppSnapshot } from './app-snapshot.mjs';
+import { archBody, archCss } from './arch-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, 'dist', 'firebase');
@@ -101,7 +102,7 @@ ${body}
 `;
 
 const REPOS = [
-  ['cryptoAnarchy', 'the core: the rules, the fold, the node, the matcher, the 8B assistant, the web and Godot clients, the Android app'],
+  ['cryptoAnarchy', 'the core: the rules, the fold, the node, the matcher, the 8B assistant, the web and Godot clients, the Android and iPhone apps'],
   ['cryptoAnarchy-HashGraph', 'the ledger: one branch per person (ledger/persons/&lt;id&gt;) and group, every act a signed, located event'],
   ['cryptoAnarchy-Profiles', 'who is who: persons/&lt;id&gt; and groups/&lt;slug&gt;, signed profiles, devices, homes'],
   ['cryptoAnarchy-Goods', 'definitions of Goods: food, raw materials, art, vehicles…'],
@@ -227,60 +228,8 @@ const rulesPage = page('cryptoAnarchy — the rules', `    <h1 class="page-title
       the critiques and their answers: <a href="${explorer(RIDS.cryptoAnarchy)}/tree/main/docs/SOLUTIONS.md">docs/SOLUTIONS.md</a>.</p>
 `);
 
-// ---- architecture (updated 2026-12-11: barter, stations, the device as a Radicle node, Doors, HashGraph pieces, 1.7B)
-const arch = page('cryptoAnarchy — architecture', `    <h1 class="page-title">Architecture</h1>
-    <p class="page-sub">No server owns the economy. Every node keeps the events, verifies their signatures and folds them into the same state;
-      the transports only carry events. Every device is a node of its own; the always-online node on OCI is one more peer: it seeds the repos
-      and hosts the gateways to the models.</p>
-
-    <h2 class="page-title lvl2" id="layers">Layers</h2>
-    <table class="ca-table"><thead><tr><th>layer</th><th>what</th><th>where</th></tr></thead><tbody>
-      <tr><td>Events</td><td>Every act is a signed, located event (<code>ca.event/1</code>: type, author, seq, self_parent, other_parent, at, loc, body, ed25519 sig), a HashGraph: each author's own chain plus links to the events it answers.</td><td><code>src/events.mjs</code></td></tr>
-      <tr><td>Fold</td><td>A pure, deterministic function from all events to the state: holdings, offers, trades, rings, packs, pools, stations, deliveries, ratings, proposals. No clock, no randomness, no network inside. Invariant: drift 0.</td><td><code>src/economy.mjs</code></td></tr>
-      <tr><td>Barter</td><td>Nothing is traded in any currency (<code>settlement: ${esc(T.settlement || 'barter')}</code>). Holdings are vouchers — goods, services, project effort, industry effort, infrastructure participation — bartered by offers and wishes, multi-party rings (up to ${T.ring_max_legs ?? 6} parties) and packs, or given. The golden Lion is only the measure, shown in small brackets. A barter must be within ±${T.barter_tolerance_pct ?? 15} %.</td><td><code>rules/economy.json</code></td></tr>
-      <tr><td>Stations</td><td>Shopping barter: at a station I give vouchers to a pool and take others from it, within ±${T.station_tolerance_pct ?? 10} %. Nothing moves until the station scans the signed QR; online barters are delivered by courier or by hand within ${T.delivery_days ?? 1}–${T.delivery_max_days ?? 7} days.</td><td><code>src/economy.mjs</code></td></tr>
-      <tr><td>Durable store</td><td>Radicle repos: the HashGraph (one branch per person), Profiles, and five data repos of definitions. Each node signs and pushes its own branches to its own Radicle node, which announces them.</td><td><a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">HashGraph</a></td></tr>
-      <tr><td>Live tiers</td><td>libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache: events arrive live before Radicle brings them, and each node's signed <b>Door</b> record (its Radicle addresses, 1 h) lets peers find each other.</td><td><code>src/live.mjs</code></td></tr>
-      <tr><td>Matching</td><td>The matcher (offers ↔ wishes, rings, packs). Two models only propose, and every proposal is validated against the ledger: the 8B (Qwen3-8B) plans projects and proposals; the 1.7B (Qwen3-1.7B) drafts my offer and my station swap — it picks the items, the node computes the units within the tolerance, or says what I wrote is OK as it is. Both show their steps live; local first, else the OCI gateway.</td><td><code>src/matcher.mjs</code>, <code>src/assistant.mjs</code>, <code>src/offer-draft.mjs</code></td></tr>
-      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, the Android app and the iOS app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
-    </tbody></table>
-
-    <h2 class="page-title lvl2" id="nodes">Nodes</h2>
-    <ul class="ca-list">
-      <li><b>Desktop node</b>: <code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch, the web UI on 127.0.0.1:7457, next to the stock Radicle node.</li>
-      <li><b>Phone node</b>: the Android app (<code>net.cryptoanarchy.app</code>, release-signed) runs the same node under nodejs-mobile and shows its web UI full screen, with its own in-app Radicle node (radicle-node 1.10, its NID is the person's key) and git. Built with Godot 4.5 and three plugins of its own (CaNode, CaWebView, CaRadicle). It tells you when a newer release is out.</li>
-      <li><b>iPhone node</b>: the iOS app (<code>net.cryptoanarchy.app</code>, <code>ios/</code>) runs the same node under nodejs-mobile's Node 18 in a WKWebView shell, with a native QR scanner. iOS runs no child processes, so it has no Radicle node or git of its own: it plays the demo on its own and keeps GSP documents on the device. Built on a Mac with <code>tools/ios/build.sh</code> (XcodeGen + Xcode).</li>
-      <li><b>Always-online node</b> (OCI): seeds the Radicle repos and gateways the 8B and the 1.7B; it is just a peer and has no authority over the state.</li>
-    </ul>
-
-    <h2 class="page-title lvl2" id="first">The first start (demo phase)</h2>
-    <p class="page-sub">A new install asks for a name (the rest is optional) and the region — the demo's regions are listed, or the location service picks the nearest.
-      The first free member of that region (not a station, not played by a human) becomes you under your name, topped up to ≈ 5,000 gL; where none is free, a new
-      member is made with a whole history of signed events: joined and vouched in by two neighbours, the monthly package, vouchers of their own, wishes, trades both
-      ways with ratings, a gift to the common pool, priorities and votes, ≈ 5,000 gL. The node does it as a job while a waiting screen follows its steps; the device
-      plays that person from then on. A desktop does the same with <code>tools/desktop/fresh-start.sh</code>.</p>
-
-    <h2 class="page-title lvl2" id="sync">How devices sync</h2>
-    <ol class="ca-list">
-      <li><b>Discovery only</b> goes over libp2p, Nostr and Gun: every node publishes its signed Door (<code>cryptoanarchy-door/1</code>), every 5 minutes.</li>
-      <li>On a Door the node connects to that peer's Radicle node, follows it, and fetches and announces each repo <b>node to node</b> — my other devices first, then the people of my piece, then the others.</li>
-      <li><b>Selective replication</b>: a node seeds only the namespaces it follows — its own, its partners' and the OCI seed's — not the whole network.</li>
-    </ol>
-
-    <h2 class="page-title lvl2" id="piece">My piece of the HashGraph</h2>
-    <p class="page-sub">The HashGraph is guaranteed by Radicle and by each person: each keeps their own events, the other side of their trades, the full history
-      of the vouchers they hold and their partners' voucher info. The node stores this piece as signed, verified events and refreshes it every 10 minutes;
-      the app shows how much of the region's HashGraph it holds.</p>
-
-    <h2 class="page-title lvl2" id="trace">Supply chains</h2>
-    <p class="page-sub">A product is made of vouchers: <code>produce</code> uses up actual holdings, so every voucher has its provenance tree down to the raw materials —
-      who made each part, where, when, the trips between, the value each step added. Bread ← flour ← wheat; a solar charger ← cell, battery, board, cable, housing ← silicon, lithium, copper, plastic, aluminium.</p>
-
-    <h2 class="page-title lvl2" id="repos">Repositories</h2>
-    <ul class="repo-list">
-${repoList}
-    </ul>
-`);
+// ---- architecture (user 2026-12-14: "much more colorized with diagrams and flows"): tools/firebase/arch-page.mjs
+const arch = page('cryptoAnarchy — architecture', archBody({ T, RIDS, explorer, esc, repoList }));
 
 // ---- the demo people (user 2026-12-09: "I want to be able to see demo-* wallets and profiles as a link"): each one's
 // signed profile, events and wallet (one wallet.json per data repo) on their demo-<name> branches, opened in the
@@ -386,6 +335,7 @@ fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
 const demoFile = (() => { try { return fs.readFileSync(path.join(ROOT, 'demo', 'demo-events.json'), 'utf8'); } catch { return null; } })();
 if (demoFile) fs.mkdirSync(path.join(OUT, 'crypto-anarchy', 'demo'), { recursive: true });
 const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ios.html': iosPage, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
+files['crypto-anarchy/ca.css'] += archCss;
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
 // the web app itself, read-only, on the demo ledger (user 2026-12-09: "see the demo-* users as readonly menus")
 if (demoPage) { const r = await buildAppSnapshot({ root: path.resolve(ROOT, '..'), out: path.join(OUT, 'crypto-anarchy', 'app'), log: (m) => console.log(m) }); console.log(`app snapshot: ${r.paths} answers in ${r.shards} shards, ${(r.bytes / 1e6).toFixed(1)} MB`); }
