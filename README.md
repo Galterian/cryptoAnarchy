@@ -41,6 +41,32 @@ The architecture is reused from chaosD6.
 Every peer is equal. The OCI node is just an always-online peer: it seeds, relays and holds the HashGraph for its
 location. The one difference from a phone is that it serves 8B requests through its gateway.
 
+## The first start (demo phase)
+
+Every new install (the phone's APK, a fresh desktop) starts on the demo HashGraph (`demo/demo-events.json`: 40
+simulated people in eight Bulgarian cities, keys from the demo's seed) and its **sandbox** (`demo/sandbox-events.json`):
+acts are signed events kept there, on top of the demo.
+
+```
+ welcome dialog / ca onboard ── name (required), region (the list, or the location service), the rest optional
+          │
+          ▼  src/onboard.mjs (a job: the waiting widget follows GET /api/onboard)
+   a free member in my region? ── yes ──► their profile signed again with my name; topped up to ≈ 5,000 gL
+          │ no                              (not a station, not played by a human, not taken)
+          ▼
+   a new member (key = sha256(seed:handle))
+     person_join · 2 neighbours vouch · the monthly package · own vouchers (+ attests) · wishes ·
+     trades both ways (+ ratings) · a gift to the pool · priorities · votes · gifts up to ≈ 5,000 gL
+          │
+          ▼
+   <home>/demo-claim.json: this node plays that person from then on
+```
+
+The demo people's signatures (vouches, gifts, answers to an offer) come from the node that hosts the demo (the phone on
+its own, or the desktop); a peer that syncs with a host (`--peer`) does not onboard. Each standalone install has its own
+sandbox, so two phones may take over the same person; the claims meet only where sandboxes are shared. Outside the
+demo the same dialog signs my profile. The stations are Sofia Station and Plovdiv Station.
+
 ## Run
 
 ```
@@ -56,20 +82,31 @@ node bin/ca.mjs tmj --out map.tmj           # the HashGraph map for Tiled / Godo
 node bin/ca.mjs sync                        # Radicle fetch + push my branches
 
 node bin/ca.mjs simulate --out demo/demo-events.json && node bin/ca.mjs serve --demo demo/demo-events.json
+node bin/ca.mjs onboard --demo demo/demo-events.json --name "Ivan Petrov" --region BG-22   # the first start, from a terminal
+```
+
+A fresh desktop (Linux, macOS, WSL): full clones of the eight repos, the Radicle node, your place in the demo, the node.
+It asks your name and location (the demo's regions are listed; Enter = Sofia, BG-22):
+
+```
+bash tools/desktop/fresh-start.sh [--dir ~/crypto-anarchy] [--name "…"] [--region BG-22] [--home <dir>] [--no-serve] [--publish]
+```
+
+```
 node tools/check-all.mjs                    # every oracle
 ```
 
 Zero dependencies (Node ≥ 18). The live tiers are optional: `npm install` the `optionalDependencies` for libp2p, Nostr and Gun.
-Godot client: [godot/README.md](godot/README.md).
+Godot client and the Android app: [godot/README.md](godot/README.md). The iOS app: [ios/README.md](ios/README.md) (built on a Mac: `bash tools/ios/build.sh --run`).
 
 ## Layout
 
 ```
 src/      canonical identity events economy barter assistant llm ratings catalog profiles hashgraph-store gitstore
-          stats tmj matcher node server live set-sync nostr-bus radicle jsonlogic
+          stats tmj matcher node server live set-sync nostr-bus radicle jsonlogic onboard (the first start)
 rules/    economy.json (versioned rules; trade.settlement = barter)
-tools/    *-check.mjs oracles, check-all, simulate, world, defs/ (data-repo checker, synced), repos/ (Profiles/HashGraph
+tools/    *-check.mjs oracles, check-all, simulate, world, desktop/fresh-start.sh (a fresh desktop), ios/ (the iOS build), demo-fetch.sh, defs/ (data-repo checker, synced), repos/ (Profiles/HashGraph
           tools, synced by repo-sync.mjs), seed-data.py
-web/      the local web UI          godot/   the Godot 4 client          infra/oci/   the always-online peer + 8B
+web/      the local web UI          godot/   the Godot 4 client, the Android app          ios/   the iOS app          infra/oci/   the always-online peer + 8B
 docs/     ECONOMY.md (paper → rules → code → oracle)   SOLUTIONS.md (every critique → mechanism)
 ```

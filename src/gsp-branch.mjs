@@ -7,7 +7,10 @@
 //   gsp.json { schema, id, kind, group, title, description, supply_chain: [{ what, units, from? }], prerequisites: [text],
 //              participants: [{ id, status }], rev, updated_by, updated_at }
 import { execFileSync } from 'node:child_process';
-import { ensureRepo, revParse, commitFiles } from './gitstore.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { ensureRepo, revParse, commitFiles, gitAvailable } from './gitstore.mjs';
 
 export const GSP_FILE = 'gsp.json';
 export const GSP_DOC = 'ca.gsp/1';
@@ -28,8 +31,15 @@ export function readDoc(dir, head) {
   const t = head ? git(dir, ['show', `${head}:${GSP_FILE}`]) : '';
   try { return t ? JSON.parse(t) : null; } catch { return null; }
 }
+// Without git (iOS: no child processes): <dir>/.gsp-docs/<branch>.json { head, doc }, the head a hash of the document —
+// kept on this device only, the same rule: saved over the head I opened, else a conflict
+let hasGit = null;
+const noGit = () => (hasGit ??= gitAvailable()) === false;
+const docFile = (dir, branch) => path.join(dir, '.gsp-docs', `${branch.replace(/[^A-Za-z0-9._-]+/g, '__')}.json`);
+const readFileDoc = (dir, branch) => { try { return JSON.parse(fs.readFileSync(docFile(dir, branch), 'utf8')); } catch { return null; } };
 /** { head, doc } of the GSP's branch now (head null: nothing pushed yet). */
 export function loadGsp(dir, branch) {
+  if (noGit()) { const f = readFileDoc(dir, branch); return { head: f?.head || null, doc: f?.doc || null, from: f ? 'this device' : null }; }
   const top = newestOf(dir, branch);
   return { head: top?.head || null, doc: top ? readDoc(dir, top.head) : null, from: top?.ref || null };
 }
@@ -53,6 +63,15 @@ export async function saveGspVia(bridge, { rid, storage, branch, doc, base = nul
  * transport (Radicle: rad sync --fetch / git push + announce); without them it stays local.
  */
 export function saveGsp(dir, branch, doc, { base = null, by = 'cryptoanarchy', at = new Date().toISOString(), fetch = null, publish = null } = {}) {
+  if (noGit()) {
+    const cur = readFileDoc(dir, branch);
+    if ((cur?.head || null) !== (base || null)) return { conflict: true, head: cur?.head || null, theirs: cur?.doc || null, mine: doc, from: 'this device' };
+    const next = { ...doc, schema: GSP_DOC, rev: (cur?.doc?.rev || 0) + 1, updated_by: by, updated_at: at };
+    const head = crypto.createHash('sha1').update(JSON.stringify(next)).digest('hex');
+    fs.mkdirSync(path.dirname(docFile(dir, branch)), { recursive: true });
+    fs.writeFileSync(docFile(dir, branch), JSON.stringify({ head, doc: next }));
+    return { head, doc: next, pushed: null, fetched: false, local: true };
+  }
   ensureRepo(dir);
   const fetched = fetch ? fetch(dir) : null;
   const top = newestOf(dir, branch);

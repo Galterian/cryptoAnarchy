@@ -1636,5 +1636,57 @@ for (const on of [true, false]) {
     `folding on = the full fold (${all.length - n0} events, ${S1.rejected.length} rejected); out of order, older or seen: null`);
 }
 
+// 44. How each trade went (user 2026-12-14: "In wallet -> my vouchers -> Trade add the type of trade (in person, courier, ...)")
+{
+  const { w, a, b, fold } = setup();
+  const honey = w.emit('boris', 'gsp_register', { def: G('good_honey_jar'), units: 10 }, { loc: SOF })._h;
+  const bread = w.emit('ana', 'gsp_register', { def: G('good_bread_loaf'), units: 20 }, { loc: SOF })._h;
+  const off = w.emit('ana', 'offer', { holding: bread, units: 8, per: 4, want: [{ def: G('good_honey_jar'), units: 1 }] });
+  const sent = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }], deliver: true }, { other_parent: off._h, loc: SOF });
+  const hand = w.emit('boris', 'accept', { offer: off._h, units: 4, give: [{ holding: honey, units: 1 }] }, { other_parent: off._h, loc: SOF });
+  const S = fold(), T = new Map(personView(S, b.id).trades.map(t => [t.id, t]));
+  ok(!why(S, sent) && !why(S, hand) && T.get(sent._h)?.how.join() === 'courier' && T.get(hand._h)?.how.join() === 'in_person' && T.get(hand._h).rateable,
+    `each trade says how it went: ${T.get(sent._h)?.how} · ${T.get(hand._h)?.how}`);
+}
+
+// 45. The first start (user 2026-12-14: "he will be asked to fill his name … and to allow the location service to get his
+//     region. If there is a match … the first name taken from BG-22 should be renamed to his. Skip Ana and Philip [the
+//     stations] … Otherwise a new user should be generated with his monthly package as vouchers + some other vouchers
+//     until he gets ~ 5,000.00 gL"; "generate the vouchers, trades, activities and all other relevant events to be a fully
+//     participant demo-user"): the stations and the people humans play are skipped; the claim outlives a restart; where
+//     nobody matches, a new member with a history of its own (joined, vouched, the package, own vouchers, wishes, gifts),
+//     all of it signed and valid
+{
+  const w = createWorld({ keySeed: 't45' }), NM = ['station', 'ana', 'boris', 'cveta', 'dimitar'];
+  const ids = NM.map(w.person), id = Object.fromEntries(NM.map((n, i) => [n, ids[i].id]));
+  const rules = JSON.parse(JSON.stringify(baseRules)), R45 = rules.versions.at(-1).data;
+  R45.start_pack.genesis = ids.map(x => x.id); R45.goods.attest_required = 0; R45.trade.settlement = 'barter';
+  for (const n of NM) w.emit(n, 'person_join', {}, { loc: SOF });
+  const stock = w.emit('station', 'gsp_register', { def: G('good_bread_loaf'), units: 5 }, { loc: SOF })._h;
+  w.emit('station', 'station_stock', { holding: stock, units: 5 }, { loc: SOF });
+  for (const [n, d, u] of [['boris', 'good_honey_jar', 20], ['cveta', 'good_bread_loaf', 40], ['dimitar', 'svc_haircut', 12], ['cveta', 'good_tomato_kg', 30]]) w.emit(n, 'gsp_register', { def: G(d), units: u }, { loc: SOF });
+  const profiles = NM.map((n, i) => newPerson(ids[i], { handle: n, display_name: n[0].toUpperCase() + n.slice(1), region: 'BG-22', home: { lat: SOF.lat + i * 0.001, lon: SOF.lon }, at: w.events[0].at }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-onb45-'));
+  const open = (home, players = [id.ana]) => { fs.mkdirSync(home, { recursive: true }); return openNode({ home, events: w.events, profiles, rules, keySeed: 't45', players, sandboxFile: path.join(dir, 'sb.json') }); };
+  const n1 = open(path.join(dir, 'a'));
+  const need = n1.needsOnboard(), steps = [], r1 = await n1.onboard({ name: 'Maria Test', lat: SOF.lat + 0.01, lon: SOF.lon + 0.01 }, { step: (t) => steps.push(t) });
+  let again = '';
+  try { await n1.onboard({ name: 'x' }); } catch (e) { again = e.status; }
+  const back = open(path.join(dir, 'a'));   // a restart (the sandbox not saved yet): the claim file has it
+  ok(need && r1.mode === 'claimed' && r1.id === id.boris && r1.was === 'Boris' && r1.region === 'BG-22' && again === 409 && !n1.needsOnboard()
+    && back.selfId() === id.boris && back.state().profiles.get(id.boris)?.display_name === 'Maria Test',
+    `the first member of my region, not a station nor a played person, becomes me (${r1.handle}, was ${r1.was}) — and stays after a restart`);
+  const n2 = open(path.join(dir, 'c'));
+  const r2 = await n2.onboard({ name: 'Carlos Ruiz', region: 'ES-M' }), S2 = n2.state().S;
+  const mine = n2.state().events.filter(e => e.author === r2.id || (e.type === 'vouch' && e.body.person === r2.id) || (e.type === 'give' && e.body.to === r2.id));
+  const got = personView(S2, r2.id);
+  ok(r2.mode === 'new' && !!S2.persons.get(r2.id)?.start_paid && r2.vouched >= 2 && r2.vouchers > 0 && got.holdings.length > 0 && r2.value > 0 && r2.value <= 500_000 * 1.05
+    && mine.every(e => !S2.rejected.some(x => x.hash === e._hash)) && invariant(S2).drift === 0 && n2.selfId() === r2.id && !mine.some(e => e.author === id.ana)
+    && n2.state().profiles.get(r2.id)?.display_name === 'Carlos Ruiz' && r2.counts.registered >= 1 && r2.counts.wishes >= 1 && steps.at(-1) === 'done'
+    && mine.some(e => e.type === 'gsp_register' && e.author === r2.id) && mine.some(e => e.type === 'wish'),
+    `nobody in the region: a new member (${r2.handle}), vouched by ${r2.vouched}, ${r2.vouchers} vouchers ≈ ${Math.round(r2.value / 100)} gL, ${JSON.stringify(r2.counts)}, all valid, none from the played person`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 if (fails) { console.log(`${fails}/${checks} chain checks FAILED`); process.exit(1); }
 console.log(`all chain checks passed (${checks})`);

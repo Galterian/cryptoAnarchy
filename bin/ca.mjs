@@ -27,6 +27,9 @@
 //   ca courier "cryptoanarchy:delivery:…" [--status picked_up|delivered]   be the courier / receiver
 //   ca voucher <holding> [--svg f.svg] [--json]   my signed voucher card as a QR code (terminal)   ca voucher --verify <uri>
 //   ca llm                                           where the 8B is and whether it answers
+//   ca onboard --demo <events.json> --name "…" [--region BG-22] [--loc lat,lon] [--born 1985] [--bio …]   the first start
+//            (src/onboard.mjs): a member of my region taken over, or a new one with its whole history ≈ 5,000 gL; this
+//            home plays it from then on. --regions: the demo's regions (members, free to take over, stations); --status
 //   ca simulate [--persons 40] [--days 120] [--out file] [--me --me-handle galt]   a demo HashGraph for the viewer (--me: this node joins it)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,7 +78,8 @@ async function main() {
     // does not answer for the demo people (--answers forces it; the host is the one without a peer)
     // the sandbox: kept in demo/sandbox-events.json and published to the demo-<name> branches (user 2026-12-10)
     //   --no-publish: keep it local; --fresh-sandbox: start over (the branches go back to the file with demo-publish --push)
-    const sandboxFile = has('no-sandbox-file') ? null : path.join(path.dirname(path.resolve(demo)), 'sandbox-events.json');
+    // CA_SANDBOX_FILE: somewhere writable when the demo sits in a read-only place (the iOS app's bundle)
+    const sandboxFile = has('no-sandbox-file') ? null : process.env.CA_SANDBOX_FILE || path.join(path.dirname(path.resolve(demo)), 'sandbox-events.json');
     if (sandboxFile && has('fresh-sandbox')) fs.rmSync(sandboxFile, { force: true });
     const caRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
     const { makeDemoPublisher, canPublishDemo } = await import('../src/demo-live.mjs');
@@ -89,6 +93,16 @@ async function main() {
   const V = views(node);
   switch (cmd) {
     case 'whoami': return console.log(node.identity.id);
+    case 'onboard': {
+      if (has('regions')) return out(node.demo ? node.regions() : []);
+      const me = node.selfId?.() || node.identity.id, prof = node.state().profiles.get(me);
+      if (has('status')) return out({ needed: node.needsOnboard(), id: me, name: prof?.display_name || prof?.handle || null, home: node.home });
+      const loc = parseLoc(flag('loc'));
+      const r = await node.onboard({ name: flag('name'), region: flag('region'), ...(loc ? { lat: loc.lat, lon: loc.lon } : {}),
+        ...(flag('born') ? { birth_year: Number(flag('born')) } : {}), ...(flag('bio') ? { bio: flag('bio') } : {}) }, { step: (t) => console.error(`  … ${t}`) });
+      node.flush?.();
+      return out(r);
+    }
     case 'profile': {
       const home = parseLoc(flag('home'));
       return out(node.saveMyProfile({ handle: flag('handle', node.myProfile()?.handle), ...(flag('region') ? { region: flag('region') } : {}), ...(home ? { home: { lat: home.lat, lon: home.lon } } : {}), ...(flag('bio') ? { bio: flag('bio') } : {}), ...(flag('name') ? { display_name: flag('name') } : {}),

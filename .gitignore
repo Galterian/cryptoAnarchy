@@ -17,3 +17,9 @@ godot/android/radicle-node/git-src/
 godot/android/plugins/ca_radicle/build/*
 godot/android/plugins/ca_radicle*
 
+# iOS (tools/ios/build.sh): the staged node, NodeMobile.xcframework, XcodeGen's project, the build
+ios/nodejs-project/
+ios/Frameworks/
+ios/CryptoAnarchy.xcodeproj/
+ios/CryptoAnarchy/Info.plist
+ios/build/

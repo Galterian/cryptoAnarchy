@@ -1,6 +1,6 @@
 {
  "name": "cryptoanarchy",
- "version": "0.13.0",
+ "version": "0.15.0",
  "description": "golden Lion economy on a decentralised HashGraph: Radicle + libp2p gossip + Nostr + GunDB, TMJ map export",
  "type": "module",
  "private": true,

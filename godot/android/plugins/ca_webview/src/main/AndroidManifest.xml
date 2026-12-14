@@ -4,4 +4,8 @@
     <!-- The page's QR scanner (getUserMedia), asked for when a scan starts. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- The first start asks where the phone is (navigator.geolocation): the region of the member it takes over. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
 </manifest>

@@ -13,7 +13,7 @@
   <div class="brand"><img class="lion-coin" src="favicon.svg" alt=""> crypto<b>Anarchy</b></div>
   <nav id="tabs">
     <a href="#wallet">Wallet</a>
-    <a href="#market">Market</a>
+    <a href="#market">Trade</a>
     <a href="#barter">Station</a>
     <a href="#projects" title="New Goods, Service or Projects">New GSP <span id="gspBadge" class="navbadge hidden"></span></a>
     <a href="#governance">Governance</a>
@@ -57,19 +57,12 @@
       <div class="vsubnote muted small" data-for="lots">oldest first; spent first</div>
     </div>
     <details data-sec="Package" class="panel fold pk"><summary><b>Monthly package</b> <span class="muted small">— voted by governance: goods and services from the common pool, infrastructure hours I owe</span></summary><div id="package"></div></details>
-    <details data-sec="Offers" class="panel fold"><summary><b>My open offers</b> <span id="myOffersCount" class="muted small"></span></summary><div id="myOffers"></div></details>
     <!-- my profile and my ratings in one place (user 2026-12-09); the name in the header opens it -->
     <details data-sec="Profile" class="panel fold" id="profilePanel"><summary><b>My profile &amp; ratings</b> <span id="profSum" class="small"></span></summary>
       <div class="prof2"><div><div id="profileEdit"></div></div><div><h4>Ratings</h4><div id="ratings"></div></div></div>
     </details>
-    <details data-sec="Scan" class="panel fold"><summary><b>Scan</b> <span class="muted small">— a voucher, swap, pick-up or delivery QR</span></summary>
-      <div class="muted small">a voucher QR: check it · a swap or pick-up QR: this node is the station · a delivery QR: this node is the courier or the receiver</div>
-      <textarea id="scanText" rows="3" placeholder="cryptoanarchy:voucher:{…}  ·  cryptoanarchy:swap:{…}  ·  cryptoanarchy:pickup:{…}  ·  cryptoanarchy:delivery:{…}" style="width:100%"></textarea>
-      <div class="row"><button id="scanCheck">Check</button> <button id="scanCam" class="hidden">Scan with camera</button> <span id="scanResult" class="small"></span></div>
-      <video id="scanVideo" class="hidden" playsinline muted style="width:100%;max-height:260px"></video>
-    </details>
-    <div data-sec="Act" class="actHost" data-acthome="wallet"><div class="panel" id="actPanel">
-      <h3 id="actTitle">Act</h3>
+    <div data-sec="Wish/Expendable" class="actHost" data-acthome="wallet"><div class="panel" id="actPanel">
+      <h3 id="actTitle">Wish/Expendable</h3>
       <div id="actTags" class="chips acttags"></div>
       <form id="actForm" autocomplete="off">
         <select id="actType" class="hidden" aria-label="act"></select>
@@ -106,17 +99,17 @@
   <section id="tab-market" class="tab">
     <div data-sec="Suggestions" class="panel"><div class="row"><h3 style="margin:0">Suggestions <span class="muted small">(offers that meet my wishes)</span></h3> <button type="button" id="wishBtn" class="small" style="margin-left:auto">+ wish</button></div><div id="suggestions"></div></div>
     <details data-sec="For my vouchers" class="panel fold" open><summary><b>For my vouchers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
-    <details data-sec="Whole market" id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers, market values and their trend, wishes</span></summary>
+    <details data-sec="Whole market" id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers and wishes</span></summary>
     <div class="row">
       <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
       <span id="offerCount" class="muted small"></span>
     </div>
-    <div class="grid2 wide-left">
-      <div class="panel"><h3>Open offers</h3><div id="offers" class="scroll"></div></div>
-      <div class="panel"><h3>Market values <span class="muted small">(monthly reprice)</span></h3><div id="values" class="scroll"></div></div>
-    </div>
+    <div class="panel"><h3>Open offers</h3><div id="offers" class="scroll"></div></div>
     <div class="panel"><h3>Wishes</h3><div id="wishes" class="scroll short"></div></div>
     </details>
+    <div data-sec="Market Trend" class="panel"><h3>Market values <span class="muted small">— each kind's measure, its reference and its trend (monthly reprice)</span></h3><div id="values" class="scroll"></div></div>
+    <!-- my open offers, moved here from the Wallet (user 2026-12-14: "Mov Wallet My open offers into Trade and put a Offers bellow") -->
+    <details data-sec="Offers" class="panel fold"><summary><b>My open offers</b> <span id="myOffersCount" class="muted small"></span></summary><div id="myOffers"></div></details>
     <div class="actHost" data-acthome="market"></div>
   </section>
 
@@ -184,26 +177,28 @@
 
   <section id="tab-projects" class="tab">
     <div id="projCards" class="cards compact"></div>
-    <div data-sec="New for me" id="gspInbox" class="panel"><h3>New for me <span id="gspInboxCount" class="flag red"></span> <span class="muted small">— invitations to GSPs and unread chats</span></h3>
+    <!-- user 2026-12-14: "Rename the New for me to Notifications. Move there the My GSP bellow as GSP; New Goods → Goods,
+         New Services → Services, New Project → Projects; under the Projects the current Projects, all expanded" -->
+    <div data-sec="Notifications" id="gspInbox" class="panel"><h3>Notifications <span id="gspInboxCount" class="flag red"></span> <span class="muted small">— invitations to GSPs and unread chats</span></h3>
       <div id="gspInboxList"></div>
       <div class="row small">✉ write to <select id="gspDmTo"></select> <button type="button" class="small" id="gspDmGo">open</button>
         <span class="muted">· who may write to me: rating ≥</span> <input id="gspFRating" size="3" inputmode="numeric" placeholder="any"> <span class="muted">and in ≥</span> <input id="gspFGsps" size="2" inputmode="numeric" placeholder="0"> <span class="muted">GSPs</span> <button type="button" class="small" id="gspFSave">save</button> <span id="gspFOut" class="small"></span></div>
     </div>
-    <details data-sec="My GSPs" id="gspPanel" class="panel" open><summary><b>My GSPs</b> <span id="gspCount" class="muted small"></span> <span class="muted small">— made together: invite people (pending), prepare it on its branch, chat, open it, start it, save it as a template</span></summary>
+    <details data-sec="Notifications" id="gspPanel" class="panel" open><summary><b>GSP</b> <span id="gspCount" class="muted small"></span> <span class="muted small">— made together: invite people (pending), prepare it on its branch, chat, open it, start it, save it as a template</span></summary>
       <div id="gspList"></div>
       <h4>A project as a GSP</h4>
       <div class="row small"><input id="gspPrjTitle" placeholder="title, e.g. School garden" maxlength="80"> <select id="gspPrjGroup" aria-label="its direction" title="its Industry direction: its branch is cryptoAnarchy-Projects/&lt;group&gt;/&lt;direction&gt;/&lt;id&gt;"></select> <select id="gspPrjTpl"></select></div>
       <div class="row"><textarea id="gspPrjText" rows="2" maxlength="2000" placeholder="what it is about"></textarea></div>
       <div class="row"><button type="button" id="gspPrjGo">Create the project GSP</button> <span id="gspPrjOut" class="small"></span></div>
     </details>
-    <details data-sec="New Goods" id="newGood" class="panel"><summary><b>New Goods</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, weight, size and how long it is good, then you make it from your vouchers</span></summary><div id="ngForm" data-gsp="good"></div></details>
-    <details data-sec="New Service" id="newSvc" class="panel"><summary><b>New Service</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, how long it takes and where, then you register the units you offer</span></summary><div id="nsForm" data-gsp="service"></div></details>
-    <details data-sec="New Project" id="newProj" class="panel"><summary><b>New Project</b> <span class="muted small">— describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
+    <details data-sec="Goods" id="newGood" class="panel"><summary><b>Goods</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, weight, size and how long it is good, then you make it from your vouchers</span></summary><div id="ngForm" data-gsp="good"></div></details>
+    <details data-sec="Services" id="newSvc" class="panel"><summary><b>Services</b> <span class="muted small">— its group, a title and what it is, the machines it needs (the global pool sponsors them); the 8B gives its gL reference, how long it takes and where, then you register the units you offer</span></summary><div id="nsForm" data-gsp="service"></div></details>
+    <details data-sec="Projects" id="newProj" class="panel" open><summary><b>Projects</b> <span class="muted small">— a new one: describe it; the 8B drafts the plan (shares, what each backer brings, the steps), you check it and start it</span></summary>
       <textarea id="npIdea" rows="3" placeholder="What do you want to make happen? e.g. a vegetable garden at our school, bicycles for the neighbourhood, solar panels on the community hall …"></textarea>
       <div class="row"><button id="npPlan">Plan it with the 8B</button> <button id="npTpl" class="ghost" title="without the 8B: the project template that fits, work hours worth a share">from a template</button> <span id="npOut" class="small muted"></span></div>
       <div id="npForm"></div>
     </details>
-    <div data-sec="Projects" class="panel"><h3>Projects <span class="muted small">backers bring materials and their own work hours; open a project's supply chain to see its plan, every part, hour and hop</span></h3><div id="projects"></div></div>
+    <div data-sec="Projects" class="panel"><h3>Current projects <span class="muted small">backers bring materials and their own work hours; open a project's supply chain to see its plan, every part, hour and hop</span></h3><div id="projects"></div></div>
   </section>
 
   <section id="tab-governance" class="tab">

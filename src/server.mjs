@@ -16,6 +16,9 @@
 //   POST /api/demo/advance { days | to: 'next_month' }   demo: let time pass (month close → the monthly package)
 //   GET  /api/network            ledger branches / namespaces the peer reads, profile problems
 //   POST /api/act      { type, body, other_parent?, loc?, author? }   sign + append my next event
+//   POST /api/onboard  { name, region?, lat?, lon?, birth_year?, gender?, bio?, interests?, expertise? }  the first start (src/onboard.mjs),
+//                      a job: demo → a member of my region taken over, or a new one with its whole history ≈ 5,000 gL; else my profile
+//   GET  /api/onboard  { needed, job: { running, steps, result, error }, regions }
 //   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups, birth_year, gender, interests, expertise }
 //   POST /api/offer-draft { holding, units?, text?, no_llm? }   the 1.7B picks what to ask for my voucher; the units are made fair here
 //   POST /api/proposal-draft { text?, no_llm? }   the 8B analyses the market and people's needs and drafts a governance
@@ -116,7 +119,7 @@ export function views(node) {
     const pools = [...new Set([pool, ...(S.pool_wishes?.keys() || []), ...[...S.holdings.values()].flatMap(h => [...h.owners.keys()].filter(o => o.startsWith('pool:')))])].sort();
     return { S, me, pool, pools, c: ledgerCatalog(node.catalog(), S) };
   };
-  const nameOf = (id) => st().profiles.get(id)?.handle || String(id).slice(0, 10);
+  const nameOf = (id) => st().shown(profiles.get(id)) || String(id).slice(0, 10);
   // where a GSP's branch lives: the data repo's checkout (a desktop; the demo's too, as demo-<id>); else this device's
   // Radicle storage (the phone's own node, chaosD6's way: it fetches the followed namespaces and writes its own); else
   // (the demo on a phone: nothing of the demo goes into the phone's namespace) the node's home
@@ -159,7 +162,7 @@ export function views(node) {
     me() {
       const { S, events, profiles } = st();
       const me = node.selfId?.() || node.identity.id;
-      return { id: me, node_id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, host: node.demo ? !!node.answers : undefined, players: node.players, profile: me === node.identity.id ? node.myProfile() : profiles.get(me) || null, wallet: plain(personView(S, me)), suggestions: suggestions(S, me, { where: whereIs(events, profiles) }), rules: S.rules,
+      return { id: me, node_id: node.identity.id, demo: !!node.demo, can_play: !!node.canPlay, onboard: !!node.needsOnboard?.(), claim: node.claim?.() ? (({ profile, ...c }) => c)(node.claim()) : null, host: node.demo ? !!node.answers : undefined, players: node.players, profile: me === node.identity.id ? node.myProfile() : profiles.get(me) || null, wallet: plain(personView(S, me)), suggestions: suggestions(S, me, { where: whereIs(events, profiles) }), rules: S.rules,
         // the community obligations that suit my profile (expertise, interests, age)
         suited_obligations: suitedObligations({ profile: me === node.identity.id ? node.myProfile() : profiles.get(me), catalog: node.catalog(), year: S.as_of ? new Date(S.as_of).getUTCFullYear() : new Date().getUTCFullYear() }) };
     },
@@ -179,7 +182,7 @@ export function views(node) {
     person(id) { return plain(personView(st().S, id)); },
     market() {
       const { S, profiles } = st();
-      const name = (id) => profiles.get(id)?.handle || profiles.get(id)?.name || id.slice(0, 12);
+      const name = (id) => shown(profiles.get(id)) || profiles.get(id)?.name || id.slice(0, 12);
       return plain({
         offers: [...S.offers.values()].filter(o => o.open && o.expires_at >= S.as_of).map(o => ({ ...o, seller_name: name(o.seller), title: S.holdings.get(o.holding)?.title, value: S.market.get(o.def)?.value, made_of: S.holdings.get(o.holding)?.made_from?.length || 0, project: S.holdings.get(o.holding)?.gsp === 'promise' })),
         values: [...S.market.values()].map(m => ({ id: m.id, gsp: m.gsp, value: m.value })),
@@ -385,10 +388,10 @@ export function views(node) {
       const id = q.for || node.selfId?.() || node.identity.id, share = hashgraphShare({ S, events, profiles }, id);
       const region = q.region || share.region;
       const people = [...S.persons.keys()].filter(p => (S.persons.get(p)?.region || profiles.get(p)?.region || 'global') === region)
-        .map(p => ({ id: p, name: profiles.get(p)?.handle || p.slice(0, 12), ...hashgraphShare({ S, events, profiles }, p) })).sort((a, b) => b.pct - a.pct);
+        .map(p => ({ id: p, name: shown(profiles.get(p)) || p.slice(0, 12), ...hashgraphShare({ S, events, profiles }, p) })).sort((a, b) => b.pct - a.pct);
       // what this node really keeps on its drive (src/hashgraph-piece.mjs, ca serve): only for its own person
       const piece = node.piece && id === (node.selfId?.() || node.identity.id) ? { ...node.piece.status(), radicle_node: node.radicle?.status() || null } : null;
-      const names = (x) => profiles.get(x)?.handle || String(x).slice(0, 10);
+      const names = (x) => shown(profiles.get(x)) || String(x).slice(0, 10);
       const graph = pieceGraph({ S, events, profiles }, id, { limit: Math.min(Number(q.graph) || 160, 600), names, catalog: node.catalog() });
       const wallets = voucherBoxes({ S, events, profiles }, id, { catalog: node.catalog(), names });
       return plain({ for: id, share, region, people, piece, graph, wallets });
@@ -396,23 +399,23 @@ export function views(node) {
     /** a person's vouchers with activity in a month (the HashGraph tab's modals) */
     hashgraphVouchers(q = {}) {
       const { S, events, profiles } = st();
-      const names = (x) => profiles.get(x)?.handle || (String(x).startsWith('pool:') ? x : String(x).slice(0, 10));
+      const names = (x) => shown(profiles.get(x)) || (String(x).startsWith('pool:') ? x : String(x).slice(0, 10));
       if (q.event) return plain(eventVouchers({ S, events, profiles }, String(q.event), { catalog: node.catalog(), names }));
       const who = q.who || node.selfId?.() || node.identity.id;
-      return plain(voucherActivity({ S, events, profiles }, who, { month: q.month || null, catalog: node.catalog(), names: (x) => profiles.get(x)?.handle || String(x).slice(0, 10) }));
+      return plain(voucherActivity({ S, events, profiles }, who, { month: q.month || null, catalog: node.catalog(), names: (x) => shown(profiles.get(x)) || String(x).slice(0, 10) }));
     },
     map() {
       const { S, events, profiles } = st();
       const pts = points(events, S);
       const where = whereIs(events, profiles);
-      return plain({ points: pts, flows: flows(events, S, profiles), grid: grid(pts), persons: [...where].map(([id, w]) => ({ id, name: profiles.get(id)?.handle || id.slice(0, 12), ...w, balance: personView(S, id).balance })) });
+      return plain({ points: pts, flows: flows(events, S, profiles), grid: grid(pts), persons: [...where].map(([id, w]) => ({ id, name: shown(profiles.get(id)) || id.slice(0, 12), ...w, balance: personView(S, id).balance })) });
     },
     tmj(q) { const { S, events, profiles } = st(); return toTmj({ S, events, profiles }, { ppd: Number(q.ppd) || 2000 }); },
     histogram(q) { const { S, events } = st(); return histogram(events, S, { by: q.by || 'day', author: q.author || undefined }); },
     barter(q) {
       const { S, events, profiles } = st();
       const where = whereIs(events, profiles);
-      const name = (id) => profiles.get(id)?.handle || id.slice(0, 12);
+      const name = (id) => shown(profiles.get(id)) || id.slice(0, 12);
       const rings = findRings(S, { focus: q.for || null, where, maxKm: Number(q.maxKm) || Infinity, limit: Math.min(Number(q.limit) || 20, 100) });
       const packs = findPacks(S, { focus: q.for || null, limit: Math.min(Number(q.limit) || 20, 100) });
       return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: rings.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
@@ -441,7 +444,7 @@ export function views(node) {
       const { S, profiles } = st();
       const r = verifyCard(b.uri ?? b.card ?? '', S);
       const by = r.card?.by;
-      return plain({ ...r, by_name: by ? profiles.get(by)?.handle || null : null, mine: by === node.identity.id });
+      return plain({ ...r, by_name: by ? shown(profiles.get(by)) || null : null, mine: by === node.identity.id });
     },
     swapPreview(b) {
       const r = node.preview('swap', swapBody(b));
@@ -458,7 +461,7 @@ export function views(node) {
       const t = provenanceTree(S, holding, { depth: Math.min(Number(q.depth) || 12, 30) });
       if (!t) throw Object.assign(new Error(`no such voucher ${holding}`), { status: 404 });
       const byHash = new Map(events.map(e => [e._hash, e]));
-      const name = (id) => (id ? profiles.get(id)?.handle || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
+      const name = (id) => (id ? shown(profiles.get(id)) || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
       const rid = RIDS['cryptoAnarchy-HashGraph'] || null;
       const deco = (n) => { const h = S.holdings.get(n.holding), kind = h && repoKind(h);
         return { ...n, issuer_name: name(n.issuer),
@@ -483,7 +486,7 @@ export function views(node) {
       const { S, profiles } = st();
       const t = voucherTrace(S, holding);
       if (!t) throw Object.assign(new Error(`no such voucher ${holding}`), { status: 404 });
-      const name = (id) => (id ? profiles.get(id)?.handle || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
+      const name = (id) => (id ? shown(profiles.get(id)) || (id.startsWith('pool:') ? id : id.slice(0, 12)) : null);
       return plain({ ...t, steps: t.steps.map(s => ({ ...s, names: Object.fromEntries(['by', 'from', 'to', 'station', 'provider'].filter(k => s[k]).map(k => [k, name(s[k])])) })),
         stocked_at: t.stocked_at.map(x => ({ ...x, name: name(x.station) })) });
     },
@@ -504,7 +507,7 @@ export function views(node) {
       const { S, profiles } = st();
       const v = verifyDelivery(b.uri ?? '', S);
       const c = v.card;
-      const name = (id) => (id ? profiles.get(id)?.handle || id.slice(0, 12) : null);
+      const name = (id) => (id ? shown(profiles.get(id)) || id.slice(0, 12) : null);
       const base = { ...v, names: c ? { from: name(c.from), to: c.to ? name(c.to) : 'any station' } : {}, me: node.identity.id };
       if (!v.signature || !v.ledger?.found || !b.status) return plain(base);
       const r = node.act('courier', { delivery: c.delivery, status: b.status, ...(b.note ? { note: b.note } : {}) }, { loc: b.loc });
@@ -530,7 +533,7 @@ export function views(node) {
       const h = eventHash(e);
       const { profiles } = st();
       const station = e.body.station;
-      const by = { id: e.author, name: profiles.get(e.author)?.handle || null };
+      const by = { id: e.author, name: shown(profiles.get(e.author)) || null };
       const kind = e.type;
       if (station !== 'any' && station !== node.identity.id) return { ok: false, by, kind, why: station ? `this ${kind === 'swap' ? 'swap' : 'pick-up'} waits for station ${String(station).slice(0, 12)}…, not this one` : 'this swap runs at once (no station): nothing to do here' };
       if (!node.demo) { node.ingest(e); node.live?.()?.publish?.(e); }
@@ -563,7 +566,7 @@ export function views(node) {
     packDraft(b) {
       const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
       const r = packWith(S, { me, give: Array.isArray(b.give) ? b.give.slice(0, 16) : [], want: Array.isArray(b.want) ? b.want.slice(0, 16) : [], with: b.with ? String(b.with) : null });
-      return plain(r.problems ? r : { ...r, name: profiles.get(r.with)?.handle || r.with.slice(0, 12) });
+      return plain(r.problems ? r : { ...r, name: shown(profiles.get(r.with)) || r.with.slice(0, 12) });
     },
     async swapDraft(b, onText = null) {
       const { S, catalog } = st();
@@ -605,7 +608,7 @@ export function views(node) {
     choices(q) {
       const { S, events, profiles } = st();
       const me = q.as || node.selfId?.() || node.identity.id, defN = new Map(node.catalog().list().map(d => [d.id, d.name]));
-      const name = (id) => (!id ? '—' : id.startsWith('pool:') ? id : profiles.get(id)?.display_name || profiles.get(id)?.handle || id.slice(0, 10));
+      const name = (id) => (!id ? '—' : id.startsWith('pool:') ? id : profiles.get(id)?.display_name || shown(profiles.get(id)) || id.slice(0, 10));
       const hname = (hid) => { const h = S.holdings.get(hid); return h ? (h.title || defN.get(h.def.id) || h.def.id) : hid.slice(0, 8); };
       const wants = (o) => (o.want?.length ? o.want.map(w => `${w.units}× ${defN.get(w.def.id || w.def) || w.def.id || w.def}`).join(' + ') : o.price === 0 ? 'gift' : '');
       const live = (o) => o.open && o.expires_at >= S.as_of;
@@ -656,6 +659,8 @@ export function views(node) {
 
 // Where an event lives in Radicle: the HashGraph repo, its author's ledger branch, the one file it was written to.
 // the event file on its author's own branch (demo-<name> in the demo), with explorer and single-branch clone links
+/** The name shown for a person: the display name, else the handle (branches keep the handle). */
+const shown = (p) => p?.display_name || p?.handle;
 const radicleRef = (e, rid, profiles, demo, dir) => radicleLinks({ rid, branch: authorBranch(e.author, { demo, handle: profiles?.get(e.author)?.handle }), path: eventPath(e, e._hash), dir })
   || { rid, branch: authorBranch(e.author), path: eventPath(e, e._hash) };
 let RIDS = {};
@@ -681,13 +686,14 @@ let latestSeen = { at: 0, v: null };
 async function appVersion() {
   const read = (f) => { try { return JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8')); } catch { return null; } };
   const build = read('../build.json'), pkg = read('../package.json');
-  const mine = { name: build?.name || pkg?.version || null, code: build?.code ?? null, mode: build?.mode || null, app: !!build };
+  const mine = { name: build?.name || pkg?.version || null, code: build?.code ?? null, mode: build?.mode || null, app: !!build, platform: build?.platform || null };
   if (Date.now() - latestSeen.at > 600_000) {
     latestSeen.at = Date.now();
     try { const r = await fetch(UPDATE_URL, { signal: AbortSignal.timeout(5000) }); if (r.ok) latestSeen.v = await r.json(); } catch { /* offline */ }
   }
   const latest = latestSeen.v && Number.isInteger(latestSeen.v.code) ? latestSeen.v : null;
-  return { ...mine, latest, update: !!(mine.app && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, UPDATE_URL).href : null };
+  // the published version is the APK's: iOS is told nothing
+  return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, UPDATE_URL).href : null };
 }
 
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {
@@ -710,6 +716,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       const p = url.pathname;
       if (req.method === 'GET') {
         if (p === '/api/version') return send(200, await appVersion());
+        if (p === '/api/onboard') return send(200, plain({ needed: !!node.needsOnboard?.(), job: node.onboardJob?.() || null, regions: node.demo ? node.regions() : [] }));
         if (p === '/api/me') return send(200, V.me());
         if (p === '/api/state') return send(200, V.state());
         if (p.startsWith('/api/person/')) return send(200, V.person(decodeURIComponent(p.slice(12))));
@@ -777,6 +784,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/act' && String(b.type) === 'swap' && noStation(b.body)) return send(200, { applied: false, why: NO_STATION });
         if (p === '/api/act' && String(b.type) === 'gsp_create') b.body = V.directionFor(b.body);
         if (p === '/api/act') return send(200, node.act(String(b.type), b.body || {}, { other_parent: b.other_parent, loc: b.loc, author: b.author }));
+        if (p === '/api/onboard') { const { as: _as, ...f } = b; return send(200, plain(node.startOnboard(f))); }   // the job: GET /api/onboard follows it
         if (p === '/api/profile') { const { as: _as, ...patch } = b; return send(200, node.saveMyProfile(patch)); }
         if (p === '/api/assistant') return send(200, await V.assistant(b));
         if (p === '/api/offer-draft') return streamed(b, (onText) => V.offerDraft(b, onText));
@@ -802,6 +810,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/swap') return send(200, V.swap(b));
         if (p === '/api/station/scan') return send(200, V.stationScan(b));
         if (p === '/api/hashgraph/piece') { if (!node.piece) return send(404, { error: 'this node keeps no HashGraph piece (ca serve keeps one)' }); node.piece.update({ force: true }); return send(200, plain(await node.piece.syncRadicle())); }
+        if (p === '/api/sandbox/accept-delivery') { if (!node.demo || !node.canPlay) return send(403, { error: 'only in the demo sandbox' }); return send(200, plain(node.acceptDelivery(String(b.id || '')))); }
         if (p === '/api/sandbox/scan-done') { if (!node.demo || !node.canPlay) return send(403, { error: 'only in the demo sandbox' }); const r = node.scanDone(String(b.hash || '')); return send(200, { ...r, ...plain(swapView(node.state().S, String(b.hash || ''))) }); }
         if (p === '/api/redeem') return send(200, V.redeem(b));
         if (p === '/api/pickup') return send(200, V.pickup(b));
@@ -817,6 +826,10 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
   // request mid-answer ("Failed to fetch", user 2026-12-09) — allow 35 minutes
   server.requestTimeout = 35 * 60_000;
   server.timeout = 0;
+  // a fold blocks the loop for seconds (the first one, a big refold): the 5 s keep-alive default then closed the idle
+  // sockets the browser had already sent its next requests on (net::ERR_FAILED, the app never booted) — keep them longer
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 121_000;
   server.listen(port, host);
   return server;
 }

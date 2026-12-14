@@ -662,3 +662,55 @@ dialog.hgmodal::backdrop { background: #000a; }
 .gsprow input[data-c=what] { flex: 1; }
 .gspmine { white-space: pre-wrap; border-left: 3px solid #d9534f; padding: 4px 8px; }
 .linkish { background: none; border: none; padding: 0 2px; cursor: pointer; }
+
+/* ---- the buttons with their icons and a finer look (user 2026-12-14: "Make all the buttons style with icons. Beautify the
+   UI, but do not make it less compact"): the same sizes, an icon in front, a soft top light, a glow of the section's
+   colour on hover, a clear focus ring */
+button:has(> .b-ic) { display: inline-flex; align-items: center; justify-content: center; gap: 5px; vertical-align: middle; }
+button .b-ic { width: 1.15em; height: 1.15em; vertical-align: 0; stroke-width: 2; opacity: .9; margin-left: -1px; }
+button.b-only { gap: 0; }
+button.b-only .b-ic { margin: 0; }
+button:not(.small):not(.ghost):not(.chip):not(.testbtn):not(.witem):not(.wplus):not(.psym):not(.scrollhint) { box-shadow: inset 0 1px 0 #ffffff14, 0 1px 2px #0006; }
+button:not(.testbtn):not(.witem):not(.psym):not(.scrollhint):hover { border-color: color-mix(in srgb, var(--sec, var(--accent)) 75%, transparent); box-shadow: inset 0 1px 0 #ffffff1a, 0 0 0 1px color-mix(in srgb, var(--sec, var(--accent)) 25%, transparent), 0 2px 8px color-mix(in srgb, var(--sec, var(--accent)) 18%, transparent); }
+button:hover .b-ic { opacity: 1; color: color-mix(in srgb, var(--sec, var(--accent)) 45%, #fff); }
+button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--page), 0 0 0 4px color-mix(in srgb, var(--sec, var(--accent)) 70%, transparent); }
+button:disabled { opacity: .45; cursor: not-allowed; filter: saturate(.4); }
+button.small { gap: 4px; }
+button.small .b-ic { width: 1.05em; height: 1.05em; }
+.chip.pick .b-ic, .subtabs button .b-ic { width: 1em; height: 1em; opacity: .75; }
+.chip.pick.on .b-ic, .subtabs button.on .b-ic { opacity: 1; color: #fff; }
+button.ghost .b-ic { opacity: .7; }
+/* the bars that run off the screen: an arrow on the side with more */
+.scrollhint { display: none; position: sticky; z-index: 3; flex: 0 0 26px; width: 26px; align-self: stretch; align-items: center; justify-content: center; padding: 0 !important; margin: 0; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; color: var(--sec, var(--gold)); cursor: pointer; min-height: 0 !important; }
+.scrollhint .ic { width: 20px; height: 20px; stroke-width: 2.6; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--sec, var(--gold)) 60%, transparent)); }
+.scrollhint.left { left: 0; margin-right: -26px !important; background: linear-gradient(90deg, var(--hintbg, var(--page)) 45%, transparent) !important; }
+.scrollhint.right { right: 0; margin-left: -26px !important; background: linear-gradient(270deg, var(--hintbg, var(--page)) 45%, transparent) !important; }
+.scrollhint.right .ic { animation: hintnudge 1.6s ease-in-out infinite; }
+.scrollhint.left .ic { animation: hintnudge-l 1.6s ease-in-out infinite; }
+@keyframes hintnudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(3px); } }
+@keyframes hintnudge-l { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-3px); } }
+.more-l > .scrollhint.left, .more-r > .scrollhint.right { display: inline-flex; }
+.secnav, #statsNav { --hintbg: #141413; }
+nav#tabs { --hintbg: #141413; }
+@media (prefers-reduced-motion: reduce) { .scrollhint .ic { animation: none; } }
+@media (max-width: 640px) {
+  nav#tabs .scrollhint { flex-basis: 30px; width: 30px; }
+  nav#tabs .scrollhint.left { margin-right: -30px !important; }
+  nav#tabs .scrollhint.right { margin-left: -30px !important; }
+  nav#tabs .scrollhint .ic { width: 24px; height: 24px; }
+}
+/* in a table row or a trade line, the icon takes the room it adds back from the padding: the rows stay one line */
+td button:has(> .b-ic), .trade button:has(> .b-ic) { padding-left: 5px; padding-right: 6px; gap: 2px; }
+td button:has(> .b-ic) .b-ic, .trade button:has(> .b-ic) .b-ic { width: .95em; height: .95em; }
+
+/* the first start (user 2026-12-14) */
+dialog.onbdlg { width: min(480px, 94vw); }
+dialog.onbdlg h3 { margin: 0 0 2px; }
+dialog.onbdlg input[name="name"] { width: 100%; font-size: 1.05em; }
+ol.onbsteps { margin: 8px 0; padding-left: 22px; }
+ol.onbsteps li { margin: 3px 0; }
+ol.onbsteps li.did::marker { color: var(--ok, #6c6); }
+ol.onbsteps li.now { color: var(--gold, #e0b84a); }
+ol.onbsteps li.now::after { content: ''; display: inline-block; width: 10px; height: 10px; margin-left: 8px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: onbspin .8s linear infinite; vertical-align: -1px; }
+@keyframes onbspin { to { transform: rotate(360deg); } }
+dialog.onbdlg select[name="region"] { width: 100%; }

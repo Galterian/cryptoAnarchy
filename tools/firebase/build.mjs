@@ -144,7 +144,8 @@ ${repoList}
     <h2 class="page-title lvl2">Try it</h2>
     <p class="page-sub">On a desktop: <code>node bin/ca.mjs simulate --out demo/demo-events.json</code>, then <code>node bin/ca.mjs serve --demo demo/demo-events.json</code>
       and open <code>http://127.0.0.1:7457</code> — a demo world of 40 people where you can barter as yourself or as any of them. On a phone: the APK below
-      runs the same node and the same demo.</p>
+      runs the same node and the same demo. A fresh desktop in one go — full clones, the Radicle node, your place in the demo, the node:
+      <code>bash tools/desktop/fresh-start.sh</code> (it asks your name and location; Enter = Sofia, BG-22).</p>
 `);
 
 // ---- rules
@@ -233,15 +234,23 @@ const arch = page('cryptoAnarchy — architecture', `    <h1 class="page-title">
       <tr><td>Durable store</td><td>Radicle repos: the HashGraph (one branch per person), Profiles, and five data repos of definitions. Each node signs and pushes its own branches to its own Radicle node, which announces them.</td><td><a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">HashGraph</a></td></tr>
       <tr><td>Live tiers</td><td>libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache: events arrive live before Radicle brings them, and each node's signed <b>Door</b> record (its Radicle addresses, 1 h) lets peers find each other.</td><td><code>src/live.mjs</code></td></tr>
       <tr><td>Matching</td><td>The matcher (offers ↔ wishes, rings, packs). Two models only propose, and every proposal is validated against the ledger: the 8B (Qwen3-8B) plans projects and proposals; the 1.7B (Qwen3-1.7B) drafts my offer and my station swap — it picks the items, the node computes the units within the tolerance, or says what I wrote is OK as it is. Both show their steps live; local first, else the OCI gateway.</td><td><code>src/matcher.mjs</code>, <code>src/assistant.mjs</code>, <code>src/offer-draft.mjs</code></td></tr>
-      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, and the Android app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
+      <tr><td>Clients</td><td>The web UI served by every node (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, the Android app and the iOS app.</td><td><code>web/</code>, <code>godot/</code></td></tr>
     </tbody></table>
 
     <h2 class="page-title lvl2" id="nodes">Nodes</h2>
     <ul class="ca-list">
       <li><b>Desktop node</b>: <code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch, the web UI on 127.0.0.1:7457, next to the stock Radicle node.</li>
       <li><b>Phone node</b>: the Android app (<code>net.cryptoanarchy.app</code>, release-signed) runs the same node under nodejs-mobile and shows its web UI full screen, with its own in-app Radicle node (radicle-node 1.10, its NID is the person's key) and git. Built with Godot 4.5 and three plugins of its own (CaNode, CaWebView, CaRadicle). It tells you when a newer release is out.</li>
+      <li><b>iPhone node</b>: the iOS app (<code>net.cryptoanarchy.app</code>, <code>ios/</code>) runs the same node under nodejs-mobile's Node 18 in a WKWebView shell, with a native QR scanner. iOS runs no child processes, so it has no Radicle node or git of its own: it plays the demo on its own and keeps GSP documents on the device. Built on a Mac with <code>tools/ios/build.sh</code> (XcodeGen + Xcode).</li>
       <li><b>Always-online node</b> (OCI): seeds the Radicle repos and gateways the 8B and the 1.7B; it is just a peer and has no authority over the state.</li>
     </ul>
+
+    <h2 class="page-title lvl2" id="first">The first start (demo phase)</h2>
+    <p class="page-sub">A new install asks for a name (the rest is optional) and the region — the demo's regions are listed, or the location service picks the nearest.
+      The first free member of that region (not a station, not played by a human) becomes you under your name, topped up to ≈ 5,000 gL; where none is free, a new
+      member is made with a whole history of signed events: joined and vouched in by two neighbours, the monthly package, vouchers of their own, wishes, trades both
+      ways with ratings, a gift to the common pool, priorities and votes, ≈ 5,000 gL. The node does it as a job while a waiting screen follows its steps; the device
+      plays that person from then on. A desktop does the same with <code>tools/desktop/fresh-start.sh</code>.</p>
 
     <h2 class="page-title lvl2" id="sync">How devices sync</h2>
     <ol class="ca-list">
@@ -318,7 +327,10 @@ const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
-const files = { 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
+// the demo HashGraph everybody plays (demo/ is not in the repo): a fresh desktop and the iOS build download it (tools/demo-fetch.sh)
+const demoFile = (() => { try { return fs.readFileSync(path.join(ROOT, 'demo', 'demo-events.json'), 'utf8'); } catch { return null; } })();
+if (demoFile) fs.mkdirSync(path.join(OUT, 'crypto-anarchy', 'demo'), { recursive: true });
+const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
 // the web app itself, read-only, on the demo ledger (user 2026-12-09: "see the demo-* users as readonly menus")
 if (demoPage) { const r = await buildAppSnapshot({ root: path.resolve(ROOT, '..'), out: path.join(OUT, 'crypto-anarchy', 'app'), log: (m) => console.log(m) }); console.log(`app snapshot: ${r.paths} answers in ${r.shards} shards, ${(r.bytes / 1e6).toFixed(1)} MB`); }

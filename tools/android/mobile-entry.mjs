@@ -1,4 +1,6 @@
-// Android entry point (godot/scripts/EmbeddedNode.gd starts this under nodejs-mobile's Node 18).
+// The phone's entry point, Android and iOS (user 2026-12-14: "make a fully working iOS app as well"): nodejs-mobile's
+// Node 18 runs it — on Android godot/scripts/EmbeddedNode.gd starts it, on iOS ios/CryptoAnarchy/NodeService.swift
+// (there the app bundle is read-only: CA_HOME, CA_TMP and CA_SANDBOX_FILE point into the app's own container).
 // The staged project (tools/android/stage-node.sh) has the crypto-anarchy folder layout: cryptoAnarchy/ (bin, src, web,
 // rules, demo) beside the data repos' def folders, so openNode's root and loadCatalog work unchanged.
 // No static imports: they would be hoisted above the patches below.
@@ -26,9 +28,9 @@ const { default: os } = await import('node:os');
 const { fileURLToPath } = await import('node:url');
 const here = (rel) => fileURLToPath(new URL(rel, import.meta.url));
 
-// Android has no usable /tmp: <filesDir>/tmp, next to nodejs-project/, cleared each launch. os.tmpdir is overridden
-// too (it ignores TMPDIR in AT_SECURE app processes).
-const tmp = here('../tmp');
+// Android has no usable /tmp: <filesDir>/tmp, next to nodejs-project/, cleared each launch (iOS: CA_TMP, in its
+// container's tmp). os.tmpdir is overridden too (it ignores TMPDIR in AT_SECURE app processes).
+const tmp = process.env.CA_TMP || here('../tmp');
 fs.rmSync(tmp, { recursive: true, force: true });
 fs.mkdirSync(tmp, { recursive: true });
 process.env.TMPDIR = tmp;
@@ -52,5 +54,5 @@ const peerArgs = fs.existsSync(demo) ? [...(pc.as ? ['--as', String(pc.as)] : []
 process.argv = [process.argv[0], here('./cryptoAnarchy/bin/ca.mjs'), 'serve', '--port', port, ...(fs.existsSync(demo) ? ['--demo', demo] : []), ...peerArgs];
 // The live tiers carry the phone's Door (where its Radicle node, RAD_HOME from EmbeddedNode.gd, can be dialled; in the
 // demo only the Doors) and, without the demo, its events; any tier whose modules are not staged is skipped.
-console.log(`[mobile] node ${process.version}, home ${process.env.CA_HOME}${process.env.RAD_HOME ? `, Radicle node ${process.env.RAD_HOME}` : ', no Radicle node'}`);
+console.log(`[mobile] node ${process.version} on ${process.platform}, home ${process.env.CA_HOME}${process.env.RAD_HOME ? `, Radicle node ${process.env.RAD_HOME}` : ', no Radicle node'}`);
 await import('./cryptoAnarchy/bin/ca.mjs');

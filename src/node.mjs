@@ -16,6 +16,7 @@ import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { liveValid } from './live.mjs';
 import { foldLedger, verifiedKeys, rememberVerified, shelfCan, foldMore } from './economy.mjs';
+import { makeOnboarding } from './onboard.mjs';
 import { readPieceRepo } from './piece-sync.mjs';
 import { loadCatalog } from './catalog.mjs';
 import { appendEvents, readAllEvents, lastEventOf, branchFor } from './hashgraph-store.mjs';
@@ -24,6 +25,7 @@ import { ensureRepo } from './gitstore.mjs';
 import * as rad from './radicle.mjs';
 
 const ENV = globalThis.__caEnv ?? process.env;
+const shown = (p) => p?.display_name || p?.handle;   // the name shown for a person
 export const defaultHome = () => ENV.CA_HOME || path.join(ENV.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'cryptoanarchy');
 
 // Demo mode (`ca serve --demo file`): events + profiles + rules come from a file, nothing is written. Acts there go to
@@ -87,7 +89,17 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     } catch { /* a fresh sandbox */ }
   }
   const reserved = new Set(players), fromPeer = new Set();
-  const defaultActor = () => (defaultAs && fixedProfiles?.find(x => x.handle === defaultAs || x.id === defaultAs)?.id) || null;
+  // The onboarding's claim (user 2026-12-14): the demo person this node took over, or the new member made for it —
+  // kept in the home (it outlives an APK update), with its signed profile
+  const claimFile = path.join(home, 'demo-claim.json');
+  let claim = null;
+  if (fixedEvents) {
+    try { claim = JSON.parse(fs.readFileSync(claimFile, 'utf8')); } catch { /* not onboarded */ }
+    const p = claim?.profile;
+    if (p?.id && !(sandboxProfiles.get(p.id)?.rev >= p.rev)) sandboxProfiles.set(p.id, p);
+  }
+  const findDemo = (k) => fixedProfiles?.find(x => x.handle === k || x.id === k) || [...sandboxProfiles.values()].find(x => x.handle === k || x.id === k) || null;
+  const defaultActor = () => { const k = defaultAs || claim?.as; return (k && findDemo(k)?.id) || null; };
   const selfId = () => defaultActor() || identity.id;
   // Events received live (gossip / Nostr / pulls) that Radicle has not brought yet. Pure cache: deleting it loses
   // nothing once the authors have pushed their ledger branches.
@@ -164,7 +176,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   /** The demo key of a demo person (sha256 of keySeed:handle, as the simulation made it), or this node's own. */
   function demoIdentity(id) {
     if (!id || id === identity.id) return identity;
-    const p = fixedProfiles?.find(x => x.id === id);
+    const p = fixedProfiles?.find(x => x.id === id) || sandboxProfiles.get(id);
     if (!p || !keySeed) return null;
     const ident = identityFromSeed(crypto.createHash('sha256').update(`${keySeed}:${p.handle}`).digest());
     return ident.id === id ? ident : null;
@@ -225,7 +237,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
       }).filter(Boolean).sort((a, b) => dist(P.get(a.id)) - dist(P.get(b.id)));
     for (const c of cands.slice(0, 4)) {
       const r = sandboxSign(c.id, 'accept', { offer: offerHash, units: bundles, ...(c.give.length ? { give: c.give } : {}) }, { other_parent: offerHash });
-      if (r.applied) return { by: c.id, name: P.get(c.id)?.handle || c.id, units: bundles, event: r.event._hash };
+      if (r.applied) return { by: c.id, name: shown(P.get(c.id)) || c.id, units: bundles, event: r.event._hash };
       if (process.env.CA_DEBUG) console.error('demoAnswer', c.id.slice(0, 10), r.why);
       sandbox.pop();
       invalidate();
@@ -251,7 +263,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const serves = (id) => items.every(it => S.holdings.get(it.holding)?.obligation || shelfCan(S, it.holding, id, it.units));
     const pick = e.body.station === 'any' ? stations.sort((a, b) => serves(b) - serves(a) || dist(a) - dist(b)) : stations.filter(id => id === e.body.station);
     const h = e._hash || eventHash(e);
-    const who = (id) => P.get(id)?.handle || id.slice(0, 10);
+    const who = (id) => shown(P.get(id)) || id.slice(0, 10);
     let why = pick.length ? '' : !stations.length ? 'no demo station has acked anything yet'
       : e.body.station === e.author ? "a station acks someone else's pack"
       : `the station ${who(e.body.station)} is not a demo station (it is ${e.body.station === selfId() || e.body.station === identity.id ? 'me' : reserved.has(e.body.station) ? 'a played person' : 'not one that acks'}): it scans the QR itself — pick another station or any`;
@@ -262,7 +274,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     }
     for (const st of pick.slice(0, 3)) {
       const r = sandboxSign(st, 'station_ack', { [e.type]: h }, { other_parent: h });
-      if (r.applied) return { by: st, name: P.get(st)?.handle || st, event: r.event._hash };
+      if (r.applied) return { by: st, name: shown(P.get(st)) || st, event: r.event._hash };
       why = why || r.why;
       sandbox.pop();
       invalidate();
@@ -280,6 +292,18 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const e = state().events.find(x => x._hash === hash && ['swap', 'redeem', 'pickup'].includes(x.type));
     if (!e) return { why: 'no such swap or pick-up' };
     return stationAnswer(e) || { why: 'it does not wait for a station' };
+  }
+  /** Demo: its receiver accepts a delivery ("Test: Accept Delivery as <To>", user 2026-12-14): "delivered" signed with the
+   *  receiver's demo key — via a station, the station's (it confirms the good is on its shelf) → { by, name, event } | { why } */
+  function acceptDelivery(id) {
+    const { S, profiles: P } = state(), d = S.deliveries?.get(id);
+    if (!d) return { why: 'no such delivery' };
+    const by = d.drop || d.to;
+    if (!by) return { why: 'to any station: the station that receives it confirms' };
+    if (!demoIdentity(by)) return { why: `${shown(P.get(by)) || by.slice(0, 12)} is not a demo person this sandbox can sign for` };
+    const r = sandboxSign(by, 'courier', { delivery: id, status: 'delivered' });
+    if (!r.applied) { sandbox.pop(); invalidate(); return { why: r.why }; }
+    return { by, name: shown(P.get(by)) || by.slice(0, 12), event: r.event._hash };
   }
   /** Demo peers: my sandbox events from index `from` (not the ones a peer sent me, unless all). */
   function peerEvents(from = 0, { all = false } = {}) {
@@ -319,6 +343,20 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const r = sandboxSign(actor || selfId(), 'wish', { def: { repo: d.repo, id: d.id }, units: 0 }, { gapMs: Math.max(60_000, target - last) });
     return { ...r, at: r.event.at };
   }
+
+  // ---- the first start (src/onboard.mjs): the name, the region; the demo: a member of my region taken over, or a new
+  // one with a whole history, every act signed in the sandbox
+  function takeClaim(c) {
+    claim = { ...c, at: new Date().toISOString() };
+    try { fs.writeFileSync(claimFile, JSON.stringify(claim)); } catch (e) { console.warn(`onboarding: the claim is not kept (${e.message})`); }
+    actor = c.as;
+    invalidate();
+  }
+  const ob = makeOnboarding({
+    demo: !!fixedEvents, keySeed, answers, identity, fixedProfiles, sandboxProfiles, reserved, state, invalidate, demoIdentity, demoAnswer, selfId,
+    profiles: () => (fixedEvents ? state().profiles : profiles().profiles), catalog, myProfile: () => myProfile(), saveMyProfile: (p) => saveMyProfile(p), takeClaim,
+    sign: (who, type, body, o) => { const r = sandboxSign(who, type, body, o); if (!r.applied) { sandbox.pop(); invalidate(); } return r; },
+  });
 
   function act(type, body = {}, { other_parent, loc, author } = {}) {
     if (fixedEvents) return sandboxAct(type, body, { other_parent, loc });
@@ -435,7 +473,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
       }
       const now = ownersSig(S);
       if (lastOwners) for (const [o, s] of now) if (lastOwners.get(o) !== s) who.add(o);
-      const handles = [...who].map(handle).filter(Boolean);
+      const handles = [...who].filter(id => fixedProfiles?.some(p => p.id === id)).map(handle).filter(Boolean);   // the demo's people only: no new demo-<name> branch
       const r = await publishDemo({ events: events.map(({ _hash, ...e }) => e), profiles: [...P.values()], rules, key_seed: keySeed, players }, handles);
       if (r.ok) { for (const e of fresh) published.add(eventHash(e)); lastOwners = now; saveSandbox(); }
       else retryAt = Date.now() + 60_000;
@@ -446,5 +484,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
   /** the branches of the GSPs I am in (the Radicle node fetches them: their carriers followed) */
   const gspBranches = () => { const me = selfId(); return [...(state().S.gsps?.values() || [])].filter(g => g.people.has(me)).map(g => gspBranch(g).name); };
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, peerEvents, peerReceive, advance, answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
+  return { identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, acceptDelivery, peerEvents, peerReceive, advance, onboard: ob.onboard, startOnboard: ob.start, onboardJob: ob.job, needsOnboard: ob.needsOnboard, regions: ob.regions, claim: () => claim, flush: () => saveSandbox(), answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
 }

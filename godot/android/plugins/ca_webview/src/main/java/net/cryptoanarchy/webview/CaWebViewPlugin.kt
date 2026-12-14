@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.graphics.Color
@@ -49,6 +50,9 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
     // the page asked for the camera (scanning a QR, user 2026-12-11: "camera: permission denied") before Android granted it
     private var pendingCamera: PermissionRequest? = null
     private val CAMERA_REQ = 7461
+    // the page asked where the phone is (the first start, user 2026-12-14: "allow the location service to get his region")
+    private var pendingGeo: Pair<String?, GeolocationPermissions.Callback?>? = null
+    private val GEO_REQ = 7462
     private var lastUrl: String? = null   // reloaded into a fresh WebView if the renderer dies
 
     @UsedByGodot
@@ -73,6 +77,7 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
                         useWideViewPort = false
                         loadWithOverviewMode = false
                         mediaPlaybackRequiresUserGesture = false
+                        setGeolocationEnabled(true)
                         cacheMode = WebSettings.LOAD_DEFAULT
                         // Mixed-content allowed for 127.0.0.1 (never used for
                         // remote hosts — see network_security_config).
@@ -155,6 +160,17 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
                     override fun onPermissionRequestCanceled(request: PermissionRequest) {
                         if (pendingCamera === request) pendingCamera = null
                     }
+                    // navigator.geolocation: allowed for the page once Android allows the app (coarse is enough for a region)
+                    override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                        act.runOnUiThread {
+                            val has = act.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                                act.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                            if (has) { callback?.invoke(origin, true, false); return@runOnUiThread }
+                            pendingGeo?.let { (o, c) -> c?.invoke(o, false, false) }
+                            pendingGeo = origin to callback
+                            act.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), GEO_REQ)
+                        }
+                    }
                 }
                 // Attach to the activity's root content view so it floats over
                 // the Godot GLSurfaceView. decorView's content frame is reliable
@@ -173,6 +189,13 @@ class CaWebViewPlugin(godot: Godot) : GodotPlugin(godot) {
 
     // Android's answer to the camera request: grant or deny what the page asked for
     override fun onMainRequestPermissionsResult(requestCode: Int, permissions: Array<String?>?, grantResults: IntArray?) {
+        if (requestCode == GEO_REQ) {
+            val (origin, cb) = pendingGeo ?: return
+            pendingGeo = null
+            val ok = grantResults?.any { it == PackageManager.PERMISSION_GRANTED } == true
+            activity?.runOnUiThread { cb?.invoke(origin, ok, false) }
+            return
+        }
         if (requestCode != CAMERA_REQ) return
         val req = pendingCamera ?: return
         pendingCamera = null

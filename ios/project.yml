@@ -1,0 +1,57 @@
+# The iOS app (user 2026-12-14: "make a fully working iOS app as well"): a WKWebView shell around the same node as the
+# Android app, run by nodejs-mobile's Node 18 (NodeMobile.xcframework). XcodeGen makes CryptoAnarchy.xcodeproj from
+# this file; tools/ios/build.sh (macOS) fetches the framework, stages the node and builds.
+#   generated, not kept: CryptoAnarchy.xcodeproj/, nodejs-project/ (tools/ios/stage-node.sh), Frameworks/ (fetch-nodemobile.sh), build/
+name: CryptoAnarchy
+options:
+  bundleIdPrefix: net.cryptoanarchy
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: ${CA_IOS_VERSION}
+    CURRENT_PROJECT_VERSION: ${CA_IOS_BUILD}
+targets:
+  CryptoAnarchy:
+    type: application
+    platform: iOS
+    sources:
+      - path: CryptoAnarchy
+      # the node (bin, src, web, rules, the demo, the catalog's definitions): a folder reference, copied as it is
+      - path: nodejs-project
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/NodeMobile.xcframework
+        embed: true
+        codeSign: true
+    info:
+      path: CryptoAnarchy/Info.plist
+      properties:
+        CFBundleDisplayName: cryptoAnarchy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # the page is served by the app's own node on http://127.0.0.1:7457
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSCameraUsageDescription: The camera reads voucher, swap, pick-up and delivery QR codes.
+        NSLocationWhenInUseUsageDescription: Your location gives your region on the first start, and where your acts happen (stations, deliveries).
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.cryptoanarchy.app
+        PRODUCT_NAME: CryptoAnarchy
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_BITCODE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${CA_IOS_TEAM}
+    scheme: {}

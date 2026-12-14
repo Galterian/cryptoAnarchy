@@ -1,0 +1,64 @@
+// The iOS app's oracles (user 2026-12-14: "make a fully working iOS app as well"). This machine builds no Xcode
+// project, so: what ties the Swift shell, the project and the node together, and what iOS needs of the node.
+//   node tools/ios-check.mjs
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const core = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let fails = 0, checks = 0;
+const ok = (cond, msg) => { checks++; if (cond) console.log(`ok ${msg}`); else { fails++; console.log(`FAIL ${msg}`); } };
+const read = (f) => fs.readFileSync(path.join(core, f), 'utf8');
+const yml = read('ios/project.yml'), swift = Object.fromEntries(['AppDelegate', 'NodeService', 'WebViewController', 'QRScanner'].map(n => [n, read(`ios/CryptoAnarchy/${n}.swift`)]));
+const app = read('web/app.js'), entry = read('tools/android/mobile-entry.mjs'), ca = read('bin/ca.mjs'), stage = read('tools/android/stage-node.sh');
+
+// 1. the project: the sources, the node's folder, the framework, the Info.plist texts the app asks with
+ok(/- path: CryptoAnarchy\b/.test(yml) && /- path: nodejs-project\s+type: folder\s+buildPhase: resources/.test(yml) && /framework: Frameworks\/NodeMobile\.xcframework\s+embed: true/.test(yml),
+  'project.yml: the Swift sources, the staged node as a folder resource, NodeMobile.xcframework embedded');
+ok(['NSCameraUsageDescription', 'NSLocationWhenInUseUsageDescription', 'NSAllowsLocalNetworking: true', 'PRODUCT_BUNDLE_IDENTIFIER: net.cryptoanarchy.app', 'ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon', 'UIColorName: LaunchBackground'].every(k => yml.includes(k)),
+  'project.yml: camera and location texts, local networking (127.0.0.1), the bundle id, the icon, the launch colour');
+// 2. the shell starts the node as the Android app does, with everything written outside the read-only bundle
+ok(/node_start\(/.test(swift.NodeService) && /import NodeMobile/.test(swift.NodeService) && ['CA_HOME', 'CA_TMP', 'CA_SANDBOX_FILE', 'CA_PORT'].every(k => swift.NodeService.includes(`"${k}"`))
+  && swift.NodeService.includes('"nodejs-project"') && swift.NodeService.includes('mobile-entry.mjs') && /api\/version/.test(swift.NodeService),
+  'NodeService: node_start on mobile-entry.mjs, the home / tmp / sandbox in the container, ready when /api/version answers');
+ok(/process\.env\.CA_TMP/.test(entry) && /process\.env\.CA_SANDBOX_FILE/.test(ca) && /process\.env\.CA_HOME/.test(entry),
+  'the node honours them: mobile-entry CA_TMP / CA_HOME, ca serve CA_SANDBOX_FILE');
+ok(/CA_STAGE/.test(stage) && /platform: "ios"/.test(stage) && /"\$\{CA_PHONE_PEER-\}"/.test(stage),
+  'stage-node.sh: the iOS place and build.json (platform ios); a standalone phone by default (it onboards its person)');
+// 3. the page and the shell agree on the native QR scanner, and the page's dialogs are native
+const handler = /add\(WeakHandler\(self\), name: "(\w+)"\)/.exec(swift.WebViewController)?.[1];
+ok(handler === 'caScan' && app.includes('window.webkit?.messageHandlers?.caScan') && swift.WebViewController.includes('window.caNativeScan') && app.includes('window.caNativeScan ='),
+  `the QR bridge: messageHandlers.${handler} ↔ window.caNativeScan`);
+ok(['runJavaScriptConfirmPanelWithMessage', 'runJavaScriptAlertPanelWithMessage', 'runJavaScriptTextInputPanelWithPrompt', 'webViewWebContentProcessDidTerminate', 'requestMediaCapturePermissionFor', 'UIApplication.shared.open'].every(k => swift.WebViewController.includes(k)),
+  'WebViewController: confirm / alert / prompt, a crashed page reloaded, the camera granted, other sites in Safari');
+ok(/@main/.test(swift.AppDelegate) && /NodeService\.shared\.start\(\)/.test(swift.AppDelegate) && /metadataObjectTypes = \[\.qr\]/.test(swift.QRScanner), 'the app delegate starts the node; the scanner reads QR codes');
+// 4. the icon: 1024 × 1024, opaque (the App Store refuses an alpha channel)
+{
+  const png = fs.readFileSync(path.join(core, 'ios/CryptoAnarchy/Assets.xcassets/AppIcon.appiconset/icon-1024.png'));
+  const w = png.readUInt32BE(16), h = png.readUInt32BE(20), colour = png[25];
+  const json = JSON.parse(read('ios/CryptoAnarchy/Assets.xcassets/AppIcon.appiconset/Contents.json'));
+  ok(w === 1024 && h === 1024 && (colour === 2 || colour === 0) && json.images.some(i => i.filename === 'icon-1024.png' && i.size === '1024x1024'), `the app icon: ${w}×${h}, colour type ${colour} (no alpha)`);
+}
+// 5. a GSP's document without git (iOS runs no child processes): saved, read back, a stale base is a conflict
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-iosgsp-'));
+  const script = `
+    import { saveGsp, loadGsp } from ${JSON.stringify(new URL('../src/gsp-branch.mjs', import.meta.url).href)};
+    const d = ${JSON.stringify(dir)}, b = 'cryptoAnarchy-Goods/Agro-Food/gsp-x';
+    const a = saveGsp(d, b, { id: 'x', title: 'Rosehip syrup', description: 'one' });
+    const l = loadGsp(d, b);
+    const c = saveGsp(d, b, { id: 'x', title: 'Rosehip syrup', description: 'two' }, { base: null });
+    const n = saveGsp(d, b, { id: 'x', title: 'Rosehip syrup', description: 'two' }, { base: l.head });
+    console.log(JSON.stringify({ a: !!a.head && a.local, l: l.doc?.description, rev: l.doc?.rev, conflict: !!c.conflict, theirs: c.theirs?.description, next: loadGsp(d, b).doc?.rev }));`;
+  fs.writeFileSync(path.join(dir, 't.mjs'), script);
+  const r = spawnSync(process.execPath, [path.join(dir, 't.mjs')], { encoding: 'utf8', env: { ...process.env, PATH: dir, Path: dir } });
+  let o = {};
+  try { o = JSON.parse((r.stdout || '').trim().split('\n').at(-1)); } catch { /* below */ }
+  ok(o.a === true && o.l === 'one' && o.rev === 1 && o.conflict && o.theirs === 'one' && o.next === 2, `a GSP document without git: kept on the device, the same conflict rule (${r.stdout?.trim() || r.stderr?.trim().slice(0, 200)})`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+if (fails) { console.log(`${fails}/${checks} iOS checks FAILED`); process.exit(1); }
+console.log(`all iOS checks passed (${checks})`);

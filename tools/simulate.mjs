@@ -776,7 +776,9 @@ export function simulate({ persons = 40, days = 120, seed = 7, root = ROOT, sett
   const EXPERTISE = ['software', 'accounting', 'carpentry', 'nursing', 'teaching', 'cooking', 'law', 'engineering', 'gardening', 'design', 'logistics', 'painting'];
   const INTERESTS = ['gardening', 'music', 'outdoors', 'reading', 'children', 'elderly', 'environment', 'games', 'languages', 'social', 'sport', 'cooking'];
   const some = (a, n) => [...a].sort(() => rnd() - 0.5).slice(0, n);
-  const profiles = people.filter(p => p.joined).map(p => newPerson(p.id, { handle: p.name, display_name: p.name[0].toUpperCase() + p.name.slice(1), region: p.city.region, home: p.home, bio: `lives in ${p.city.name}`,
+  // the two stations go by their station's name (user 2026-12-14: "Philip must be Plovdiv Station And Anna should be Sofia Station")
+  const SHOWN = { ana: 'Sofia Station', filip: 'Plovdiv Station' };
+  const profiles = people.filter(p => p.joined).map(p => newPerson(p.id, { handle: p.name, display_name: SHOWN[p.name] || p.name[0].toUpperCase() + p.name.slice(1), region: p.city.region, home: p.home, bio: `lives in ${p.city.name}`,
     ...(p.isMe ? {} : { birth_year: int(1948, 2006), interests: some(INTERESTS, 2), expertise: some(EXPERTISE, 1) }), at: w.events[0].at }));
   const S = foldLedger(w.events, { rules, catalog, profiles: new Map(profiles.map(x => [x.id, x])), asOf: w.now() });
   const inv = invariant(S);

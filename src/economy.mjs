@@ -2500,6 +2500,8 @@ export function personView(S, id) {
   const lots = lotsOf(S, id);
   const measured = [...S.holdings.values()].filter(h => h.owners.has(id) && !h.revoked).reduce((a, h) => a + (S.market.get(h.def.id)?.value || 0) * h.owners.get(id), 0);
   const wealth = barter(S.rules) ? measured : lots.reduce((a, l) => a + l.amount, 0);
+  const deliveriesOf = new Map();   // the event a delivery was owed by → its deliveries
+  for (const d of S.deliveries?.values() || []) (deliveriesOf.get(d.swap) || deliveriesOf.set(d.swap, []).get(d.swap)).push(d);
   return {
     id, joined_at: p?.joined_at || null, region: p?.region || null, start_paid: p?.start_paid || null, left: p?.left || null,
     vouchers: p ? [...p.vouchers] : [], balance: lots.reduce((a, l) => a + l.amount, 0),
@@ -2509,11 +2511,29 @@ export function personView(S, id) {
     wishes: [...(S.wishes.get(id)?.values() || [])].map(w => ({ ...w })), wishes_got: [...(S.wishes_got.get(id)?.values() || [])].map(w => ({ ...w })),
     redemptions: (S.redemptions || []).filter(r => r.by === id || r.provider === id).slice(-50),
     // every trade I took part in, with the stars each side gave (rated once, optional: user 2026-12-09)
-    trades: [...S.trades.values()].filter(t => t.buyer === id || t.seller === id).slice(-100).reverse().map(t => {
+    trades: [...[...S.trades.values()].filter(t => t.buyer === id || t.seller === id).slice(-100).map(t => {
       const side = t.buyer === id ? 'buyer' : 'seller', other = side === 'buyer' ? t.seller : t.buyer;
-      return { id: t.id, at: t.at, side, with: other, def: t.def, units: t.units, gift: !!t.gift || (!t.barter?.length && !t.total), barter: t.barter || [],
+      // how it went: a ring's or a pack's leg, and how the goods moved — the delivery it owed (courier, post, a station),
+      // else handed over in person
+      const ds = [t.id, t.ring, t.ring && t.ring.split(':')[0], t.pack].filter(Boolean).flatMap(k => deliveriesOf.get(k) || []), via = [...new Set(ds.filter(d => d.def === t.def || d.holding === t.holding).map(d => d.via || 'courier'))];
+      const how = [...(t.ring ? ['ring'] : t.pack ? ['pack'] : []), ...(via.length ? via : ['in_person'])];
+      return { id: t.id, at: t.at, side, with: other, def: t.def, units: t.units, gift: !!t.gift || (!t.barter?.length && !t.total), barter: t.barter || [], how, rateable: true,
         my_stars: t.rated[side] || null, their_stars: t.rated[side === 'buyer' ? 'seller' : 'buyer'] || null };
     }),
+    // the barters that are not an offer taken: the rings I closed with others, my shopping barters at a station (what
+    // I got, what I gave; the goods owed by courier when the station's shelf did not have them) — shown, not rated
+    ...[...(S.rings?.values() || [])].filter(r => r.status === 'done' && r.parties.includes(id)).map(r => {
+      const got = r.legs.filter(l => l.to === id), gave = r.legs.filter(l => l.from === id), ds = deliveriesOf.get(r.id) || deliveriesOf.get(r.id.split(':')[0]) || [];
+      return { id: r.id, at: r.done_at || r.at, side: 'buyer', with: got[0]?.from || gave[0]?.to || null, def: got[0]?.def || null, units: got[0]?.units || 0,
+        gets: got.map(l => ({ def: l.def, units: l.units })), gift: false, barter: gave.map(l => ({ def: l.def, units: l.units, value: l.value })),
+        how: ['ring', ...(ds.length ? [...new Set(ds.map(d => d.via || 'courier'))] : ['in_person'])], rateable: false, my_stars: null, their_stars: null };
+    }),
+    ...[...(S.pending_swaps?.values() || [])].filter(p => p.status === 'done' && !p.kind && (p.by === id || p.acked_by === id)).map(p => {
+      const mine = p.by === id, ds = (deliveriesOf.get(p.id) || []).filter(d => d.from === id || d.to === id);
+      const gave = (p.give || []).map(g => ({ def: S.holdings.get(g.holding)?.def.id || g.holding, units: g.units })), got = (p.want || []).map(w => ({ def: w.def?.id || w.def, units: w.units }));
+      return { id: p.id, at: p.done_at || p.at, side: 'buyer', with: mine ? p.acked_by || p.station : p.by, def: (mine ? got : gave)[0]?.def || null, units: (mine ? got : gave)[0]?.units || 0,
+        gets: mine ? got : gave, gift: false, barter: mine ? gave : got, how: ['at_station', ...new Set(ds.map(d => d.via || 'courier'))], rateable: false, my_stars: null, their_stars: null };
+    })].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, 150),
     pickups: (S.pickups || []).filter(p => p.by === id || p.station === id).slice(-50),
     deliveries: [...(S.deliveries?.values() || [])].filter(d => d.from === id || d.to === id || d.courier === id || d.drop === id).slice(-50),
     pending: [...(S.pending_swaps?.values() || [])].filter(p => p.by === id && p.status === 'pending').map(({ e, ...p }) => p),

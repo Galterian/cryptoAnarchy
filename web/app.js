@@ -309,10 +309,9 @@ async function boot() {
   if (!STATIC) showVersion();
   S.me = me; S.state = state; S.map = map; S.catalog = catalog;
   S.catalogById = new Map(catalog.map(d => [d.id, d]));
-  setupScan();
   S.marketValue = new Map((state.market || []).map(m => [m.id, m.value]));
   for (const p of map.persons) S.names.set(p.id, p.name);
-  if (me.profile?.handle) S.names.set(me.id, me.profile.handle);
+  if (me.profile?.handle) S.names.set(me.id, me.profile.display_name || me.profile.handle);
   S.demo = me.demo ?? (await api('network').catch(() => ({ sources: [] }))).sources.some(s => s.branch === 'demo');
   document.body.classList.toggle('barter', isBarter());
   $('#footerNote').innerHTML = isBarter()
@@ -321,13 +320,94 @@ async function boot() {
   $('#badge').classList.toggle('hidden', !S.demo);
   $('#badge').textContent = me.can_play ? 'demo · sandbox' : 'demo · read-only';
   $('#asof').textContent = `as of ${String(state.as_of).replace('T', ' ').slice(0, 16)}`;
-  $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
+  $('#myid').textContent = S.demo && !me.wallet.joined_at ? `this node · ${me.id.slice(0, 14)}… (outside the demo)` : `${me.profile?.display_name || me.profile?.handle || 'me'} · ${me.id.slice(0, 14)}…`;
   $('#myid').title = `${me.id} — my profile & ratings`;
   $('#myid').onclick = () => { if (location.hash !== '#wallet') location.hash = '#wallet'; const p = $('#profilePanel'); revealSec(p); p.open = true; setTimeout(() => p.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
   hgShareBadge();
   startGspPoll();
   setupSections();
   showTab();
+  if (me.onboard && !STATIC) onboard();
+}
+
+// ---- the first start (user 2026-12-14: "for each new user that installs this app … he will be asked to fill his name
+// (all the others are optional), and to allow the location service to get his region"; "after filled, on a waiting
+// widget generate the vouchers, trades, activities and all other relevant events to be a fully participant demo-user").
+// src/onboard.mjs does it as a job on the node; the widget follows its steps (a reload in between finds it running).
+async function onboard() {
+  const info = await api('onboard').catch(() => ({ regions: [] }));
+  const regs = info.regions || [];
+  $('main').insertAdjacentHTML('beforeend', `<dialog id="onboardDialog" class="onbdlg"><div id="onbBody"></div></dialog>`);
+  const d = $('#onboardDialog'), body = $('#onbBody');
+  d.addEventListener('cancel', (ev) => ev.preventDefault());   // the name is needed: no Esc
+  d.showModal();
+  if (info.job?.running) return wait();
+  const regionOpt = (r) => `<option value="${esc(r.region)}">${esc(r.name)} (${esc(r.region)}) — ${r.members} members, ${r.free ? `${r.free} free to take over` : 'none free: a new member'}${r.stations.length ? ` · ${esc(r.stations.join(', '))}` : ''}</option>`;
+  body.innerHTML = `<form id="onbForm" class="fields" autocomplete="off">
+    <h3 class="wide">Welcome to cryptoAnarchy</h3>
+    <div class="wide muted small">${S.demo ? 'Demo phase: you take over a member of your region under your name (their vouchers, ratings and history, topped up to ≈ 5,000 gL); where none is free you start as a new member — the node makes your whole history: the monthly package, your own vouchers, wishes, trades, ratings, votes, ≈ 5,000 gL.' : 'Your profile, signed with your key: only the name is needed.'}</div>
+    <label class="wide">your name <input name="name" required maxlength="64" autocomplete="name"></label>
+    <div class="wide row"><button type="button" id="onbLoc">Use my location</button> <span id="onbWhere" class="small muted"></span></div>
+    ${regs.length ? `<label class="wide">region <select name="region"><option value="">from my location (else Sofia, BG-22)</option>${regs.map(regionOpt).join('')}<option value="other">another region (type it below)</option></select></label>` : ''}
+    <details class="wide"><summary class="muted small">more about me (optional)</summary><div class="fields">
+      <label>region code <input name="region_code" placeholder="BG-22" size="7"></label>
+      <label>born (year) <input name="birth_year" inputmode="numeric" size="5"></label>
+      <label>gender <input name="gender" size="10"></label>
+      <label class="wide">about me <input name="bio"></label></div></details>
+    <div class="wide row"><button type="submit" id="onbGo">Start</button> <span id="onbOut" class="small"></span></div></form>`;
+  const f = $('#onbForm'), where = $('#onbWhere'), out = $('#onbOut');
+  let here = null;
+  // the region the node will find: the nearest person's (within 40 km)
+  const near = (p) => { let best = null; for (const q of S.map?.persons || []) if (q.region && Number.isFinite(q.lat)) { const dd = Math.hypot(q.lat - p.lat, (q.lon - p.lon) * Math.cos(p.lat * Math.PI / 180)) * 111; if (dd <= 40 && (!best || dd < best.d)) best = { d: dd, region: q.region }; } return best?.region || null; };
+  const locate = () => {
+    if (!navigator.geolocation) { where.textContent = 'no location service here: pick your region'; return; }
+    where.className = 'small muted'; where.textContent = 'asking for your location…';
+    navigator.geolocation.getCurrentPosition((p) => {
+      here = { lat: p.coords.latitude, lon: p.coords.longitude };
+      const r = near(here);
+      where.className = 'small ok';
+      where.textContent = r ? `📍 ${REGION[r] || r} (${r})` : `📍 ${here.lat.toFixed(2)}, ${here.lon.toFixed(2)} — no demo region near: pick one, or a new member`;
+      if (r && f.region && !f.region.value) f.region.value = r;
+    }, (e) => { where.className = 'small muted'; where.textContent = `location off (${e.code === 1 ? 'not allowed' : 'not found'}): pick your region`; }, { timeout: 15000, maximumAge: 600000 });
+  };
+  $('#onbLoc').onclick = locate;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const v = Object.fromEntries(new FormData(f)), by = String(v.birth_year || '').trim() ? Number(v.birth_year) : undefined;
+    const code = String(v.region_code || '').trim().toUpperCase(), pickR = v.region && v.region !== 'other' ? v.region : '';
+    const region = code || pickR || (here ? '' : regs.length ? 'BG-22' : '');
+    if (!String(v.name || '').trim()) { out.className = 'small err'; out.textContent = 'your name, please'; return; }
+    if (by !== undefined && !Number.isInteger(by)) { out.className = 'small err'; out.textContent = 'born: a year, e.g. 1985'; return; }
+    $('#onbGo').disabled = true; out.className = 'small muted'; out.textContent = 'starting…';
+    try {
+      await post('onboard', { name: v.name.trim(), ...(region ? { region } : {}), ...(here && !region ? here : here ? { lat: here.lat, lon: here.lon } : {}),
+        ...(by !== undefined ? { birth_year: by } : {}), ...(v.gender?.trim() ? { gender: v.gender.trim() } : {}), ...(v.bio?.trim() ? { bio: v.bio.trim() } : {}) });
+      wait(v.name.trim());
+    } catch (e) { $('#onbGo').disabled = false; out.className = 'small err'; out.textContent = e.message; }
+  };
+  f.name.focus();
+  locate();   // the location service asks at once (the phone's permission prompt)
+
+  // the waiting widget: the node's steps as they are done
+  async function wait(name = '') {
+    body.innerHTML = `<h3>Making your place in the demo…</h3><div class="muted small">every voucher, trade and vote is a signed event</div><ol id="onbSteps" class="onbsteps small"></ol><div id="onbEnd"></div>`;
+    for (;;) {
+      const j = (await api('onboard').catch(() => null))?.job;
+      if (j) $('#onbSteps').innerHTML = j.steps.map((t, i) => `<li class="${i === j.steps.length - 1 && j.running ? 'now' : 'did'}">${esc(t)}</li>`).join('');
+      if (j && !j.running) {
+        const r = j.result;
+        if (j.error || !r) { $('#onbEnd').innerHTML = `<div class="err small">${esc(j.error || 'it stopped')}</div><div class="row"><button type="button" id="onbAgain">Back</button></div>`; $('#onbAgain').onclick = () => location.reload(); return; }
+        const who = esc(name || S.names.get(r.id) || r.handle);
+        const msg = r.mode === 'claimed' ? `You are ${who} now: ${esc(r.was)}'s place in ${esc(REGION[r.region] || r.region)} (@${esc(r.handle)}) — their vouchers, ratings and history are yours ${glb(r.value)}.`
+          : r.mode === 'new' ? `Welcome, ${who}: a new member (@${esc(r.handle)}) — vouched for by ${r.vouched}, ${r.vouchers} vouchers ${glb(r.value)} (the monthly package ${glb(r.package_value)}), ${r.counts.trades} trades, ${r.counts.ratings} ratings, ${r.counts.votes} votes.`
+          : 'Your profile is signed.';
+        $('#onbEnd').innerHTML = `<div>${msg}</div><div class="row"><button type="button" id="onbDone">Continue</button></div>`;
+        $('#onbDone').onclick = () => location.reload();
+        return;
+      }
+      await new Promise(r => setTimeout(r, 600));
+    }
+  }
 }
 
 // =============================================================================================== projects
@@ -811,7 +891,7 @@ async function drawGspList() {
   ];
   const mine = list.filter(g => g.mine), open = list.filter(g => !g.mine && g.phase === 'preparation'), done = list.filter(g => !g.mine && g.phase === 'finished');
   $('#gspCount').textContent = `${mine.length} mine${open.length ? ` · ${open.length} open to join` : ''}`;
-  box.innerHTML = table(cols, mine, 'no GSP of mine yet — New Goods / New Service: “Create the GSP with others”, or a project below', { key: 'gspmine', searchMin: 8 })
+  box.innerHTML = table(cols, mine, 'no GSP of mine yet — Goods / Services: “Create the GSP with others”, or a project below', { key: 'gspmine', searchMin: 8 })
     + (open.length ? `<h4>Open to join</h4>${table(cols, open, '', { key: 'gspopenl' })}` : '')
     + (done.length ? `<details class="ringfold"><summary class="small">finished GSPs (${done.length})</summary>${table(cols, done, '', { key: 'gspdone' })}</details>` : '');
 }
@@ -993,7 +1073,7 @@ async function renderProjects() {
         ${p.offer ? `<span class="k">asks per share</span><span>${(p.offer.want || []).map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ') || 'a gift'} <span class="muted small">${p.offer.units_left} share${p.offer.units_left === 1 ? '' : 's'} left · until ${day(p.offer.expires_at)}</span></span>` : ''}
       </div>
       ${planHtml(p.plan, { project: p.id, lead: p.lead })}${planEditor(p)}
-      ${p.backers.length ? `<details ${p.backers.length <= 6 ? 'open' : ''}><summary class="small muted">what the backers brought (${p.effort_hours} h of project work)</summary>${table([
+      ${p.backers.length ? `<details open><summary class="small muted">what the backers brought (${p.effort_hours} h of project work)</summary>${table([
         { h: 'backer', f: b => who(b.id) },
         { h: 'shares', n: 1, f: b => b.units },
         { h: 'brought', f: b => b.paid.map(x => `${x.effort ? '<span class="flag fresh" title="a project effort voucher: their own work hours">work</span> ' : ''}<a class="trace" data-tree="${esc(x.holding)}">${esc(x.name)}</a> ×${x.units}`).join(' · ') || '—' },
@@ -1014,7 +1094,7 @@ async function renderProjects() {
 async function renderWallet() {
   const sel = $('#viewAs');
   const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
-  sel.innerHTML = `<option value="">${S.demo && !S.me.wallet.joined_at ? `this node — not in the demo (${esc(S.me.id.slice(0, 10))}…)` : `me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})`}</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
+  sel.innerHTML = `<option value="">${S.demo && !S.me.wallet.joined_at ? `this node — not in the demo (${esc(S.me.id.slice(0, 10))}…)` : `me (${esc(S.me.profile?.display_name || S.me.profile?.handle || S.me.id.slice(0, 10))})`}</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
   // In the demo "me" is a stranger with an empty wallet: start on the first genesis member instead.
   if (S.demo && !S.me.wallet.joined_at && persons.length) sel.value = S.me.rules.start_pack.genesis?.find(g => S.names.has(g)) || persons[0].id;
   { const v = new URLSearchParams(location.search).get('view'); if (v && persons.some(p => p.id === v)) sel.value = v; }
@@ -1143,16 +1223,20 @@ async function drawWallet(id) {
     { h: 'where / with', f: r => (r.station ? `at ${who(r.station)}` : r.provider ? `from ${who(r.provider)}` : '—') },
   ], [...(w.redemptions || [])].reverse(), 'nothing used yet', { group: r => groupOfDef(r.def) })}</div>`;
 
-  // trades: each one rated in place, once, if I want (user 2026-12-09: "should be on every trade you participate. one time
+  // trades: each one rated in place, once, if I want; and how it went (user 2026-12-14: "add the type of trade (in person, courier, ...)")
+  const TRADE_HOW = { in_person: ['in person', 'fresh', 'handed over: no delivery owed'], courier: ['courier', 'yellow', 'a courier carries it'], post: ['post', 'yellow', 'sent by post'],
+    station: ['via station', 'open', 'dropped at a station, taken home from its shelf'], at_station: ['at a station', 'open', 'a shopping barter at a Barter station'], ring: ['ring', 'passed', 'a barter ring: each gives to the next'], pack: ['packed deal', 'passed', 'part of a packed deal'] };
+  // the rating (user 2026-12-09: "should be on every trade you participate. one time
   // voting of it if you want optional per record unobtrusive")
   const mine = !id || S.actAs === id;
-  const stars = (t) => (t.my_stars ? `<span class="stars" title="I rated it">${'★'.repeat(t.my_stars)}<span class="muted">${'★'.repeat(5 - t.my_stars)}</span></span>`
+  const stars = (t) => (t.rateable === false ? '<span class="muted small" title="a ring or a station barter: its parties are rated by the ledger itself">—</span>' : t.my_stars ? `<span class="stars" title="I rated it">${'★'.repeat(t.my_stars)}<span class="muted">${'★'.repeat(5 - t.my_stars)}</span></span>`
     : mine ? `<span class="rater" data-trade="${esc(t.id)}" title="rate ${esc(S.names.get(t.with) || 'them')} once (optional)">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-rstar="${n}" aria-label="${n} stars">☆</button>`).join('')}</span>` : '<span class="muted">—</span>');
   $('#tradesBox').innerHTML = `<div class="scroll short">${table([
     { h: 'when', f: t => day(t.at) },
-    { h: 'trade', f: t => (t.side === 'buyer' ? `got ${esc(defName(t.def))} ×${t.units}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`
+    { h: 'trade', f: t => (t.side === 'buyer' ? `got ${(t.gets || [{ def: t.def, units: t.units }]).map(g => `${esc(defName(g.def))} ×${g.units}`).join(' + ')}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`
       : `gave ${esc(defName(t.def))} ×${t.units}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`) },
     { h: 'with', f: t => who(t.with) },
+    { h: 'how', f: t => (t.how || []).map(k => `<span class="flag ${TRADE_HOW[k]?.[1] || ''}" title="${esc(TRADE_HOW[k]?.[2] || '')}">${esc(TRADE_HOW[k]?.[0] || k)}</span>`).join(' ') },
     { h: 'my rating', f: stars },
     { h: 'theirs', f: t => (t.their_stars ? `${t.their_stars} ★` : '<span class="muted">—</span>') },
   ], w.trades || [], 'no trades yet')}</div>`;
@@ -2045,6 +2129,7 @@ async function openSwapQr(hash) {
   } catch (e) { alert(`swap QR: ${e.message}`); }
 }
 // a delivery I owe (or receive): its signed QR for the courier
+const plainName = (id) => S.names?.get(id) || String(id || '').slice(0, 12);
 async function openDeliveryQr(id) {
   const d = $('#qrDialog');
   try {
@@ -2059,6 +2144,21 @@ async function openDeliveryQr(id) {
     $('#qrCopy').onclick = async () => { await navigator.clipboard.writeText(v.uri).then(() => { $('#qrMsg').textContent = 'copied'; }, () => { $('#qrUri').select(); }); };
     $('#qrShare').disabled = !navigator.share;
     $('#qrShare').onclick = () => navigator.share({ title: 'cryptoAnarchy delivery', text: v.uri }).catch(() => {});
+    // the receiver accepts it (user 2026-12-14: "Test: Accept Delivery as <To>"), played in the demo sandbox: signed
+    // "delivered" with the receiver's demo key (via a station: the station's, it confirms it is on its shelf)
+    $('#qrTest')?.remove();
+    const acceptBy = v.delivery.drop || v.delivery.to;
+    if (S.demo && S.me.can_play && acceptBy && ['owed', 'late', 'picked_up'].includes(v.delivery.status)) {
+      $('#qrClose').insertAdjacentHTML('beforebegin', `<button id="qrTest" type="button" class="testbtn" title="testing function (demo sandbox only): ${esc(plainName(acceptBy))} confirms it arrived — a real node never shows it">🧪 Test: Accept Delivery as ${esc(plainName(acceptBy))}</button> `);
+      d.addEventListener('close', () => $('#qrTest')?.remove(), { once: true });
+      $('#qrTest').onclick = async () => {
+        if (!confirm(`🧪 Testing function\n\nThis is NOT a real delivery: it plays ${plainName(acceptBy)} confirming that ${c.name} ×${c.units} arrived. It exists only in the demo sandbox.\n\nAccept the delivery as ${plainName(acceptBy)}?`)) return;
+        $('#qrMsg').textContent = 'accepting…';
+        const r = await post('sandbox/accept-delivery', { id }).catch(e => ({ why: e.message }));
+        if (r.by) { $('#qrMsg').textContent = `delivered — accepted by ${r.name}`; $('#qrTest').remove(); $('#qrInfo .flag')?.replaceWith(Object.assign(document.createElement('span'), { className: 'flag passed', textContent: 'delivered' })); refresh(); }
+        else $('#qrMsg').textContent = `not done: ${r.why}`;
+      };
+    }
     $('#qrClose').onclick = () => d.close();
     d.showModal();
   } catch (e) { alert(`delivery QR: ${e.message}`); }
@@ -2724,22 +2824,25 @@ async function stationScan(text, ack = false, out = $('#scanResult')) {
     else refresh();
   } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
-async function checkVoucher(text) {
-  const out = $('#scanResult');
-  if (/^cryptoanarchy:(swap|pickup):/.test(text.trim())) return stationScan(text);
-  if (text.trim().startsWith('cryptoanarchy:delivery:')) return courierScan(text);
-  try {
-    const r = await post('voucher/verify', { uri: text.trim() });
-    const c = r.card;
-    out.innerHTML = !c ? `<span class="err">${esc(r.problems.join('; '))}</span>`
-      : `${r.ok ? '<span class="flag fresh">valid</span>' : r.signature ? '<span class="flag yellow">signed, but</span>' : '<span class="flag red">invalid</span>'} ` +
-        `${esc(c.name)} ×${c.units} ${glb((c.value || 0) * c.units)} from ${r.by_name ? esc(r.by_name) : who(c.by)}${r.mine ? ' (me)' : ''}` +
-        (r.problems.length ? ` <span class="muted">— ${esc(r.problems.join('; '))}</span>` : '');
-  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-}
-const canScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+// The iOS app scans natively (WebKit has no BarcodeDetector; user 2026-12-14: "make a fully working iOS app as well"):
+// ios/CryptoAnarchy/QRScanner.swift, asked through window.webkit.messageHandlers.caScan, answers window.caNativeScan(text, error)
+const nativeScan = () => !!window.webkit?.messageHandlers?.caScan;
+const canScan = () => nativeScan() || ('BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia);
 /** The camera reads QR codes into onHit(text) (only cryptoAnarchy ones matching re); → stop(). */
 async function startCamera(video, re, onHit, onErr) {
+  if (nativeScan()) {
+    let live = true;
+    const done = () => { live = false; window.caNativeScan = null; };
+    window.caNativeScan = (text, err) => {
+      if (!live) return;
+      done();
+      if (err) return onErr(new Error(err));
+      if (!text) return onErr(new Error('no QR code read'));
+      return re.test(text) ? onHit(text) : onErr(new Error('not a cryptoAnarchy QR code'));
+    };
+    window.webkit.messageHandlers.caScan.postMessage({ pattern: re.source });
+    return () => { if (live) { done(); window.webkit?.messageHandlers?.caScan?.postMessage({ cancel: true }); } };
+  }
   let stream = null;
   const stop = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; video.classList.add('hidden'); };
   try {
@@ -2755,19 +2858,6 @@ async function startCamera(video, re, onHit, onErr) {
     tick();
   } catch (e) { stop(); onErr(e); }
   return stop;
-}
-function setupScan() {
-  $('#scanCheck').onclick = () => checkVoucher($('#scanText').value);
-  if (!canScan()) return;   // paste only (Firefox, desktop Safari)
-  const cam = $('#scanCam'), video = $('#scanVideo');
-  cam.classList.remove('hidden');
-  let stop = null;
-  cam.onclick = async () => {
-    if (stop) { stop(); stop = null; cam.textContent = 'Scan with camera'; return; }
-    cam.textContent = 'Stop camera';
-    stop = await startCamera(video, /^cryptoanarchy:(voucher|swap|pickup|delivery)/, (hit) => { stop = null; cam.textContent = 'Scan with camera'; $('#scanText').value = hit; checkVoucher(hit); },
-      (e) => { stop = null; cam.textContent = 'Scan with camera'; $('#scanResult').innerHTML = `<span class="err">camera: ${esc(e.message)}</span>`; });
-  };
 }
 // Receive my vouchers (user 2026-12-09: the delivery update "should be renamed to Receive my vouchers and should open a QR
 // scanner"): the camera opens with the form; the hand-filled form stays folded underneath
@@ -3074,16 +3164,30 @@ function drawForMine(m, { takeV, isGift, lacks }) {
   const idle = mineV.filter(h => !asked.has(h.def)).sort((a, b) => exp.has(b.id) - exp.has(a.id));
   S.counters = new Map(lacking.map(x => [x.o.id, x]));
   const row = (html) => `<div class="trade">${html}</div>`;
+  // its parts toggled on and off, all of them at once if I like (user 2026-12-14: "add buttons: Take Now, Offer mine
+  // instead and Gifts (make them all toggable: so I can see them all)"); the choice is kept
+  const FM = [['take', 'Take now', takeNow.length], ['counter', 'Offer mine instead', lacking.length], ['gifts', 'Gifts', gifts.length]];
+  const fmOn = fmShow();
+  const part = (k, html) => `<div class="fmpart${fmOn[k] ? '' : ' hidden'}" data-fmpart="${k}">${html}</div>`;
   $('#forMine').innerHTML = (!mineV.length ? '<div class="empty">no vouchers to barter yet — register what you make, do or give (Wallet → gsp_register)</div>' : '')
-    + `<h4>Take now <span class="muted small">(${takeNow.length}: they want what I hold)</span></h4>`
+    + `<div class="chips fmtoggles">${FM.map(([k, label, n]) => `<button type="button" class="chip pick${fmOn[k] ? ' on' : ''}" data-fm="${k}" aria-pressed="${fmOn[k]}">${label} <span class="muted small">${n}</span></button>`).join(' ')}</div>`
+    + part('take', `<h4>Take now <span class="muted small">(${takeNow.length}: they want what I hold)</span></h4>`
     + (takeNow.length ? `<div class="scroll short">${takeNow.slice(0, 30).map(o => row(`${tags(isWish(o), paysExp(o))}<span>I give ${o.want.map(x => `${x.units}× ${esc(defName(x.def))}`).join(' + ')}</span> <span class="muted">→</span> <span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}</div>`
-      : '<div class="muted small">nobody asks for what I hold right now — offer mine instead, below</div>')
-    + `<h4>I lack what it wants — offer mine instead <span class="muted small">(to that seller, worth at least what I get${S.demo ? '; the demo person answers at once' : ''})</span></h4>`
+      : '<div class="muted small">nobody asks for what I hold right now — offer mine instead</div>'))
+    + part('counter', `<h4>I lack what it wants — offer mine instead <span class="muted small">(to that seller, worth at least what I get${S.demo ? '; the demo person answers at once' : ''})</span></h4>`
     + (lacking.length ? lacking.map(({ o, c }) => row(`${tags(isWish(o), c.xp)}<span>I get ${gets(o)}</span> <span class="muted small">(it wants ${esc(lacks(o))})</span> <span class="muted">⇄</span> <span>I offer ${c.n}× ${esc(c.h.name || defName(c.h.def))} ${glb(unit(c.h) * c.n)}</span> <button class="small" data-counter="${esc(o.id)}">offer mine</button>`)).join('')
-      : '<div class="muted small">no counter-offer fits what I hold</div>')
-    + (gifts.length ? `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.map(o => row(`${tags(isWish(o), false)}<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('')}` : '')
+      : '<div class="muted small">no counter-offer fits what I hold</div>'))
+    + part('gifts', `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.length ? gifts.map(o => row(`${tags(isWish(o), false)}<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('') : '<div class="muted small">no gifts for me right now</div>'}`)
     + (idle.length ? `<h4>Nobody asks for these <span class="muted small">— offer them, or find a ring at the <a href="#barter">Station</a></span></h4><div class="small">${idle.map(h => `${tags(false, exp.has(h.id))}${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '');
 }
+function fmShow() { try { return { take: true, counter: true, gifts: true, ...JSON.parse(localStorage.getItem('ca.formine') || '{}') }; } catch { return { take: true, counter: true, gifts: true }; } }
+onData('fm', b => {
+  const s = fmShow(), k = b.dataset.fm;
+  s[k] = !s[k];
+  try { localStorage.setItem('ca.formine', JSON.stringify(s)); } catch { /* no storage */ }
+  b.classList.toggle('on', s[k]); b.setAttribute('aria-pressed', String(s[k]));
+  $(`#forMine [data-fmpart="${k}"]`)?.classList.toggle('hidden', !s[k]);
+});
 onData('counter', b => {
   const x = S.counters?.get(b.dataset.counter);
   if (!x) return;
@@ -3220,7 +3324,7 @@ async function renderBarter() {
   const sel = $('#ringFor');
   const persons = [...S.map.persons].sort((a, b) => a.name.localeCompare(b.name));
   if (!sel.options.length) {
-    sel.innerHTML = `<option value="">everyone</option><option value="${esc(S.me.id)}">me (${esc(S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
+    sel.innerHTML = `<option value="">everyone</option><option value="${esc(S.me.id)}">me (${esc(S.me.profile?.display_name || S.me.profile?.handle || S.me.id.slice(0, 10))})</option>` + persons.filter(p => p.id !== S.me.id).map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.region || '')}</option>`).join('');
     const viewed = $('#viewAs')?.value;
     if (viewed) sel.value = viewed;
     sel.onchange = drawBarter; $('#ringFair').onchange = drawBarter; $('#ringKm').onchange = drawBarter; $('#ringJoin').onchange = drawBarter;
@@ -3668,6 +3772,7 @@ const DIR_KIND = { good: 'Goods', service: 'Service', project: 'Project', indust
 const prioOf = (p) => (p.people ? `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span><span class="muted small">${p.people}</span>` : '');
 const prioHtml = (t, p) => `<span class="prio" data-target="${esc(t)}" data-mine="${p.mine}" title="${p.people ? `everyone: ${p.marker} (${p.avg} ▲ of 5 from ${p.people})` : 'no priority yet'}${p.mine ? ` · mine: ${p.mine} ▲` : ''} — click: my priority (5 = first; the same again: take it back)">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="psym${n <= p.mine ? ' on' : ''}" data-prioset="${n}" aria-label="priority ${n}">▲&#xFE0E;</button>`).join('')}<span class="pagg">${prioOf(p)}</span></span>`;
 S.dirOpen = new Set();
+S.dirShut = new Set();   // the groups open one level by default (user 2026-12-14: "expand one level"): the ones I closed
 async function drawDirections(repo) {
   const id = repo === 'industry' ? 'industry' : 'infra', box = $(`#${id}Dirs`);
   if (!box) return;
@@ -3679,15 +3784,18 @@ async function drawDirections(repo) {
     return `<div class="dirrow" data-find="${esc(`${x.name} ${kindName || ''}`.toLowerCase())}"><span class="nm">${known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>` : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name)}</span>
       <span class="muted small">${esc(kindName || DIR_KIND[x.kind] || x.kind || '')}${x.value ? ` · ${glb(x.value)}` : ''}${x.ledger ? ' · ✦ ledger' : ''}${x.gsp_phase ? ` · <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}</span>${prioHtml(x.target, x.prio)}</div>`; };
   const list = (title, xs, kindName) => (xs.length ? `<h5>${title} <span class="muted small">${xs.length}</span></h5>${xs.map(x => row(x, kindName ? kindName(x) : null)).join('')}` : '');
-  const open = (k) => (S.dirOpen.has(k) ? ' open' : '');
-  box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${open(g.target)}><summary><b>${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
+  const open = (k) => (S.dirOpen.has(k) ? ' open' : ''), openG = (k) => (S.dirShut.has(k) ? '' : ' open');
+  box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${openG(g.target)}><summary><b>${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
     ${g.directions.map(d => `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
       ${repo === 'infrastructure'
         ? list('Built infrastructure', d.built, () => 'built') + list('Support <span class="muted small">— keeping it working</span>', d.generic.filter(x => x.kind === 'support'), () => 'generic · support') + list('Expansion', d.generic.filter(x => x.kind === 'expansion'), () => 'generic · expansion')
         : list('Provisioned industry <span class="muted small">— machines anyone may use</span>', d.machines, () => 'machine') + list('Goods', d.generic.filter(x => x.kind === 'good'), () => 'generic · good') + list('Services', d.generic.filter(x => x.kind === 'service'), () => 'generic · service') + list('Projects', d.generic.filter(x => x.kind === 'project'), () => 'generic · project')}
       ${list('Known GSPs', d.gsps)}</div></details>`).join('')}</details>`).join('')
     + (r.unplaced.length ? `<details class="dirgroup"><summary><b>Not placed yet</b> <span class="muted small">${r.unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${r.unplaced.map(x => row(x)).join('')}</div></details>` : '');
-  for (const d of $$('details[data-key]', box)) d.addEventListener('toggle', () => { if (d.open) S.dirOpen.add(d.dataset.key); else S.dirOpen.delete(d.dataset.key); });
+  for (const d of $$('details[data-key]', box)) d.addEventListener('toggle', () => {
+    if (d.classList.contains('dirgroup')) { if (d.open) S.dirShut.delete(d.dataset.key); else S.dirShut.add(d.dataset.key); }
+    else if (d.open) S.dirOpen.add(d.dataset.key); else S.dirOpen.delete(d.dataset.key);
+  });
   // the first priorities: everyone's, the highest first
   const top = [...r.groups.flatMap(g => [g, ...g.directions.map(d => ({ ...d, name: `${g.group} / ${d.direction}` }))]).map(x => ({ ...x, name: x.name || x.group })), ...all].filter(x => x.prio.people).sort((a, b) => b.prio.avg - a.prio.avg || b.prio.people - a.prio.people).slice(0, 8);
   $(`#${id}Top`).innerHTML = top.length ? `<span class="muted">first:</span> ${top.map(x => `${esc(x.name)} ${prioOf(x.prio)}`).join(' · ')}` : '<span class="muted">no priorities yet — the ▲ on any group, direction or GSP</span>';
