@@ -27,6 +27,9 @@ xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
 xcrun simctl uninstall "$UDID" "$ID" 2>/dev/null || true
 xcrun simctl install "$UDID" "$APP"
+# the location granted and set to Sofia (else iOS's prompt covers the screenshots)
+xcrun simctl privacy "$UDID" grant location "$ID" 2>/dev/null || echo "[sim] location not granted (older simctl)"
+xcrun simctl location "$UDID" set 42.6977,23.3219 2>/dev/null || true
 
 launch() {   # the app, its node's output in $OUT/node-<n>.log; ready when /api/version answers
   xcrun simctl launch --terminate-running-process --stdout="$PWD/$OUT/node-$1.log" --stderr="$PWD/$OUT/node-$1.log" "$UDID" "$ID" >/dev/null

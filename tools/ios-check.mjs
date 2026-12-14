@@ -61,6 +61,25 @@ ok(/NSURLErrorCannotConnectToHost/.test(swift.WebViewController) && /guard e\.do
   ok(o.a === true && o.l === 'one' && o.rev === 1 && o.conflict && o.theirs === 'one' && o.next === 2, `a GSP document without git: kept on the device, the same conflict rule (${r.stdout?.trim() || r.stderr?.trim().slice(0, 200)})`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
+// 5b. fetch without WebAssembly (iOS runs the node --jitless: undici's fetch needs WebAssembly; the runner's log
+// 2026-12-14): mobile-entry's fetch on node:http, in a --jitless child, against a local server
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-iosfetch-'));
+  const block = entry.slice(entry.indexOf("const wasmWorks = "), entry.indexOf("const fs = await import('node:fs');"));
+  fs.writeFileSync(path.join(dir, 'f.mjs'), `${block}
+    const srv = (await import('node:module')).createRequire(import.meta.url)('node:http').createServer((q, s) => { if (q.url === '/go') { s.writeHead(302, { location: '/j' }); return s.end(); } let b = ''; q.on('data', c => b += c); q.on('end', () => { s.writeHead(200, { 'x-a': '1' }); s.end(JSON.stringify({ m: q.method, b, u: q.url })); }); }).listen(0);
+    const B = 'http://127.0.0.1:' + srv.address().port;
+    const p = await (await fetch(B + '/j', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":1}' })).json();
+    const r = await fetch(B + '/go');
+    console.log(JSON.stringify({ wasm: wasmWorks, post: p.m === 'POST' && p.b === '{"a":1}', redirect: r.redirected && (await r.json()).u === '/j', header: r.headers.get('X-A') }));
+    srv.close();`);
+  const r = spawnSync(process.execPath, ['--jitless', path.join(dir, 'f.mjs')], { encoding: 'utf8' });
+  let o = {};
+  try { o = JSON.parse((r.stdout || '').trim().split('\n').at(-1)); } catch { /* below */ }
+  ok(o.wasm === false && o.post && o.redirect && o.header === '1', `fetch without WebAssembly (--jitless, as on iOS): POST, a redirect, headers (${r.stdout?.trim() || r.stderr?.trim().slice(0, 200)})`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // 6. the GitHub macOS runner (.github/workflows/ios.yml): the definition repos are the published ones, then build and simulator
 {
   const wf = read('.github/workflows/ios.yml'), rids = JSON.parse(read('tools/publish/rids.json'));
