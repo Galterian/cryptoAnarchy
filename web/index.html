@@ -97,11 +97,16 @@
   </dialog>
 
   <section id="tab-market" class="tab">
-    <div data-sec="Suggestions" class="panel"><div class="row"><h3 style="margin:0">Suggestions <span class="muted small">(offers that meet my wishes)</span></h3> <button type="button" id="wishBtn" class="small" style="margin-left:auto">+ wish</button></div><div id="suggestions"></div></div>
-    <!-- Offers (user 2026-12-14: "Move My open offers to the For my vouchers and remove the Offers section … Rename the For my vouchers to Offers"):
-         what my vouchers can get, then my own open offers -->
-    <details data-sec="Offers" class="panel fold" open><summary><b>Offers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
-    <details data-sec="Offers" class="panel fold"><summary><b>My open offers</b> <span id="myOffersCount" class="muted small"></span></summary><div id="myOffers"></div></details>
+    <!-- My Offers (user 2026-12-15: "rename Trade -> Suggestions to My Offers. Then as toggable buttons add the Suggestions,
+         then … make an offer, and the third … My open offers"; Make an offer last): the offer form lives here only, my open offers close with ✕ -->
+    <div data-sec="My Offers" class="panel">
+      <div id="moToggles" class="chips fmtoggles motoggles"></div>
+      <div class="mopart" data-mopart="sug"><div class="row"><h4 style="margin:.4em 0">Suggestions <span class="muted small">(offers that meet my wishes)</span></h4> <button type="button" id="wishBtn" class="small" style="margin-left:auto">+ wish</button></div><div id="suggestions"></div></div>
+      <div class="mopart" data-mopart="open"><h4 style="margin:.6em 0 .3em">My open offers</h4><div id="myOffers"></div></div>
+      <div class="mopart" data-mopart="make"><div class="actHost" data-acthome="market"></div></div>
+    </div>
+    <!-- Market Offers (user 2026-12-15: "Trade -> Offers should be renamed to Market Offers"): what my vouchers can get -->
+    <details data-sec="Market Offers" class="panel fold" open><summary><b>Market Offers</b> <span class="muted small">— what I can get for what I hold: take it now, or offer mine to the one who has it</span></summary><div id="forMine"></div></details>
     <details data-sec="Whole market" id="marketAll" class="panel"><summary><b>Whole market</b> <span class="muted small">— all open offers and wishes</span></summary>
     <div class="row">
       <label id="onlySpecLabel"><input type="checkbox" id="onlySpec"> only above value +10 %</label>
@@ -111,7 +116,6 @@
     <div class="panel"><h3>Wishes</h3><div id="wishes" class="scroll short"></div></div>
     </details>
     <div data-sec="Market Trend" class="panel"><h3>Market values <span class="muted small">— each kind's measure, its reference and its trend (monthly reprice)</span></h3><div id="values" class="scroll"></div></div>
-    <div class="actHost" data-acthome="market"></div>
   </section>
 
   <section id="tab-barter" class="tab">

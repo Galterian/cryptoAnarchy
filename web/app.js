@@ -1287,12 +1287,14 @@ async function drawWallet(id) {
     B ? { h: 'in exchange', f: o => (o.want ? o.want.map(x => `${x.units}× ${esc(defName(x.def))} ${glb(valueOf(x.def) * x.units)}`).join(' + ') : '<span class="flag passed">gift</span>') }
       : { h: 'price', n: 1, f: o => gl(o.price) },
     { h: 'expires', f: o => day(o.expires_at) },
-    { h: '', f: o => `<button class="small" data-withdraw="${esc(o.id)}" title="close the offer: its units are free again">withdraw</button>` },
+    { h: '', f: o => `<button type="button" class="small xbtn" data-withdraw="${esc(o.id)}" title="close the offer (withdraw it): its units are free again"></button>` },
   ], (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of), 'no open offers', { group: o => groupOfDef(o.def) })}</div>`;
-  { const n = (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of).length; $('#myOffersCount').textContent = n ? `— ${n} open` : '— none'; }
+  { const n = (w.offers || []).filter(o => o.open && o.expires_at >= S.state.as_of).length; S.moN = { ...S.moN, open: n }; }
   onData('withdraw', b => submitAct('offer_withdraw', { offer: b.dataset.withdraw }, undefined, $('#actResult')));
 
   const sug = id ? [] : (S.me.suggestions || []);
+  S.moN = { ...S.moN, sug: sug.length };
+  moApply();
   $('#suggestions').innerHTML = sug.length ? table([
     { h: 'wish', f: s => `${esc(defName(s.wish))} ×${s.units}${s.wished > s.units ? ` <span class="muted small" title="what I can give for now, of the ${s.wished} I wish">of ${s.wished}</span>` : ''} ${glb((s.value ?? s.price) * s.units)}` },
     { h: 'from', f: s => who(s.seller) },
@@ -1659,7 +1661,12 @@ const ACT_HOMES = {
   // the wallet keeps only the wish list (user 2026-12-09); my vouchers' acts open from their buttons, in the modal
   wallet: { title: 'Wish/Expendable', acts: ['wish'] },
   vouchers: { title: 'My vouchers', acts: ['gsp_register', 'give', 'redeem', 'transfer'], modalOnly: true },
-  market: { title: 'Offers', acts: ['offer', 'accept', 'offer_withdraw'] },
+  // only making an offer (user 2026-12-15: "Remove then the redundand Offers -> make an offer, withdraw my offer section"):
+  // withdrawing is the ✕ on each of My open offers; the form sits in My Offers → Make an offer
+  market: { title: 'Make an offer', acts: ['offer'], noTags: true },
+  // taking an offer opens from its "take" button, filled in (user 2026-12-15: "the listed is already listed in Take now …
+  // Isnt this redundant?"): no empty "take an offer" form in the tab
+  take: { title: 'Take an offer', acts: ['accept'], modalOnly: true, noTags: true },
   barter: { title: 'Station', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
   packs: { title: 'My own packed deal', acts: ['pack'], modalOnly: true },   // opens from Packed deals → ＋ my own packed deal
   rings: { title: 'Open rings', acts: ['ring_sign', 'station_stock'], modalOnly: true },
@@ -1685,7 +1692,8 @@ function mountActs(home, type, into = null) {
   sel.innerHTML = acts.map(k => `<option>${k}</option>`).join('');
   sel.value = t;
   $('#actTitle').textContent = ACT_HOMES[home].title;
-  $('#actTags').innerHTML = acts.length === 1 && acts[0] === 'wish'
+  $('#actTags').innerHTML = ACT_HOMES[home].noTags ? ''
+    : acts.length === 1 && acts[0] === 'wish'
     ? (() => { const s = wexShow(); return `<button type="button" class="chip pick${s.wish ? ' on' : ''}" data-wex="wish" aria-pressed="${s.wish}">Wish list</button> <button type="button" class="chip pick${s.exp ? ' on' : ''}" data-wex="exp" aria-pressed="${s.exp}">Expendable list</button>`; })()
     : acts.map(k => `<button type="button" class="chip pick${k === t ? ' on' : ''}${k === 'scanpack' ? ' testchip' : ''}" data-acttag="${k}">${esc(ACT_LABEL[k] || k)}</button>`).join(' ');
   wireWex();
@@ -3166,7 +3174,8 @@ function drawForMine(m, { takeV, isGift, lacks }) {
   const row = (html) => `<div class="trade">${html}</div>`;
   // its parts toggled on and off, all of them at once if I like (user 2026-12-14: "add buttons: Take Now, Offer mine
   // instead and Gifts (make them all toggable: so I can see them all)"); the choice is kept
-  const FM = [['take', 'Take now', takeNow.length], ['counter', 'Offer mine instead', lacking.length], ['gifts', 'Gifts', gifts.length]];
+  // … and Unwanted: what nobody asks for (user 2026-12-15: "add a toggable button Unwanted that should show this Nobody asks for these")
+  const FM = [['take', 'Take now', takeNow.length], ['counter', 'Offer mine instead', lacking.length], ['gifts', 'Gifts', gifts.length], ['idle', 'Unwanted', idle.length]];
   const fmOn = fmShow();
   const part = (k, html) => `<div class="fmpart${fmOn[k] ? '' : ' hidden'}" data-fmpart="${k}">${html}</div>`;
   $('#forMine').innerHTML = (!mineV.length ? '<div class="empty">no vouchers to barter yet — register what you make, do or give (Wallet → gsp_register)</div>' : '')
@@ -3178,9 +3187,25 @@ function drawForMine(m, { takeV, isGift, lacks }) {
     + (lacking.length ? lacking.map(({ o, c }) => row(`${tags(isWish(o), c.xp)}<span>I get ${gets(o)}</span> <span class="muted small">(it wants ${esc(lacks(o))})</span> <span class="muted">⇄</span> <span>I offer ${c.n}× ${esc(c.h.name || defName(c.h.def))} ${glb(unit(c.h) * c.n)}</span> <button class="small" data-counter="${esc(o.id)}">offer mine</button>`)).join('')
       : '<div class="muted small">no counter-offer fits what I hold</div>'))
     + part('gifts', `<h4>Gifts <span class="muted small">(nothing wanted back)</span></h4>${gifts.length ? gifts.map(o => row(`${tags(isWish(o), false)}<span>I get ${gets(o)}</span> <button class="small" data-take="${esc(o.id)}">take</button>`)).join('') : '<div class="muted small">no gifts for me right now</div>'}`)
-    + (idle.length ? `<h4>Nobody asks for these <span class="muted small">— offer them, or find a ring at the <a href="#barter">Station</a></span></h4><div class="small">${idle.map(h => `${tags(false, exp.has(h.id))}${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '');
+    + part('idle', `<h4>Nobody asks for these <span class="muted small">— offer them, or find a ring at the <a href="#barter">Station</a></span></h4>${idle.length ? `<div class="small">${idle.map(h => `${tags(false, exp.has(h.id))}${esc(h.name || defName(h.def))} ×${h.units} <button class="small" data-sell="${esc(h.id)}">offer</button>`).join(' · ')}</div>` : '<div class="muted small">every voucher I hold is asked for by someone</div>'}`);
 }
-function fmShow() { try { return { take: true, counter: true, gifts: true, ...JSON.parse(localStorage.getItem('ca.formine') || '{}') }; } catch { return { take: true, counter: true, gifts: true }; } }
+// My Offers' toggles (Suggestions, Make an offer, My open offers): each on or off, all at once if I like; the choice is kept
+function moShow() { try { return { sug: true, make: true, open: true, ...JSON.parse(localStorage.getItem('ca.myoffers') || '{}') }; } catch { return { sug: true, make: true, open: true }; } }
+// (drawn here, not in index.html: a page attribute named as a click action would take every click inside it)
+// Make an offer last, the bottom section (user 2026-12-15)
+const MO = [['sug', 'Suggestions'], ['open', 'My open offers'], ['make', 'Make an offer']];
+function moApply() {
+  const s = moShow(), n = S.moN || {};
+  $('#moToggles').innerHTML = MO.map(([k, label]) => `<button type="button" class="chip pick${s[k] ? ' on' : ''}" data-mo="${k}" aria-pressed="${!!s[k]}">${label}${n[k] !== undefined ? ` <span class="muted small">${n[k]}</span>` : ''}</button>`).join(' ');
+  for (const p of $$('[data-mopart]')) p.classList.toggle('hidden', !s[p.dataset.mopart]);
+}
+onData('mo', b => {
+  const s = moShow();
+  s[b.dataset.mo] = !s[b.dataset.mo];
+  try { localStorage.setItem('ca.myoffers', JSON.stringify(s)); } catch { /* no storage */ }
+  moApply();
+});
+function fmShow() { try { return { take: true, counter: true, gifts: true, idle: true, ...JSON.parse(localStorage.getItem('ca.formine') || '{}') }; } catch { return { take: true, counter: true, gifts: true, idle: true }; } }
 onData('fm', b => {
   const s = fmShow(), k = b.dataset.fm;
   s[k] = !s[k];
@@ -3215,6 +3240,15 @@ async function renderMarket() {
     prefill('accept', { offer: o.id, units: 1, give });
   };
   onData('take', b => takeOffer(m.offers.find(x => x.id === b.dataset.take)));
+  // an offer whose wanted vouchers I lack: find them first (user 2026-12-15: "instead of take … find wanted. It will open a
+  // Make an Offer modal with wanted item/s … So I may participate this way"): my offer asks for what I am missing
+  onData('findwant', b => {
+    const o = m.offers.find(x => x.id === b.dataset.findwant);
+    if (!o) return;
+    const want = (o.want || []).map(x => ({ x, n: x.units - (have.get(x.def) || 0) })).filter(w => w.n > 0)
+      .map(({ x, n }) => { const d = S.catalog.find(d => d.id === x.def); return { def: d ? { repo: d.repo, id: d.id } : x.def, units: n }; });
+    prefill('offer', { want, days: 7 });
+  });
   // first: what my vouchers can get (user 2026-12-09: "the market first, to see what I can give for my vouchers")
   if (B) drawForMine(m, { takeV, isGift, lacks });
   else $('#forMine').innerHTML = '<div class="muted small">in the golden Lion layer every offer is bought with gL: see the whole market below</div>';
@@ -3232,7 +3266,9 @@ async function renderMarket() {
           : `⇄ wants ${o.want.map(x => `${esc(defName(x.def))} ×${x.units}`).join(' + ')} <small class="gl">(≈ ${nf.format(takeV(o) / 100)} ⇄ ≈ ${nf.format(wantV(o) / 100)} gL)</small>${greedy(o) ? ' <span class="flag red" title="asks more than 115 % of what it gives — raises the greedy Param">greedy</span>' : ''}`) },
         { h: 'from', f: o => `${esc(o.seller_name)} <span class="muted small">${esc(o.loc?.region || '')}</span>` },
         { h: 'expires', f: o => day(o.expires_at) },
-        { h: '', f: o => { const miss = lacks(o); return o.seller === (S.actAs || S.me.id) ? '<span class="muted small">mine</span>' : `<button class="small${miss ? ' ghost' : ''}" data-take="${esc(o.id)}" title="${miss ? `you lack ${esc(miss)} — the form opens anyway` : 'take it: the form is filled with what you give'}">take</button>${miss ? `<div class="muted small">I lack ${esc(miss)}</div>` : ''}`; } },
+        { h: '', f: o => { const miss = isGift(o) ? '' : lacks(o); return o.seller === (S.actAs || S.me.id) ? '<span class="muted small">mine</span>'
+          : miss ? `<button type="button" class="small" data-findwant="${esc(o.id)}" title="I lack ${esc(miss)}: make an offer that asks for it, then take this one">find wanted</button><div class="muted small">I lack ${esc(miss)}</div>`
+          : `<button class="small" data-take="${esc(o.id)}" title="take it: the form is filled with what you give">take</button>`; } },
       ], rows.slice(0, 400), 'no open offers', { group: o => groupOfDef(o.def), key: 'offers-barter' });
       return;
     }
@@ -3769,6 +3805,37 @@ async function renderGovernanceTab() {
 // on each the priority symbols ▲: a click signs my priority at once (5 = first, P1); my level again takes it back.
 const PRIO_MARK = { P1: 'red', P2: 'yellow', P3: 'fresh', P4: 'open', P5: '' };
 const DIR_KIND = { good: 'Goods', service: 'Service', project: 'Project', industry: 'Industry', obligation: 'Obligation', support: 'support', expansion: 'expansion' };
+// an icon on each group, direction and item (user 2026-12-15: "Add icons to each Infrastructure and Industry group,
+// Direction and list item"): the groups and directions by name; an item by what it is called, else by its kind
+const DIR_GROUP_IC = { 'Agro-Food': '🌾', RawMaterials: '⛏️', 'Energy-Utilities': '⚡', Manufacturing: '🏭', Construction: '🏗️', 'Trade-Logistics': '🚚', HealthCare: '🏥', 'Comms-Governance': '🏛️' };
+const DIR_DIR_IC = { Crops: '🌱', Livestock: '🐄', Preservation: '🫙', Fisheries: '🐟', Mining: '🪨', Forestry: '🌲', Metallurgy: '⚒️', Chemicals: '⚗️',
+  'Power Grid': '🔌', Fuels: '⛽', Waterworks: '💧', Tooling: '🔧', Textiles: '🧵', Materials: '🧱', Salvage: '♻️', 'Civil Works': '🌉', Buildings: '🏘️',
+  Freight: '🚂', Clearinghouses: '🏪', Assaying: '⚖️', Warehousing: '📦', Clinics: '🩺', Pharma: '💊', PersonalCare: '🧼', Ledgers: '📡', Guilds: '🎓', Archives: '📚', Assemblies: '🗳️' };
+const DIR_KIND_IC = { built: '🏛️', support: '🔧', expansion: '➕', obligation: '📝', industry: '⚙️', machine: '⚙️', good: '📦', service: '🛠️', project: '🧩', gsp: '🌱' };
+const DIR_ITEM_IC = [
+  [/bicycle|\bbike|wheel|\brims?\b|spoke|tyre|\btire|inner tube|fork|frame|brake/, '🚲'], [/honey|\bbee/, '🍯'], [/fruit press|apple|orchard/, '🍎'],
+  [/greenhouse|garden|seeding|tree|park\b|park upkeep/, '🌳'], [/tomato|vegetable|potato/, '🍅'], [/bakery|oven|bread/, '🍞'], [/agricultur/, '🌾'],
+  [/3d print/, '🖨️'], [/laser/, '🔦'], [/printing press/, '📰'], [/solar/, '☀️'], [/electronic|inverter|charger|charge controller|usb|circuit|\bboard\b/, '🔌'],
+  [/clean|graffiti|repaint|sweep/, '🧹'], [/militia|peace officer|guard|patrol/, '🛡️'], [/pollution/, '🏭'], [/shelter/, '🏠'],
+  [/old people|senior|elder|daycare|childcare/, '🤝'], [/building for|community build/, '🏗️'], [/green area|replant|restor/, '🌳'], [/recycl/, '♻️'], [/literacy|tutor|class\b|lesson/, '📚'], [/food bank|kitchen|meal/, '🍲'], [/pro-bono|expert/, '🧑‍🏫'], [/repairing|repair\b(?! \(km)|fixing/, '🛠️'],
+  [/\btractor|plow|combine|harvester|seed drill/, '🚜'], [/grain|wheat|flour|silo|elevator|arable/, '🌾'], [/irrigat|canal|ditch|reservoir|aqueduct|water|pump|jetter/, '💧'],
+  [/milk|dairy|pasteur/, '🥛'], [/meat|stockyard/, '🥩'], [/graz|pasture|barn|trough|fenc/, '🐄'], [/shear|clipper|barber|groom/, '✂️'], [/vet\b|vet rig/, '🩺'],
+  [/fish|trawler|\bnets?\b|sonar|aquacult|harbor|pier|seawall|dry-dock|cargo ship|seaport/, '🐟'], [/ice-maker|cold|refrigerat|cool/, '❄️'], [/can(ning|ned)|dehydrat|smoker|root cellar/, '🫙'],
+  [/mine|quarry|\bore|excavat|crusher|drill|gravel|stone/, '🪨'], [/forest|\blog|sawmill|lumber|firewood|firebreak|deadfall|watershed/, '🌲'], [/furnace|foundr|rolling mill|casting|steel|metal|slag|ingot/, '🔥'],
+  [/chemical|distill|mixer|centrifug|reactor|salt|lye|evaporation|containment|tank/, '⚗️'], [/power|volt|substation|transformer|insulator|\bline/, '🔌'], [/battery|batteries|coil/, '🔋'],
+  [/wind/, '🌬️'], [/solar/, '☀️'], [/\bdam\b|hydro/, '🌊'], [/fuel|pipeline|biodiesel|pellet|gasket|depot|compressor|\boil/, '⛽'], [/filter|chlorinat|treatment|sewage|digester|compost/, '♻️'],
+  [/cnc|lathe|press|weld|tool|gear|gantry|crane|machine bay|industrial hall/, '🔧'], [/spin|loom|textile|sew|cloth|mill race|dye/, '🧵'], [/tann|leather/, '👞'],
+  [/kiln|brick|cement|glass|asphalt|aggregate|masonry|\broof|\btile/, '🧱'], [/salvage|scrap|shredder|spare|sandblast|alternator|fastener|diagnostic|\blift/, '♻️'],
+  [/highway|road|grader|paver|pothole/, '🛣️'], [/bridge|girder|tunnel|embankment|pass\b|pile driver/, '🌉'], [/housing|residential|\bhall|square|plaza|scaffold|truss|cabinet|earthmover|panel saw|concrete/, '🏘️'],
+  [/rail|train|track|ballast|freight/, '🚂'], [/truck|weigh|weighbridge|bike|pallet|tarp|forklift|conveyor/, '🚚'], [/market|kiosk|dock|canopy|crate|gazette|\bseal/, '🏪'],
+  [/\blab|\btest|spectromet|purity|moisture|scale|weight|\bstamp|calibrat|reference/, '⚖️'], [/warehouse|vault|storage|dehumidif|barcode|desiccant|repellent|fumigat/, '📦'],
+  [/hospital|clinic|surgical|quarantine|x-ray|mri|autoclave|ambulance|splint|gauze|hvac|generator/, '🏥'], [/pharma|cleanroom|bio-ferment|pill|\bstill|antibiotic|antiseptic|greenhouse|medicin|botanical/, '💊'],
+  [/bath|\bspa\b|laundry|soap|uv steril|water heater|boiler/, '🧼'], [/fiber|radio|tower|ground station|server|network|terminal|cable|splic/, '📡'],
+  [/school|apprentice|training|workshop|workbench|practice|badge|simulator|\brig\b/, '🎓'], [/library|research|blueprint|archiv|printing|book|scanner|manual|notebook|paper/, '📚'],
+  [/town hall|civic|voting|ballot/, '🗳️'], [/fire|siren|emergency|dispatch/, '🚒'], [/\bmap/, '🗺️'],
+];
+const dirIcon = (x, kind) => (DIR_ITEM_IC.find(([re]) => re.test(String(x.name || '').toLowerCase())) || [null, DIR_KIND_IC[kind] || DIR_KIND_IC[x.kind] || '•'])[1];
+const dic = (e) => `<span class="dic" aria-hidden="true">${e}</span>`;
 const prioOf = (p) => (p.people ? `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span><span class="muted small">${p.people}</span>` : '');
 const prioHtml = (t, p) => `<span class="prio" data-target="${esc(t)}" data-mine="${p.mine}" title="${p.people ? `everyone: ${p.marker} (${p.avg} ▲ of 5 from ${p.people})` : 'no priority yet'}${p.mine ? ` · mine: ${p.mine} ▲` : ''} — click: my priority (5 = first; the same again: take it back)">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="psym${n <= p.mine ? ' on' : ''}" data-prioset="${n}" aria-label="priority ${n}">▲&#xFE0E;</button>`).join('')}<span class="pagg">${prioOf(p)}</span></span>`;
 S.dirOpen = new Set();
@@ -3780,18 +3847,18 @@ async function drawDirections(repo) {
   if (r.error) { box.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
   if (!r.groups.length) { box.innerHTML = `<div class="empty">no direction branches on this node — tools/directions/build.mjs writes them; a Radicle fetch brings others'</div>`; return; }
   const all = [];
-  const row = (x, kindName) => { all.push(x); const known = x.repo && x.id && !String(x.target).startsWith('gen:');
-    return `<div class="dirrow" data-find="${esc(`${x.name} ${kindName || ''}`.toLowerCase())}"><span class="nm">${known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>` : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name)}</span>
+  const row = (x, kindName, kind) => { all.push(x); const known = x.repo && x.id && !String(x.target).startsWith('gen:');
+    return `<div class="dirrow" data-find="${esc(`${x.name} ${kindName || ''}`.toLowerCase())}"><span class="nm">${dic(dirIcon(x, kind))}${known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>` : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name)}</span>
       <span class="muted small">${esc(kindName || DIR_KIND[x.kind] || x.kind || '')}${x.value ? ` · ${glb(x.value)}` : ''}${x.ledger ? ' · ✦ ledger' : ''}${x.gsp_phase ? ` · <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}</span>${prioHtml(x.target, x.prio)}</div>`; };
-  const list = (title, xs, kindName) => (xs.length ? `<h5>${title} <span class="muted small">${xs.length}</span></h5>${xs.map(x => row(x, kindName ? kindName(x) : null)).join('')}` : '');
+  const list = (title, xs, kindName, kind) => (xs.length ? `<h5>${dic(DIR_KIND_IC[kind] || '•')}${title} <span class="muted small">${xs.length}</span></h5>${xs.map(x => row(x, kindName ? kindName(x) : null, kind)).join('')}` : '');
   const open = (k) => (S.dirOpen.has(k) ? ' open' : ''), openG = (k) => (S.dirShut.has(k) ? '' : ' open');
-  box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${openG(g.target)}><summary><b>${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
-    ${g.directions.map(d => `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
+  box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${openG(g.target)}><summary><b>${dic(DIR_GROUP_IC[g.group] || '🗂️')}${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
+    ${g.directions.map(d => `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${dic(DIR_DIR_IC[d.direction] || '🧭')}${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
       ${repo === 'infrastructure'
-        ? list('Built infrastructure', d.built, () => 'built') + list('Support <span class="muted small">— keeping it working</span>', d.generic.filter(x => x.kind === 'support'), () => 'generic · support') + list('Expansion', d.generic.filter(x => x.kind === 'expansion'), () => 'generic · expansion')
-        : list('Provisioned industry <span class="muted small">— machines anyone may use</span>', d.machines, () => 'machine') + list('Goods', d.generic.filter(x => x.kind === 'good'), () => 'generic · good') + list('Services', d.generic.filter(x => x.kind === 'service'), () => 'generic · service') + list('Projects', d.generic.filter(x => x.kind === 'project'), () => 'generic · project')}
-      ${list('Known GSPs', d.gsps)}</div></details>`).join('')}</details>`).join('')
-    + (r.unplaced.length ? `<details class="dirgroup"><summary><b>Not placed yet</b> <span class="muted small">${r.unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${r.unplaced.map(x => row(x)).join('')}</div></details>` : '');
+        ? list('Built infrastructure', d.built, () => 'built', 'built') + list('Support <span class="muted small">— keeping it working</span>', d.generic.filter(x => x.kind === 'support'), () => 'generic · support', 'support') + list('Expansion', d.generic.filter(x => x.kind === 'expansion'), () => 'generic · expansion', 'expansion')
+        : list('Provisioned industry <span class="muted small">— machines anyone may use</span>', d.machines, () => 'machine', 'machine') + list('Goods', d.generic.filter(x => x.kind === 'good'), () => 'generic · good', 'good') + list('Services', d.generic.filter(x => x.kind === 'service'), () => 'generic · service', 'service') + list('Projects', d.generic.filter(x => x.kind === 'project'), () => 'generic · project', 'project')}
+      ${list('Known GSPs', d.gsps, null, 'gsp')}</div></details>`).join('')}</details>`).join('')
+    + (r.unplaced.length ? `<details class="dirgroup"><summary><b>${dic('📍')}Not placed yet</b> <span class="muted small">${r.unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${r.unplaced.map(x => row(x)).join('')}</div></details>` : '');
   for (const d of $$('details[data-key]', box)) d.addEventListener('toggle', () => {
     if (d.classList.contains('dirgroup')) { if (d.open) S.dirShut.delete(d.dataset.key); else S.dirShut.add(d.dataset.key); }
     else if (d.open) S.dirOpen.add(d.dataset.key); else S.dirOpen.delete(d.dataset.key);

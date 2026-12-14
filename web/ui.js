@@ -75,7 +75,7 @@ export const icon = (name, cls = '') => P[name] ? `<svg class="ic ${cls}" viewBo
 
 // the tabs: an icon and a colour each
 const TABS = { wallet: ['wallet', '#e0b44c'], market: ['market', '#3987e5'], barter: ['rings', '#9b6ee8'], map: ['map', '#2bb3a3'], histogram: ['histogram', '#e57a39'],
-  stats: ['histogram', '#3fa7e5'], pools: ['pools', '#3fa7e5'], projects: ['projects', '#3fae6a'], governance: ['governance', '#d9a426'], network: ['network', '#8f8e86'] };
+  stats: ['histogram', '#3fa7e5'], pools: ['pools', '#3fa7e5'], projects: ['projects', '#3fae6a'], governance: ['governance', '#d95926'], network: ['network', '#8f8e86'] };
 for (const a of document.querySelectorAll('#tabs a')) {
   const k = a.getAttribute('href').slice(1), t = TABS[k];
   if (!t) continue;
@@ -92,7 +92,7 @@ addEventListener('hashchange', paint); paint();
 const BY_WORD = [
   [/voucher|holding/i, 'ticket', '#e0b44c'], [/measured|value|balance|lots?\b/i, 'scale', '#3987e5'], [/wealth|share/i, 'pie', '#9b6ee8'],
   [/expir|yellow/i, 'hourglass', '#ec835a'], [/ring|barter|trade/i, 'rings', '#9b6ee8'], [/score|rating|power/i, 'star', '#e0b44c'],
-  [/member|person|backer|giver|officer/i, 'user', '#3fae6a'], [/region|where|station/i, 'pin', '#2bb3a3'], [/vote|proposal|pass|quorum|reject|rework/i, 'vote', '#d9a426'],
+  [/member|person|backer|giver|officer/i, 'user', '#3fae6a'], [/region|where|station/i, 'pin', '#2bb3a3'], [/vote|proposal|pass|quorum|reject|rework/i, 'vote', '#d95926'],
   [/event|network|peer|source/i, 'network', '#8f8e86'], [/pool/i, 'pools', '#3fa7e5'], [/project|fund|deliver/i, 'projects', '#3fae6a'],
   [/open offer|offer|market/i, 'tag', '#3987e5'], [/notice/i, 'bell', '#fab219'], [/package/i, 'box', '#3fa7e5'], [/deliver|courier/i, 'truck', '#2bb3a3'],
   [/gift/i, 'gift', '#e86e9b'], [/burn|drift|invariant|measure/i, 'shield', '#3fae6a'], [/suggest|take now|for my/i, 'sparkle', '#e0b44c'],

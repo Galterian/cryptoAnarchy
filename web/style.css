@@ -418,6 +418,9 @@ details.planned > summary { cursor: pointer; }
 .dirlist h5 { margin: 8px 0 2px; font-size: 12px; color: var(--ink-2, #c8c6bd); }
 .dirrow { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-bottom: 1px solid #ffffff0a; }
 .dirrow .nm { flex: 1 1 auto; min-width: 0; }
+/* the icon of a group, direction, list or item (user 2026-12-15) */
+.dic { display: inline-block; width: 1.35em; margin-right: 4px; text-align: center; font-size: 1.05em; line-height: 1; font-style: normal; }
+.dirlist h5 .dic { font-size: 1em; }
 .prio { display: inline-flex; align-items: center; gap: 1px; white-space: nowrap; }
 .prio .psym { background: none; border: none; padding: 0 1px; font-size: 13px; line-height: 1; cursor: pointer; color: #ffffff30; }
 .prio .psym.on { color: #e5793a; }
@@ -714,3 +717,8 @@ ol.onbsteps li.now { color: var(--gold, #e0b84a); }
 ol.onbsteps li.now::after { content: ''; display: inline-block; width: 10px; height: 10px; margin-left: 8px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: onbspin .8s linear infinite; vertical-align: -1px; }
 @keyframes onbspin { to { transform: rotate(360deg); } }
 dialog.onbdlg select[name="region"] { width: 100%; }
+
+/* My open offers: a styled ✕ closes (withdraws) one */
+button.xbtn { color: #ff8a80; border-color: color-mix(in srgb, #e5534b 55%, transparent); background: color-mix(in srgb, #e5534b 14%, transparent); border-radius: 999px; padding: 2px 6px; line-height: 1; }
+button.xbtn:hover { color: #fff; background: color-mix(in srgb, #e5534b 34%, transparent); border-color: #e5534b; }
+button.xbtn .b-ic { opacity: 1; }
