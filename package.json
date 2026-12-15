@@ -1,11 +1,15 @@
 {
  "name": "cryptoanarchy",
- "version": "0.18.0",
+ "version": "0.20.0",
  "description": "golden Lion economy on a decentralised HashGraph: Radicle + libp2p gossip + Nostr + GunDB, TMJ map export",
  "type": "module",
  "private": true,
- "engines": { "node": ">=18" },
- "bin": { "ca": "bin/ca.mjs" },
+ "engines": {
+  "node": ">=18"
+ },
+ "bin": {
+  "ca": "bin/ca.mjs"
+ },
  "scripts": {
   "test": "node tools/check-all.mjs",
   "serve": "node bin/ca.mjs serve",

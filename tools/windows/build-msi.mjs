@@ -109,7 +109,7 @@ console.log(`[msi] Node.js ${nodeV}, Radicle from ${RAD}`);
 
 // the live tiers (libp2p gossipsub, Gun): package.json's optionalDependencies
 if (!has('no-live')) {
-  const r = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--no-package-lock'], { cwd: ca, stdio: 'inherit', shell: true });
+  const r = spawnSync('cmd.exe', ['/d', '/c', 'npm', 'install', '--omit=dev', '--no-audit', '--no-fund', '--no-save', '--no-package-lock'], { cwd: ca, stdio: 'inherit' });
   if (r.status !== 0) console.warn('[msi] !! npm install failed: the MSI runs without the live tiers (--no-live to skip it)');
 }
 const count = (d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).length;
@@ -172,7 +172,7 @@ console.log(`[msi] ${wxsFile}`);
 if (has('stage-only')) process.exit(0);
 
 // ---- the MSI ----
-const wix = [path.join(os.homedir(), '.dotnet', 'tools', 'wix.exe'), 'wix'].find(w => spawnSync(w, ['--version'], { encoding: 'utf8', shell: w === 'wix' }).status === 0);
+const wix = [path.join(os.homedir(), '.dotnet', 'tools', 'wix.exe'), 'wix'].find(w => (w === 'wix' ? spawnSync('cmd.exe', ['/d', '/c', 'wix', '--version'], { encoding: 'utf8' }) : spawnSync(w, ['--version'], { encoding: 'utf8' })).status === 0);
 if (!wix) {
   console.error('[msi] WiX v5 is missing — install it once (needs the .NET SDK):\n  dotnet tool install --global wix --version 5.0.2\nthen run this again (the stage and the .wxs are ready).');
   process.exit(3);
