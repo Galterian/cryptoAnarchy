@@ -159,5 +159,21 @@ function fakeBridge(dir, nid, { seedRepo = null, storage = null } = {}) {
   ok(st.length === 2 && st[0].connected && !st[1].connected && st[1].addr === '92-5-138-121.sslip.io:8776', 'the desktop rad node’s sessions are read');
 }
 
+// the Windows app bundles rad.exe (user 2026-12-15: the MSI, tools/windows/desktop-entry.mjs): CA_RAD_BIN's rad is run
+// itself, not through WSL — here a fake rad that answers `node status --only nid` and logs what it was asked
+if (process.platform !== 'win32') {
+  const { radCli } = await import('../src/radicle-node.mjs');
+  const bin = tmp('radbin'), log = path.join(bin, 'asked.log'), NID = 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
+  fs.writeFileSync(path.join(bin, 'rad'), `#!/bin/sh\necho "$*" >> '${log}'\n[ "$1 $2" = "node status" ] && echo ${NID}\nexit 0\n`, { mode: 0o755 });
+  const was = process.env.CA_RAD_BIN;
+  process.env.CA_RAD_BIN = bin;
+  try {
+    const b = await radCli();
+    ok(b?.nid === NID, `CA_RAD_BIN: the bundled rad answers (${b?.nid})`);
+    await b?.call('follow', { follow: ['z6MkwQ1jvUAUqtomPqNKQPdw45HKegDn6c85mnFXSG2bVRhr'] });
+    ok(/^follow z6MkwQ1j/m.test(fs.readFileSync(log, 'utf8')), 'CA_RAD_BIN: follow goes to the bundled rad');
+  } finally { if (was === undefined) delete process.env.CA_RAD_BIN; else process.env.CA_RAD_BIN = was; }
+}
+
 console.log(fails ? `${fails}/${checks} radicle-node checks FAILED` : `all radicle-node checks passed (${checks})`);
 process.exit(fails ? 1 : 0);

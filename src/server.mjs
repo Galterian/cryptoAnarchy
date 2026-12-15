@@ -20,7 +20,8 @@
 //                      a job: demo → a member of my region taken over, or a new one with its whole history ≈ 5,000 gL; else my profile
 //   GET  /api/onboard  { needed, job: { running, steps, result, error }, regions }
 //   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups, birth_year, gender, interests, expertise }
-//   POST /api/offer-draft { holding, units?, text?, no_llm? }   the 1.7B picks what to ask for my voucher; the units are made fair here
+//   POST /api/offer-draft { holding, units?, text?, current?, expendable?, no_llm? }   the 1.7B picks what to ask for my voucher (or, with
+//     no holding and current.want, which of my vouchers to give for it); the units are made fair here
 //   POST /api/proposal-draft { text?, no_llm? }   the 8B analyses the market and people's needs and drafts a governance
 //        proposal (checked by the fold's proposal rules); without the 8B, the ledger facts and a text proposal
 //   GET  /api/directions?repo=infrastructure|industry   the groups → directions (their branches): generic GSPs, the
@@ -555,7 +556,7 @@ export function views(node) {
     async offerDraft(b, onText = null) {
       const { S, catalog } = st();
       const current = b.current && Array.isArray(b.current.want) ? { per: b.current.per, want: b.current.want.slice(0, 6) } : null;
-      return plain(await draftOffer({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, holding: String(b.holding || ''), units: Number.isInteger(b.units) ? b.units : undefined, text: String(b.text || '').slice(0, 300), current, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText }));
+      return plain(await draftOffer({ S, person: b.as || b.for || node.selfId?.() || node.identity.id, catalog, holding: String(b.holding || ''), units: Number.isInteger(b.units) ? b.units : undefined, text: String(b.text || '').slice(0, 300), current, expendable: (Array.isArray(b.expendable) ? b.expendable : []).map(String).slice(0, 200), cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText }));
     },
     async proposalDraft(b, onText = null) {
       const { S, catalog } = st();
@@ -680,8 +681,10 @@ async function body(req) {
 
 // the app's version and the published one (user 2026-12-10: "I should be able to get the version update"): the APK
 // carries build.json (tools/android/version.py); https://<CA_HOST>/apk/version.json is the latest published APK.
-// Checked at most every 10 minutes; offline → no update shown.
+// Checked at most every 10 minutes; offline → no update shown. The Windows app (build.json platform windows) reads
+// version-windows.json beside it: its MSI (tools/windows/publish-msi.sh).
 const UPDATE_URL = process.env.CA_UPDATE_URL || 'https://ca.92-5-138-121.sslip.io/apk/version.json';
+const updateUrl = (platform) => (platform === 'windows' ? UPDATE_URL.replace(/version\.json$/, 'version-windows.json') : UPDATE_URL);
 let latestSeen = { at: 0, v: null };
 async function appVersion() {
   const read = (f) => { try { return JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8')); } catch { return null; } };
@@ -689,11 +692,11 @@ async function appVersion() {
   const mine = { name: build?.name || pkg?.version || null, code: build?.code ?? null, mode: build?.mode || null, app: !!build, platform: build?.platform || null };
   if (Date.now() - latestSeen.at > 600_000) {
     latestSeen.at = Date.now();
-    try { const r = await fetch(UPDATE_URL, { signal: AbortSignal.timeout(5000) }); if (r.ok) latestSeen.v = await r.json(); } catch { /* offline */ }
+    try { const r = await fetch(updateUrl(mine.platform), { signal: AbortSignal.timeout(5000) }); if (r.ok) latestSeen.v = await r.json(); } catch { /* offline */ }
   }
   const latest = latestSeen.v && Number.isInteger(latestSeen.v.code) ? latestSeen.v : null;
   // the published version is the APK's: iOS is told nothing
-  return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, UPDATE_URL).href : null };
+  return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, updateUrl(mine.platform)).href : null };
 }
 
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {

@@ -114,6 +114,22 @@ ok(llmConfig(home, { CA_MOBILE: '1' }, { tier: 'small' }).url === 'https://ca.92
   ok(okAs.ok_as_is && okAs.fair && /OK as it is/.test(okAs.why), `within ±10 % and nothing better: OK as it is (${okAs.why})`);
   const off = await draftOffer({ S, person: a.id, catalog, holding: bread, current: { per: 2, want: [{ def: { id: 'svc_bicycle_repair' }, units: 1 }] } });
   ok(!off.ok_as_is && off.fair, `outside ±10 % (2 loaves for a repair): a fair draft instead (${off.pct} %)`);
+  // no voucher, only what I want (user 2026-12-15: "work without setting up my voucher … the 1.7B to be able to extract
+  // the proper match from my vouchers"): the 1.7B picks which of mine (the expendable one first), the bundle is computed
+  const want = [{ def: { repo: 'services', id: 'svc_bicycle_repair' }, units: 1 }];
+  let askedGive = null;
+  const pickC1 = async (url, { body }) => { askedGive = JSON.parse(body); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ pick: ['c1', 'c9'], why: 'bread is expendable' }) } }] }), text: async () => '' }; };
+  const gv = await draftOffer({ S, person: a.id, catalog, holding: '', current: { per: 1, want }, expendable: [bread], cfg: { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 }, fetchImpl: pickC1 });
+  ok(gv.source === '1.7b' && gv.picked_voucher && gv.draft.holding === bread && /c1: good_bread_loaf .*marked expendable/.test(askedGive?.messages?.[1]?.content || '') && gv.problems.some(p => /c9/.test(p)),
+    `no voucher: the 1.7B picked my expendable bread for what I want (${JSON.stringify(gv.draft)} ${gv.problems})`);
+  ok(gv.draft.per === 8 && gv.draft.units === 8 && gv.draft.want[0].units === 1 && gv.fair, `one fair bundle of it: 8 loaves for the repair (${gv.pct} %)`);
+  const gr = await draftOffer({ S, person: a.id, catalog, holding: '', current: { per: 1, want }, expendable: [bread] });
+  ok(gr.source === 'matcher' && gr.draft.holding === bread && gr.fair, `no 1.7B: the expendable voucher by rule, still fair (${gr.why})`);
+  // none of my vouchers meets 8 kg cheese (192 gL): the nearest amount that one does, 12 taxi rides for 6 kg — never a flat for 48 kg
+  const { fairBundle } = await import('../src/offer-draft.mjs');
+  const taxi = fairBundle({ unit: 1200, free: 12, wants: [{ value: 2400, units: 8 }] }), flat = fairBundle({ unit: 115000, free: 1, wants: [{ value: 2400, units: 8 }] });
+  ok(taxi.per === 12 && taxi.units[0] === 6 && taxi.off === 0 && taxi.far < flat.far, `fewer of what I want when my voucher cannot cover it (taxi ${JSON.stringify(taxi)}, flat ×${flat.units[0]})`);
+  ok(/choose my voucher/.test((await draftOffer({ S, person: a.id, catalog, holding: '' })).error || ''), 'no voucher and nothing wanted: it asks for one or the other');
 }
 {
   // one dear item for one cheap unit (the lithium case: +66 %): searched, never the halves split

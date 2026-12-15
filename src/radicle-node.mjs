@@ -188,13 +188,15 @@ export function doorValid(d, now = Date.now()) {
 // ---- a desktop's stock `rad` node as a bridge (no append / read: its branches are pushed by `ca sync`) ----
 
 const NID_RE = /^z6Mk[1-9A-HJ-NP-Za-km-z]{40,50}$/, RID_RE = /^rad:z[1-9A-HJ-NP-Za-km-z]{20,60}$/, ADDR_RE = /^[\w.[\]:-]+:\d{1,5}$/;
-/** `rad …` — in WSL when this runs on Windows (the desktop's Radicle lives there) */
+/** `rad …` — CA_RAD_BIN's rad (the Windows app bundles rad.exe: tools/windows/desktop-entry.mjs); else in WSL when this runs
+ *  on Windows (the desktop's Radicle lives there) */
 function radRun(args, { timeout = 60_000 } = {}) {
   for (const a of args) if (!/^[\w.:@[\]/=-]+$/.test(a)) return Promise.reject(new Error(`rad: refusing argument ${a}`));
-  const [cmd, argv] = process.platform === 'win32'
+  const own = ENV.CA_RAD_BIN ? path.join(ENV.CA_RAD_BIN, process.platform === 'win32' ? 'rad.exe' : 'rad') : null;
+  const [cmd, argv] = own ? [own, args] : process.platform === 'win32'
     ? ['wsl.exe', ['-d', ENV.CA_WSL_DISTRO || 'Ubuntu', '--', 'bash', '-lc', `PATH="$HOME/.radicle/bin:$PATH" rad ${args.join(' ')}`]]
     : ['rad', args];
-  const env = process.platform === 'win32' ? process.env : { ...process.env, PATH: `${path.join(os.homedir(), '.radicle', 'bin')}${path.delimiter}${process.env.PATH}` };
+  const env = own ? { ...process.env, PATH: `${ENV.CA_RAD_BIN}${path.delimiter}${process.env.PATH}` } : process.platform === 'win32' ? process.env : { ...process.env, PATH: `${path.join(os.homedir(), '.radicle', 'bin')}${path.delimiter}${process.env.PATH}` };
   const once = () => new Promise((resolve, reject) => execFile(cmd, argv, { env, encoding: 'utf8', timeout, windowsHide: true, maxBuffer: 1 << 24 },
     (err, stdout, stderr) => (err ? reject(Object.assign(new Error(String(stderr || err.message).trim().split('\n').pop()), { out: String(stdout || '').replace(/\0/g, '') })) : resolve(stdout))));
   // wsl.exe now and then fails to reach its service (Wsl/Service/WSAETIMEDOUT, a UTF-16 message on stdout): try again

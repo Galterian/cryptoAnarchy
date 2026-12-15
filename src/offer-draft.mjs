@@ -6,9 +6,12 @@
 // my wishes first, then what the market offers most.
 // The aim is ±10 % (or the barter tolerance if tighter); what I already wrote, if within it and nothing nearer or wished
 // for comes up, is OK as it is (user 2026-12-10). onText(json): the steps as they happen, and the 1.7B's answer as written.
-//   draftOffer({ S, person, catalog, holding, units?, text?, current?: { per, want }, cfg?, fetchImpl?, onText? })
+//   draftOffer({ S, person, catalog, holding, units?, text?, current?: { per, want }, expendable?: [holding], cfg?, fetchImpl?, onText? })
 //     → { source: '1.7b'|'matcher', draft: { holding, units, per, want: [{ def, units }], days }, give, ask, pct, fair,
 //         tolerance_pct, ok_as_is?, why, problems, ms, llm_error? }
+// No voucher, only what I want (user 2026-12-15: "work without setting up my voucher … only put I want in exchange … the
+// 1.7B to be able to extract the proper match from my vouchers"): the 1.7B picks WHICH of my vouchers to give (the
+// expendable ones first, never a wished-for one); the bundle of it is computed here, one bundle for what I want.
 import { reserved, isInfraWork } from './economy.mjs';
 import { askJson, progress } from './llm.mjs';
 
@@ -19,6 +22,7 @@ export const DRAFT_SCHEMA = {
     why: { type: 'string', maxLength: 200 },
   },
 };
+const SYSTEM_GIVE = `You help one person write a barter offer in cryptoAnarchy. Nothing is paid in money; vouchers are swapped. The person already knows what they want in exchange; choose ONE or TWO of the person's OWN vouchers from the candidate list to offer for it: prefer the ones they marked expendable or their text names, never what they wish for, then what they hold most of. Answer with candidate ids (c1, c2 …) and a short reason. Do not compute quantities.`;
 const SYSTEM = `You help one person write a barter offer in cryptoAnarchy. Nothing is paid in money; vouchers are swapped. Choose ONE or TWO items from the candidate list that this person should ask in exchange for their voucher: prefer what they wish for or what their text asks for, then what is easy to get nearby. Answer with candidate ids (c1, c2 …) and a short reason. Do not compute quantities.`;
 
 const valueOf = (S, id) => S.market.get(id)?.value || 0;
@@ -67,8 +71,105 @@ export function fairUnits({ unit, units, picks }) {
   return best;
 }
 
-export async function draftOffer({ S, person, catalog, holding, units, text = '', current = null, cfg = null, fetchImpl, onText = null } = {}) {
+/** My vouchers I could offer for what I want: free units, a market value, the same infrastructure side; expendable first. */
+export function giveCandidates({ S, person, catalog, wantIds, infra, expendable = new Set(), limit = 20 }) {
+  const wished = new Set([...(S.wishes.get(person)?.values() || [])].map(w => (typeof w.def === 'string' ? w.def.split('/').pop() : w.def?.id)));
+  const out = [];
+  for (const h of S.holdings.values()) {
+    if (h.revoked || h.gsp === 'promise' || (h.gsp === 'good' && !h.minted) || wantIds.has(h.def.id) || wished.has(h.def.id)) continue;
+    if (h.obligation && !S.rules.trade?.infra_for_infra) continue;
+    if (S.rules.trade?.infra_for_infra && isInfraWork(h.def) !== infra) continue;
+    const free = (h.owners.get(person) || 0) - reserved(S, h.id, person), value = valueOf(S, h.def.id);
+    if (free < 1 || value <= 0) continue;
+    out.push({ h, d: catalog.list().find(d => d.id === h.def.id) || h.def, units: free, value, expendable: expendable.has(h.id) });
+  }
+  return out.sort((a, b) => (b.expendable - a.expendable) || (b.units * b.value - a.units * a.value) || (a.h.id < b.h.id ? -1 : 1)).slice(0, limit);
+}
+
+/** One bundle of my voucher for what I want: per units of it (1…free) nearest what I want. When no bundle of it meets
+ *  what I want within tol, what I want is scaled — fewer or more of it (one item: 1…10× its units; several: all ×1…10) —
+ *  to the amount nearest what I asked that does (12 taxi rides for 6 kg cheese, not a flat for 48 kg).
+ *  wants: [{ value, units }] → { per, units: [..], give, ask, off, far } (far: how far from what I asked, 0 = as asked) */
+export function fairBundle({ unit, free, wants, tol = 0.1 }) {
+  const asked = wants.reduce((a, w) => a + w.value * w.units, 0);
+  const scales = wants.length === 1 ? Array.from({ length: 10 * wants[0].units }, (_, u) => [u + 1]) : Array.from({ length: 10 }, (_, k) => wants.map(w => w.units * (k + 1)));
+  let best = null, near = null;
+  for (const us of scales) {
+    const ask = us.reduce((a, u, n) => a + u * wants[n].value, 0), far = Math.abs(Math.log(ask / asked));
+    for (const p of new Set([Math.floor(ask / unit), Math.ceil(ask / unit)])) {
+      const per = Math.min(free, Math.max(1, p)), give = per * unit, off = Math.abs(ask - give) / Math.min(ask, give), x = { per, units: us, give, ask, off, far };
+      if (off <= tol + 1e-9 && (!best || far < best.far - 1e-9 || (Math.abs(far - best.far) < 1e-9 && off < best.off))) best = x;
+      if (!near || off < near.off - 1e-9) near = x;
+    }
+  }
+  return best || near;
+}
+
+async function draftGive({ S, person, catalog, current, text, expendable, cfg, fetchImpl, say, onText, t0, problems, tolPct, tol, pctOf, sg }) {
+  const wants = [];
+  for (const w of current.want.slice(0, 6)) {
+    const id = typeof w?.def === 'string' ? w.def.split('/').pop() : w?.def?.id;
+    const d = catalog.list().find(x => x.id === id), u = Math.max(1, Math.trunc(Number(w.units) || 1));
+    if (!d) return { error: `unknown item ${id}`, ms: 0 };
+    if (valueOf(S, id) <= 0) return { error: `${d.name || id} has no market value yet`, ms: 0 };
+    wants.push({ d, units: u });
+  }
+  const infra = wants.some(x => isInfraWork(x.d));
+  if (S.rules.trade?.infra_for_infra && wants.some(x => isInfraWork(x.d) !== infra)) return { error: 'infrastructure work is bartered only for other infrastructure work: ask for one kind or the other', ms: 0 };
+  const ask = wants.reduce((a, x) => a + valueOf(S, x.d.id) * x.units, 0);
+  say.step(`what I want: ${wants.map(x => `${x.d.name || x.d.id} ×${x.units}`).join(' + ')}, ≈ ${(ask / 100).toFixed(2)} gL — which of my vouchers to give, within ±${tolPct} %`);
+  const cands = giveCandidates({ S, person, catalog, wantIds: new Set(wants.map(x => x.d.id)), infra, expendable: new Set(expendable) });
+  if (!cands.length) return { error: 'none of my vouchers is free to offer for it (open offers hold them, or it is what I want)', ms: Date.now() - t0 };
+  say.step(`${cands.length} of my vouchers could go${cands.some(c => c.expendable) ? ' — the expendable ones first' : ''}`);
+  const fitOf = (c) => ({ c, f: fairBundle({ unit: c.value, free: c.units, wants: wants.map(x => ({ value: valueOf(S, x.d.id), units: x.units })), tol }) });
+  // the better fit: within the tolerance and nearest what I asked, then the nearest in value
+  const fits = (x) => x.f.off <= tol + 1e-9, better = (x, y) => (fits(y) - fits(x)) || (fits(x) ? x.f.far - y.f.far : 0) || x.f.off - y.f.off;
+  const asAsked = (x) => fits(x) && x.f.far < 1e-9;
+  let picks = null, why = '', source = 'matcher', llmError;
+  if (cfg?.url) {
+    say.step('asking the 1.7B which of my vouchers to give…');
+    const list = cands.map((c, i) => `c${i + 1}: ${c.d.id} — ${c.h.title || c.d.name} (≈ ${(c.value / 100).toFixed(2)} gL per ${c.d.unit || 'unit'}; they hold ${c.units} free${c.expendable ? '; marked expendable' : ''})`).join('\n');
+    const user = `They want: ${wants.map(x => `${x.d.name || x.d.id} ×${x.units}, ≈ ${(valueOf(S, x.d.id) / 100).toFixed(2)} gL each`).join('; ')}.\n${text ? `What they say: ${String(text).slice(0, 300)}\n` : ''}Their vouchers:\n${list}`;
+    const r = await askJson(cfg, { system: SYSTEM_GIVE, user, schema: DRAFT_SCHEMA, name: 'offer_give', maxTokens: 200, temperature: 0.2, ...(fetchImpl ? { fetchImpl } : {}), ...(onText ? { onText: (t) => say.writing(t) } : {}) });
+    if (r.error) llmError = `1.7B: ${r.error}`;
+    else {
+      picks = [];
+      for (const id of (Array.isArray(r.json?.pick) ? r.json.pick : []).slice(0, 2).map(x => String(x).trim())) {
+        const c = cands[Number(/^c(\d+)$/.exec(id)?.[1]) - 1];
+        if (!c) { problems.push(`dropped ${id}: not one of my vouchers`); continue; }
+        if (!picks.includes(c)) picks.push(c);
+      }
+      if (picks.length) { source = '1.7b'; why = String(r.json.why || '').slice(0, 200); } else { picks = null; llmError = '1.7B: nothing valid picked'; }
+    }
+    say.step(picks ? `the 1.7B picked ${picks.map(c => c.h.title).join(' or ')}` : `${llmError} — choosing by rule`);
+  }
+  // an offer gives one voucher: of the picks, the one that fits best; none fits → the first of mine that does
+  let best = (picks || []).map(fitOf).sort(better)[0];
+  if (!best || !asAsked(best)) {
+    const all = cands.map(fitOf), byRule = all.find(asAsked) || [...all].sort(better)[0];
+    if (best && byRule.c !== best.c && better(byRule, best) < 0) { problems.push(`${best.c.h.title} comes to ${sg(pctOf(best.f))}${fits(best) ? ` (only for ${wants.map((x, n) => `${x.d.name || x.d.id} ×${best.f.units[n]}`).join(' + ')})` : ''}: ${byRule.c.h.title} fits`); say.step(`${best.c.h.title} cannot meet it (${sg(pctOf(best.f))}): ${byRule.c.h.title} instead`); }
+    if (!best || better(byRule, best) < 0) { best = byRule; source = 'matcher'; why = best.c.expendable ? `${best.c.h.title} is marked expendable` : `I hold most of ${best.c.h.title}`; }
+  }
+  const { c, f } = best;
+  wants.forEach((x, n) => { if (f.units[n] !== x.units) problems.push(`${x.d.name || x.d.id}: ${x.units} → ${f.units[n]} (what ${c.h.title} meets within ±${tolPct} %)`); });
+  if (c.h.obligation) problems.push(`${c.h.title} is an obligation`);
+  const pct = pctOf(f), fair = f.off <= tol + 1e-9;
+  say.step(`${c.h.title} ×${f.per} for ${wants.map((x, n) => `${x.d.name || x.d.id} ×${f.units[n]}`).join(' + ')}: ${sg(pct)} ${fair ? `— within ±${tolPct} %` : `— the nearest it gets (outside ±${tolPct} %)`}`);
+  return {
+    source, why, problems, ms: Date.now() - t0, tolerance_pct: tolPct, picked_voucher: true, ...(llmError ? { llm_error: llmError } : {}),
+    draft: { holding: c.h.id, units: f.per, per: f.per, want: wants.map((x, n) => ({ def: { repo: x.d.repo, id: x.d.id }, units: f.units[n] })), days: 14 },
+    give: f.give, ask: f.ask, pct, fair,
+  };
+}
+
+export async function draftOffer({ S, person, catalog, holding, units, text = '', current = null, expendable = [], cfg = null, fetchImpl, onText = null } = {}) {
   const t0 = Date.now(), problems = [], say = progress(onText);
+  if (!holding && current && Array.isArray(current.want) && current.want.length) {
+    const tolPct = Math.min(HELPER_TOL_PCT, S.rules.trade?.barter_tolerance_pct ?? 15);
+    return draftGive({ S, person, catalog, current, text, expendable, cfg, fetchImpl, say, onText, t0, problems, tolPct, tol: tolPct / 100,
+      pctOf: (f) => Math.round((f.ask / f.give - 1) * 1000) / 10, sg: (p) => `${p > 0 ? '+' : ''}${p} %` });
+  }
+  if (!holding) return { error: 'choose my voucher, or say what I want in exchange (the 1.7B then picks the voucher)', ms: 0 };
   const h = S.holdings.get(holding);
   if (!h || h.revoked) return { error: 'no such voucher', ms: 0 };
   if (h.obligation && !S.rules.trade?.infra_for_infra) return { error: 'an obligation is not offered', ms: 0 };

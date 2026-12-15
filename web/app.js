@@ -1564,10 +1564,10 @@ const ACTS = {
       ? 'Offer units of one of my vouchers in exchange for what I want (per unit), or give them away. The gL in brackets only measures.'
       : 'Offer units of one of my holdings for a price in gL; optional barter items.'),
     fields: () => (isBarter()
-      ? [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['want', 'I want in exchange (per bundle)', 'wants'], ['per', 'a bundle is … of my units', 'int', 1], ['to', 'only for', 'pick:persons?', '', 'anyone'], ['giveaway', 'give away (price 0) — no want', 'check'], ['ring', 'put it in an open ring: it closes by itself when others’ ring offers complete it (one item wanted)', 'check'], ['days', 'open for days', 'int', 30]]
+      ? [['holding', 'my voucher', 'holding?', '', '— none yet: ✨ help me picks it for what I want —'], ['units', 'units', 'int', 1], ['want', 'I want in exchange (per bundle)', 'wants'], ['per', 'a bundle is … of my units', 'int', 1], ['to', 'only for', 'pick:persons?', '', 'anyone'], ['giveaway', 'give away (price 0) — no want', 'check'], ['ring', 'put it in an open ring: it closes by itself when others’ ring offers complete it (one item wanted)', 'check'], ['days', 'open for days', 'int', 30]]
       : [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['price', 'price per unit (gL)', 'gl'], ['days', 'open for days', 'int', 30], ['want', 'barter: want (optional)', 'wants']]),
     body: f => (isBarter()
-      ? { holding: f.holding, units: f.units, days: f.days, ...(f.per > 1 ? { per: f.per } : {}), ...(f.to ? { to: f.to } : {}), ...(f.ring && !f.giveaway ? { ring: true } : {}), ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
+      ? { holding: f.holding || need([], 'choose my voucher — or let ✨ help me (1.7B) pick it for what I want'), units: f.units, days: f.days, ...(f.per > 1 ? { per: f.per } : {}), ...(f.to ? { to: f.to } : {}), ...(f.ring && !f.giveaway ? { ring: true } : {}), ...(f.giveaway ? { price: 0 } : { want: need(f.want, 'name what you want, or tick “give away”') }) }
       : { holding: f.holding, units: f.units, price: f.price, days: f.days, ...(f.want.length ? { want: f.want } : {}) }) },
   accept: { help: () => (isBarter() ? 'Take an open offer and hand over what it wants (the offer becomes the other parent of my event). Gifts need no give rows.' : 'Buy from an open offer (the offer becomes the other parent of my event).'),
     fields: () => [['offer', 'offer', 'pick:offers'], ['units', 'units', 'int', 1], ['give', 'I give', 'gives'], ...(isBarter() ? [['handover', 'how the goods travel', 'select:in person,courier,post,station'], ['station', `station (for station${nearestStation() ? `; here: ${nearestStation().name}` : ''})`, 'pick:stations?', 'here', '—'], ['delivery_days', 'within days (retention; post: 5)', 'int?']] : [])],
@@ -1761,18 +1761,21 @@ async function ask17(path, body, { out, lock = [], btn = null, busyText = '⏳ t
 // node computes the bundle and the units within ±10 % (or says what I wrote is OK as it is); I still sign it myself
 async function helpOffer() {
   const out = $('#offerAIOut'), holding = $('#actFields [name="holding"]')?.value, units = Number($('#actFields [name="units"]')?.value) || undefined;
-  if (!holding) { out.className = 'small err'; out.textContent = 'choose my voucher first'; return; }
   let current = null;
   try { const f = readFields(ACTS.offer); if (!f.giveaway && f.want?.length) current = { per: f.per || 1, want: f.want }; } catch { /* nothing wanted yet */ }
+  // no voucher chosen (user 2026-12-15: "work without setting up my voucher … the 1.7B to be able to extract the proper
+  // match from my vouchers"): from what I want, the 1.7B picks which of mine to give
+  if (!holding && !current) { out.className = 'small err'; out.textContent = 'choose my voucher, or add what I want in exchange — the 1.7B then picks the voucher'; return; }
   const btn = $('#offerAIBtn');
   try {
-    const r = await ask17('offer-draft', { holding, units, current, text: $('#offerAIText').value.trim() }, { out, btn, lock: [btn, $('#offerAIText'), $('#actForm [type=submit]')] });
+    const r = await ask17('offer-draft', { holding, units: holding ? units : undefined, current, expendable: [...expendableSet()], text: $('#offerAIText').value.trim() }, { out, btn, lock: [btn, $('#offerAIText'), $('#actForm [type=submit]')] });
     if (r.error) throw new Error(r.error);
     if (!r.ok_as_is) prefill('offer', { ...r.draft, giveaway: false });
+    if (r.picked_voucher && /choose my voucher/.test($('#actResult')?.textContent || '')) $('#actResult').textContent = '';
     out.className = r.fair ? 'small ok' : 'small err';
     out.innerHTML = r.ok_as_is
       ? `✓ ${esc(r.why)}`
-      : `${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}: ${esc(r.why || '')} · <b>${r.pct > 0 ? '+' : ''}${r.pct} %</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">the nearest these items get — try other wishes</span>`}${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
+      : `${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}${r.picked_voucher ? ` <span class="muted">(my voucher: ${esc((h => h?.name || h?.def || '')(actWallet().holdings?.find(h => h.id === r.draft.holding)))})</span>` : ''}: ${esc(r.why || '')} · <b>${r.pct > 0 ? '+' : ''}${r.pct} %</b> ${r.fair ? `<span class="flag passed">within ±${r.tolerance_pct} %</span>` : `<span class="flag red">outside ±${r.tolerance_pct} %</span> <span class="muted">the nearest these items get — try other wishes</span>`}${r.problems?.length ? ` · <span class="muted">${esc(r.problems.join('; '))}</span>` : ''}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 60))})</span>` : ''}`;
     drawFairness();
   } catch (e) { out.className = 'small err'; out.textContent = e.message; }
 }
@@ -2004,7 +2007,7 @@ function drawFields(type) {
     const k = kind.replace('?', '');
     let input;
     if (k === 'def') input = `<select name="${name}">${kind.endsWith('?') ? '<option value=""></option>' : ''}${defOptions()}</select>`;
-    else if (k === 'holding') input = `<select name="${name}">${myHoldingOptions() || '<option value="">(no vouchers)</option>'}</select>`;
+    else if (k === 'holding') input = `<select name="${name}">${kind.endsWith('?') ? `<option value="">${esc(none || '—')}</option>` : ''}${myHoldingOptions() || '<option value="">(no vouchers)</option>'}</select>`;
     else if (k === 'stocked') return stockedHtml(name, label);
     else if (k === 'wants' || k === 'gives') return `<div class="wide rows" data-rows="${name}" data-kind="${k}"><span class="lbl">${esc(label)}</span><div class="rowbox"></div><button type="button" class="small" data-add>+ ${k === 'wants' ? 'item' : 'voucher'}</button></div>`;
     else if (k === 'check') return `<label class="check"><input type="checkbox" name="${name}"> ${esc(label)}</label>`;
@@ -2067,7 +2070,7 @@ function readFields(spec) {
       const [repo, ...id] = raw.split('/');
       f[name] = { repo, id: id.join('/') };
     } else {
-      if (k === 'holding' && !raw) throw new Error(`${label}: register a voucher first`);
+      if (k === 'holding' && !raw && !optional) throw new Error(`${label}: register a voucher first`);
       if (k.startsWith('pick:') && !optional && !raw) throw new Error(`${label}: choose one`);
       f[name] = raw;
     }
@@ -3247,7 +3250,7 @@ async function renderMarket() {
     if (!o) return;
     const want = (o.want || []).map(x => ({ x, n: x.units - (have.get(x.def) || 0) })).filter(w => w.n > 0)
       .map(({ x, n }) => { const d = S.catalog.find(d => d.id === x.def); return { def: d ? { repo: d.repo, id: d.id } : x.def, units: n }; });
-    prefill('offer', { want, days: 7 });
+    prefill('offer', { holding: '', want, days: 7 });
   });
   // first: what my vouchers can get (user 2026-12-09: "the market first, to see what I can give for my vouchers")
   if (B) drawForMine(m, { takeV, isGift, lacks });

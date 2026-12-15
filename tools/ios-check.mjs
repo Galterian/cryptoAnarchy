@@ -88,5 +88,33 @@ ok(/NSURLErrorCannotConnectToHost/.test(swift.WebViewController) && /guard e\.do
     `the macOS runner: the 5 definition repos' RIDs as published (${pairs.length}), build.sh, then sim-test.sh`);
 }
 
+// 7. the download (tools/ios/package-ios.mjs): an artifact shaped like the runner's becomes a zip of only the .app, at
+// its root, with the bytes and unix modes kept; version.json describes that zip; the site links it beside the APK
+{
+  const { readZip, writeZip, inflate, packageIos, APP, FILE } = await import('./ios/package-ios.mjs');
+  const zlib = await import('node:zlib'), crypto = await import('node:crypto');
+  const ent = (name, s, mode = 0o644, store = false) => { const d = Buffer.from(s); const raw = store ? d : zlib.deflateRawSync(d);
+    return { name, method: store ? 0 : 8, time: (12 << 11) | (30 << 5), date: ((2026 - 1980) << 9) | (12 << 5) | 14, crc: zlib.crc32(d), usize: d.length, raw, extattr: ((0o100000 | mode) << 16) >>> 0, flags: 0x0008 }; };
+  const pre = `dist/ios/${APP}`;
+  const art = writeZip([ent(`${pre}/Info.plist`, '<plist/>'), ent(`${pre}/CryptoAnarchy`, 'MACHO', 0o755, true),
+    ent(`${pre}/nodejs-project/cryptoAnarchy/build.json`, JSON.stringify({ name: '9.9.9', code: 7, mode: 'debug', platform: 'ios' })),
+    ent('dist/ios/sim-test/2-wallet.png', 'png'), ent('ios/build/xcodebuild.log', 'log')]);
+  const { zip, version: v } = packageIos(art, { source: 'CryptoAnarchy-ios-7' });
+  const got = readZip(zip), bin = got.find(e => e.name === `${APP}/CryptoAnarchy`);
+  ok(got.length === 3 && got.every(e => e.name.startsWith(`${APP}/`)) && bin && ((bin.extattr >>> 16) & 0o777) === 0o755 && inflate(bin).toString() === 'MACHO'
+    && JSON.parse(inflate(got.find(e => e.name.endsWith('build.json')))).code === 7 && zlib.crc32(inflate(got[0])) === got[0].crc,
+    `package-ios: only the .app at the zip's root (${got.map(e => e.name).join(', ')}), the binary still 755, the bytes intact`);
+  ok(v.file === FILE && v.platform === 'ios' && v.kind === 'simulator' && v.code === 7 && v.name === '9.9.9' && v.size === zip.length && v.tested === true
+    && v.sha256 === crypto.createHash('sha256').update(zip).digest('hex') && v.built_at === '2026-12-14T12:30:00Z' && v.source === 'CryptoAnarchy-ios-7',
+    `package-ios: version.json is the zip's (size, sha256), the build's version, the build time, simulator-tested (${JSON.stringify(v).slice(0, 120)}…)`);
+  let thrown = '';
+  try { packageIos(writeZip([ent(`${pre}/Info.plist`, '<plist/>'), ent(`${pre}/CryptoAnarchy`, 'MACHO', 0o644), ent(`${pre}/nodejs-project/cryptoAnarchy/build.json`, JSON.stringify({ platform: 'ios' }))])); } catch (e) { thrown = e.message; }
+  ok(/not executable/.test(thrown), `package-ios refuses an app whose binary lost its executable mode (${thrown})`);
+  const fb = read('tools/firebase/build.mjs'), pub = read('tools/ios/publish-ios.sh');
+  ok(fb.includes(`/apk/${FILE}`) && /dist', 'ios', 'version\.json/.test(fb) && /href="\$\{IOS_URL\}" download/.test(fb)
+    && pub.includes('/srv/cryptoanarchy/apk/version-ios.json') && /sha256sum "\$ZIP"/.test(pub) && !/chaosd6|\/srv\/chaos/i.test(pub.replace(/nothing of chaosD6/, '')),
+    'the site links the iOS zip on cryptoAnarchy\'s own server; publish-ios.sh puts the zip and version-ios.json beside the APK, checked against its sha256, nothing of chaosD6');
+}
+
 if (fails) { console.log(`${fails}/${checks} iOS checks FAILED`); process.exit(1); }
 console.log(`all iOS checks passed (${checks})`);

@@ -28,6 +28,15 @@ const explorer = (rid) => `/nodes/${SEED}/${rid}`;
 const APK_URL = process.env.CA_APK_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-release.apk';
 const APK_V = (() => { try { const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'android', 'version.json'), 'utf8')); return v.mode === 'release' ? v : null; } catch { return null; } })();
 const PLAY = 'https://play.google.com/store/apps/details?id=net.cryptoanarchy.app';
+// the Windows installer (user 2026-12-15: "add to the webpage the windows installation package"): beside the APK on
+// cryptoAnarchy's own server (tools/windows/publish-msi.sh); its button shows once an MSI was built here (build-msi.mjs)
+const MSI_URL = process.env.CA_MSI_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-windows-x64.msi';
+const MSI_V = (() => { try { const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'windows', 'version.json'), 'utf8')); return v.platform === 'windows' && v.file ? v : null; } catch { return null; } })();
+// the iPhone app's simulator build (user 2026-12-15: "prepare the iOS package so it could be downloaded"): the macOS
+// runner's artifact, packaged by tools/ios/package-ios.mjs and put beside the APK by tools/ios/publish-ios.sh; no signed
+// .ipa until there is an Apple developer account
+const IOS_URL = process.env.CA_IOS_URL || 'https://ca.92-5-138-121.sslip.io/apk/cryptoanarchy-ios-simulator.zip';
+const IOS_V = (() => { try { const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'ios', 'version.json'), 'utf8')); return v.platform === 'ios' && v.file ? v : null; } catch { return null; } })();
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const gl = (minor) => `${(minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} gL`;
 
@@ -63,7 +72,7 @@ ${body}
     <div class="footer-inner">
       <div class="get-the-app">
         <strong>Get the app</strong>
-        <span class="get-sub">Your own cryptoAnarchy node on your phone: the wallet, the market, barter rings, the map, governance.</span>
+        <span class="get-sub">Your own cryptoAnarchy node on your phone or Windows PC: the wallet, the market, barter rings, the map, governance.</span>
       </div>
       <div class="app-buttons">
         <a class="btn-app apk" href="${APK_URL}" download>
@@ -73,11 +82,18 @@ ${body}
             <span class="btn-sub">Direct install (sideload) · release${APK_V ? ` v${esc(APK_V.name)}` : ''}</span>
           </span>
         </a>
-        <a class="btn-app ios" href="/crypto-anarchy/ios">
+${MSI_V ? `<a class="btn-app win" href="${MSI_URL}" download>
+          <span class="btn-ico">⊞</span>
+          <span class="btn-txt">
+            <span class="btn-lead">Windows</span>
+            <span class="btn-sub">Installer (MSI, 64-bit) · v${esc(MSI_V.name)} · ${Math.round(MSI_V.size / 1048576)} MB</span>
+          </span>
+        </a>
+        ` : ''}<a class="btn-app ios" href="/crypto-anarchy/ios">
           <span class="btn-ico">📱</span>
           <span class="btn-txt">
             <span class="btn-lead">iPhone app</span>
-            <span class="btn-sub">Try it in the browser · App Store soon</span>
+            <span class="btn-sub">${IOS_V ? `Simulator build v${esc(IOS_V.name)} · try it in the browser` : 'Try it in the browser · App Store soon'}</span>
           </span>
         </a>
         <a class="btn-app play" href="${PLAY}" target="_blank" rel="noreferrer noopener">
@@ -93,7 +109,9 @@ ${body}
       The APK (net.cryptoanarchy.app, Android 7+, arm64) is the release build, signed with cryptoAnarchy's own key; the app tells you when
       a newer one is out. Installing from untrusted sources must be enabled once in Android settings. An earlier debug build
       must be uninstalled once (another signing key). The iPhone app (iOS 15+) is the same node in a native shell, built on a Mac;
-      until it is in the App Store its screens can be tried in the browser. The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
+      until it is in the App Store its screens can be tried in the browser${IOS_V ? ', and its simulator build downloaded from its page' : ''}.${MSI_V ? ` The Windows installer (Windows 10/11, x64) needs no administrator: it
+      installs for you only, with Node.js and Radicle inside, and adds cryptoAnarchy to the Start menu and the desktop — it opens in your browser
+      (sha256 <code>${esc(MSI_V.sha256.slice(0, 16))}…</code>). Windows may warn about an unknown publisher (the MSI is not code-signed yet): More info → Run anyway.` : ''} The app runs its own cryptoAnarchy node on 127.0.0.1 with its own key: no account, no telemetry.
       cryptoAnarchy is a separate project from chaosD6 and shares only this site.
     </div>
   </footer>
@@ -153,7 +171,7 @@ ${repoList}
     <h2 class="page-title lvl2">Try it</h2>
     <p class="page-sub">On a desktop: <code>node bin/ca.mjs simulate --out demo/demo-events.json</code>, then <code>node bin/ca.mjs serve --demo demo/demo-events.json</code>
       and open <code>http://127.0.0.1:7457</code> — a demo world of 40 people where you can barter as yourself or as any of them. On a phone: the APK below
-      (Android) or the <a href="/crypto-anarchy/ios">iPhone app</a> runs the same node and the same demo. A fresh desktop in one go — full clones, the Radicle node, your place in the demo, the node:
+      (Android) or the <a href="/crypto-anarchy/ios">iPhone app</a> runs the same node and the same demo${MSI_V ? '; on Windows, the installer below' : ''}. A fresh desktop in one go — full clones, the Radicle node, your place in the demo, the node:
       <code>bash tools/desktop/fresh-start.sh</code> (it asks your name and location; Enter = Sofia, BG-22).</p>
 `);
 
@@ -275,7 +293,7 @@ ${rows}
 // screens — the same web UI the app shows full screen — in an iPhone frame, on the read-only demo app
 const iosPage = page('cryptoAnarchy — the iPhone app', `    <h1 class="page-title">The iPhone app</h1>
     <p class="page-sub">The same cryptoAnarchy node as the Android app, in a native iOS shell: your own node on 127.0.0.1 with your own key,
-      the demo world of 40 people, the wallet, the market, stations, projects and governance. Not in the App Store yet — below, its screens in the browser.</p>
+      the demo world of 40 people, the wallet, the market, stations, projects and governance. Not in the App Store yet — below, its screens in the browser${IOS_V ? ' and its simulator build to download' : ''}.</p>
     <div class="ios-try">
       <div class="iphone"><div class="iphone-island"></div>
         ${demoPage ? '<iframe class="iphone-screen" src="/crypto-anarchy/app/" title="cryptoAnarchy on an iPhone (the demo, read-only)" loading="lazy"></iframe>' : '<div class="iphone-screen iphone-none">the demo app is not on the site yet</div>'}
@@ -293,12 +311,20 @@ const iosPage = page('cryptoAnarchy — the iPhone app', `    <h1 class="page-ti
           <tr><td>Inside</td><td>nodejs-mobile's Node 18 running the cryptoAnarchy node, a WKWebView with its web UI, a native QR scanner (AVFoundation)</td></tr>
           <tr><td>Differs from Android</td><td>iOS runs no child processes: no Radicle node or git on the phone; it plays the demo on its own and keeps GSP documents on the device</td></tr>
           <tr><td>Built</td><td>on a Mac with Xcode (<code>bash tools/ios/build.sh</code>); every change is compiled and run in an iPhone simulator on GitHub's macOS runner</td></tr>
-          <tr><td>Status</td><td>simulator builds; App Store and TestFlight come with an Apple developer account</td></tr>
+          <tr><td>Status</td><td>simulator builds${IOS_V ? ` (the download: v${esc(IOS_V.name)}, code ${IOS_V.code}, built ${esc(IOS_V.built_at.slice(0, 10))})` : ''}; App Store and TestFlight come with an Apple developer account</td></tr>
         </table>
         <h2 class="page-title lvl2">The real app, today</h2>
-        <ul class="ca-list">
-          <li><b>A Mac with Xcode:</b> <code>bash tools/ios/build.sh --run</code> builds it and starts it in the iPhone simulator.</li>
-          <li><b>No Mac:</b> the simulator build (<code>CryptoAnarchy-simulator.app</code>, zipped) runs in the browser on a cloud iPhone simulator such as appetize.io.</li>
+${IOS_V ? `        <p><a class="btn-app ios" href="${IOS_URL}" download>
+          <span class="btn-ico">⬇</span>
+          <span class="btn-txt">
+            <span class="btn-lead">Download for the iPhone simulator</span>
+            <span class="btn-sub">CryptoAnarchy-simulator.app, zipped · v${esc(IOS_V.name)} (${IOS_V.code}) · ${Math.round(IOS_V.size / 1048576)} MB</span>
+          </span>
+        </a></p>
+        <p class="small muted">sha256 <code>${esc(IOS_V.sha256.slice(0, 16))}…</code>${IOS_V.tested ? ' · started and onboarded in an iPhone simulator on the macOS runner' : ''}. A simulator build runs on a Mac or a cloud simulator, not on a phone: the iPhone itself needs the App Store or TestFlight build.</p>
+` : ''}        <ul class="ca-list">
+          <li><b>A Mac with Xcode:</b> ${IOS_V ? 'unzip the download, start a simulator (<code>open -a Simulator</code>), then <code>xcrun simctl install booted CryptoAnarchy-simulator.app</code> and <code>xcrun simctl launch booted net.cryptoanarchy.app</code>; or build it yourself: ' : ''}<code>bash tools/ios/build.sh --run</code> builds it and starts it in the iPhone simulator.</li>
+          <li><b>No Mac:</b> the simulator build (${IOS_V ? `<a href="${IOS_URL}" download>the zip above</a>` : '<code>CryptoAnarchy-simulator.app</code>, zipped'}) runs in the browser on a cloud iPhone simulator such as appetize.io.</li>
           <li><b>Windows / Linux:</b> <code>bash tools/ios/emulate.sh</code> runs the app's node as the iPhone does; open <code>http://127.0.0.1:7471</code> in Chrome's iPhone view (F12 → Ctrl+Shift+M).</li>
         </ul>
       </div>
@@ -315,6 +341,7 @@ const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 .repo-list .ri-meta code { font-size: .85em; opacity: .75; }
 .muted { opacity: .65; }
 .btn-app.ios .btn-sub { color: #d59a3f; }
+.btn-app.win .btn-sub { color: #4fa3e0; }
 /* the iPhone page: the app in a 390 × 844 iPhone frame; on a phone, the frame gives way to the screen itself */
 .ios-try { display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; margin: 1em 0 2em; }
 .iphone { position: relative; flex: none; width: 390px; height: 844px; padding: 12px; border-radius: 56px; background: #1b1f24; box-shadow: 0 0 0 2px #3a4048, 0 18px 50px rgba(0,0,0,.45); }
