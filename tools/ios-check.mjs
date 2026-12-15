@@ -86,6 +86,9 @@ ok(/NSURLErrorCannotConnectToHost/.test(swift.WebViewController) && /guard e\.do
   const pairs = [...wf.matchAll(/\b(Goods|Services|Projects|Infrastructure|Industry):(z\w+)/g)];
   ok(pairs.length === 5 && pairs.every(([, r, id]) => rids[`cryptoAnarchy-${r}`] === `rad:${id}`) && /bash tools\/ios\/build\.sh/.test(wf) && /bash tools\/ios\/sim-test\.sh/.test(wf),
     `the macOS runner: the 5 definition repos' RIDs as published (${pairs.length}), build.sh, then sim-test.sh`);
+  // GitHub forces Node 20 actions onto Node 24 with a warning (2026-12-15): the first majors that run on node24
+  const NODE24 = { checkout: 5, 'setup-node': 5, 'upload-artifact': 6 }, uses = [...wf.matchAll(/uses: actions\/([\w-]+)@v(\d+)/g)];
+  ok(uses.length === 3 && uses.every(([, a, v]) => NODE24[a] && Number(v) >= NODE24[a]), `the macOS runner's actions run on Node 24 (${uses.map(u => u[0].slice(6)).join(', ')})`);
 }
 
 // 7. the download (tools/ios/package-ios.mjs): an artifact shaped like the runner's becomes a zip of only the .app, at

@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 45
     defaults: { run: { working-directory: cryptoAnarchy } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { path: cryptoAnarchy }
       - name: The definition repos (Radicle seed, read-only)
         working-directory: .
@@ -31,7 +31,7 @@ jobs:
             git clone -q --depth 1 "$SEED/${r#*:}.git" "cryptoAnarchy-${r%%:*}" || echo "::warning::cryptoAnarchy-${r%%:*} not cloned"
           done
           ls -d cryptoAnarchy-*
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - name: The iOS oracles
         run: node tools/ios-check.mjs
@@ -43,7 +43,7 @@ jobs:
         run: bash tools/ios/sim-test.sh --out dist/ios/sim-test
       - name: Artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CryptoAnarchy-ios-${{ github.run_number }}
           path: |

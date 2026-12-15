@@ -81,8 +81,11 @@ export function packageIos(artifact, { source = '' } = {}) {
   if (!bin || !((bin.extattr >>> 16) & 0o111)) throw new Error(`${APP}/CryptoAnarchy is missing or not executable in the artifact`);
   const zip = writeZip(app);
   const tested = all.some(e => e.name.endsWith('sim-test/2-wallet.png'));
+  // the demo it plays (tools/release.sh checks it is this checkout's demo/demo-events.json)
+  const de = app.find(e => e.name === `${APP}/nodejs-project/cryptoAnarchy/demo/demo-events.json`);
+  const demo = de ? crypto.createHash('sha256').update(inflate(de)).digest('hex') : null;
   return { zip, version: { code: b.code, name: b.name, mode: b.mode, platform: 'ios', kind: 'simulator', file: FILE, size: zip.length,
-    sha256: crypto.createHash('sha256').update(zip).digest('hex'), built_at: dosTime(bj), tested, ...(source ? { source } : {}) } };
+    sha256: crypto.createHash('sha256').update(zip).digest('hex'), built_at: dosTime(bj), tested, demo, ...(source ? { source } : {}) } };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

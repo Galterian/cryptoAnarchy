@@ -101,7 +101,8 @@ if (opt('node')) {
   if (!want || sha(zip) !== want) { console.error(`[msi] ${zipName}: SHA-256 does not match SHASUMS256.txt`); process.exit(1); }
   const tmp = path.join(os.tmpdir(), 'ca-msi', 'node');
   fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
-  execFileSync('tar.exe', ['-xf', zip, '-C', tmp, `node-${nodeV}-win-x64/node.exe`, `node-${nodeV}-win-x64/LICENSE`]);
+  // Windows' own bsdtar (it reads zips); a Git for Windows GNU tar earlier on the PATH does not
+  execFileSync(path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', tmp, `node-${nodeV}-win-x64/node.exe`, `node-${nodeV}-win-x64/LICENSE`]);
   for (const f of ['node.exe', 'LICENSE']) fs.copyFileSync(path.join(tmp, `node-${nodeV}-win-x64`, f), path.join(STAGE, 'node', f));
 }
 console.log(`[msi] Node.js ${nodeV}, Radicle from ${RAD}`);
@@ -177,11 +178,11 @@ if (!wix) {
   process.exit(3);
 }
 const msi = path.join(os.tmpdir(), 'ca-msi', file);
-// the per-user profile folders: their components key on files, not HKCU (ICE38/64/91 are for hand-written components)
-const r = spawnSync(wix, ['build', wxsFile, '-arch', 'x64', '-d', `Stage=${STAGE}`, '-sice', 'ICE38', '-sice', 'ICE64', '-sice', 'ICE91', '-o', msi], { stdio: 'inherit' });
+// (WiX v5's build does not run the ICE validation: that is `wix msi validate`)
+const r = spawnSync(wix, ['build', wxsFile, '-arch', 'x64', '-d', `Stage=${STAGE}`, '-o', msi], { stdio: 'inherit' });
 if (r.status !== 0) { console.error(`[msi] wix build failed (${r.status})`); process.exit(1); }
 fs.copyFileSync(msi, path.join(OUT, file));
 const size = fs.statSync(path.join(OUT, file)).size;
 const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(OUT, file))).digest('hex');
-fs.writeFileSync(path.join(OUT, 'version.json'), JSON.stringify({ name: pkg.version, code, msi: msiVersion, mode: 'release', platform: 'windows', file, size, sha256, node: nodeV }, null, 1) + '\n');
+fs.writeFileSync(path.join(OUT, 'version.json'), JSON.stringify({ name: pkg.version, code, msi: msiVersion, mode: 'release', platform: 'windows', file, size, sha256, node: nodeV, demo: crypto.createHash('sha256').update(fs.readFileSync(path.join(ca, 'demo', 'demo-events.json'))).digest('hex') }, null, 1) + '\n');
 console.log(`[msi] ${path.join(OUT, file)} (${(size / 1048576).toFixed(1)} MB, sha256 ${sha256.slice(0, 16)}…)\n      next: bash tools/windows/publish-msi.sh (dry run), then --apply`);
