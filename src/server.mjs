@@ -78,7 +78,7 @@ import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
 import { findRings, findPacks, ringBody, packWith } from './barter.mjs';
 import { gspBranch, gspVisible, openProblem, templateReady, gspsOf, GSP_KINDS } from './gsp.mjs';
-import { loadDirections, partOf } from './directions.mjs';
+import { loadDirections, partOf, DIRECTION_REPOS } from './directions.mjs';
 import { priorityView, kindOf } from './economy.mjs';
 import { DEMO_PREFIX } from './radicle-links.mjs';
 import { loadGsp, saveGsp, saveGspVia } from './gsp-branch.mjs';
@@ -369,7 +369,18 @@ export function views(node) {
       }
       return plain({ repo, source, groups: [...groups.values()], unplaced });
     },
-    catalog(repo) { const c = ledgerCatalog(node.catalog(), st().S); return c.list(repo || undefined).map(d => ({ ...d, raw: d.raw, group: c.group(d), ...(d.defined ? { defined: d.defined } : {}) })); },
+    // each definition's place too (user 2026-12-15: the vouchers sorted by group and direction): 'Group / Direction' of the
+    // direction branch that lists it, else the one its category lands in (as GET /api/directions places it)
+    catalog(repo) {
+      const c = ledgerCatalog(node.catalog(), st().S), placed = new Map(), byCat = new Map();
+      for (const r of DIRECTION_REPOS) for (const doc of node.root ? loadDirections(node.root, r, { storage: storageOfRepo(r) }).docs : []) {
+        const at = `${doc.group} / ${doc.direction}`;
+        for (const x of doc.gsps || []) placed.set(`${x.repo}/${x.id}`, at);
+        for (const k of doc.categories || []) byCat.set(k, at);
+      }
+      return c.list(repo || undefined).map(d => { const place = placed.get(`${d.repo}/${d.id}`) || byCat.get(`${d.repo}/${d.category}`);
+        return { ...d, raw: d.raw, group: c.group(d), ...(place ? { place } : {}), ...(d.defined ? { defined: d.defined } : {}) }; });
+    },
     // New GSP: the 8B defines a new Good / Service from its group, title, description and the machines it needs
     async gspDefine(b, onText = null) {
       const { S } = st(), c = ledgerCatalog(node.catalog(), S), gsp = b.gsp === 'service' ? 'service' : 'good';
@@ -418,8 +429,10 @@ export function views(node) {
       const where = whereIs(events, profiles);
       const name = (id) => shown(profiles.get(id)) || id.slice(0, 12);
       const rings = findRings(S, { focus: q.for || null, where, maxKm: Number(q.maxKm) || Infinity, limit: Math.min(Number(q.limit) || 20, 100) });
-      const packs = findPacks(S, { focus: q.for || null, limit: Math.min(Number(q.limit) || 20, 100) });
-      return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: rings.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
+      const lim = Math.min(Number(q.limit) || 20, 100), found = findPacks(S, { focus: q.for || null, limit: lim * 3 });
+      // a round deal of 3+ sides (each barters with its 2 neighbours) is a ring (barter.mjs isRound); each list up to the limit
+      const packs = found.filter(p => !p.round).slice(0, lim), round = found.filter(p => p.round).slice(0, lim);
+      return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: [...rings, ...round].map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
         packs: packs.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
         open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50),
         // open rings: ring offers waiting for the one who closes them (user 2026-12-09)

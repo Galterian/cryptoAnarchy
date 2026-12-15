@@ -722,3 +722,13 @@ dialog.onbdlg select[name="region"] { width: 100%; }
 button.xbtn { color: #ff8a80; border-color: color-mix(in srgb, #e5534b 55%, transparent); background: color-mix(in srgb, #e5534b 14%, transparent); border-radius: 999px; padding: 2px 6px; line-height: 1; }
 button.xbtn:hover { color: #fff; background: color-mix(in srgb, #e5534b 34%, transparent); border-color: #e5534b; }
 button.xbtn .b-ic { opacity: 1; }
+
+/* My vouchers: its lists as toggles, each whole (no height cut), titled; a tiny group › direction line under a name */
+.vtools { align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 4px; }
+.vtools .vsort { margin-left: auto; }
+.vtools .vsort select { font-size: 12px; padding: 1px 4px; }
+.vpart { margin-top: 8px; }
+.vparth { margin: .5em 0 .2em; font-size: 13px; }
+.scrollx { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.gd { font-size: 10.5px; line-height: 1.25; opacity: .6; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42ch; }
+.gd .gdsep { opacity: .7; padding: 0 2px; }

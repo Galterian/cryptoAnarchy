@@ -234,6 +234,13 @@ document.addEventListener('click', (ev) => {
 });
 // the group of a definition id (catalog.group on the node: Industry · Electronics, Goods · Food …)
 const groupOfDef = (id) => S.catalogById?.get(id)?.group || 'Other';
+// its Infrastructure / Industry direction ('Agro-Food / Preservation'; GET /api/catalog's place), or ''
+const placeOfDef = (id) => S.catalogById?.get(id)?.place || '';
+// My vouchers' lists: grouped by group, by direction, or none (newest first) — #vsort, kept on this device
+const vsortOf = () => { try { return localStorage.getItem('ca.vsort') ?? 'group'; } catch { return 'group'; } };
+const vgroup = () => { const k = vsortOf(); return k === 'direction' ? (r) => placeOfDef(r) || 'not placed in a direction' : k === 'group' ? groupOfDef : null; };
+// the tiny group › direction line of a voucher (user 2026-12-15: "use tinier texts for group and directions")
+const gdLine = (id) => { const g = groupOfDef(id), p = placeOfDef(id); return `<div class="gd">${esc(g)}${p ? ` <span class="gdsep">›</span> ${esc(p)}` : ''}</div>`; };
 
 // ---- tabs ----
 const loaded = {};
@@ -1137,8 +1144,6 @@ async function drawWallet(id) {
     ['Holdings', `<span class="v">${w.holdings.length}</span>`],
     ...common,
   ])[1].map(([k, v]) => `<div class="card"><div class="k">${k}</div>${v}</div>`).join('') + (!B && w.rich ? '<div class="card"><div class="k">Note</div><span class="v small">rich: receiving does not reset lot clocks</span></div>' : '');
-  $('#lotsPanel').classList.toggle('hidden', B);
-  if (B && S.vsub === 'lots') S.vsub = 'holdings';
   $('#vouchersTitle').innerHTML = B ? 'My vouchers' : 'My holdings';
   $('#vouchersTitle').title = B ? 'what I can barter or give; the gL in brackets only measures — click: my notices' : 'click: my notices';
   // how many, what they measure, my wealth share: in the title, small (user 2026-12-09: "part of the My vouchers title
@@ -1148,11 +1153,10 @@ async function drawWallet(id) {
     $('#vstats').innerHTML = !B ? '' : `<span class="pill" title="${vouchers.length} vouchers, ${units} units">${vouchers.length} <span class="muted">vouchers ·</span> ${units} <span class="muted">units</span></span>
       <span class="pill" title="what they measure together (gL only measures; nothing is paid)">${glb(measured) || '—'}</span>
       <span class="pill meter ${sh != null && sh < 1 ? 'low' : ''}" title="${esc(shTip)}"><span class="muted">share</span> ${sh != null ? Math.round(sh * 100) : 100} %<i style="width:${Math.round((sh ?? 1) * 100)}%"></i></span>`; }
-  setupVouchersPanel();
   $('#regBtn').onclick = () => prefill('gsp_register', {});
   $('#wishBtn').onclick = () => prefill('wish', {});
 
-  $('#lots').innerHTML = `<div class="scroll short">${table([
+  $('#lots').innerHTML = `<div class="scrollx">${table([
     { h: 'serial', f: l => `<code>${esc(l.serial.slice(0, 10))}</code>` },
     { h: 'amount', n: 1, f: l => gl(l.amount) },
     { h: 'since', f: l => day(l.since) },
@@ -1170,23 +1174,24 @@ async function drawWallet(id) {
     const left = Math.ceil((Date.parse(at) - asOf) / DAY), tip = `expires ${day(at)} (in ${left} day${left === 1 ? '' : 's'}) — unbartered, it goes to the common pool`;
     return `<span class="exp ${left <= 3 ? 'alert' : left <= 7 ? 'warn' : ''}" title="${esc(tip)}">${left <= 3 ? '⛔' : left <= 7 ? '⚠' : '🔔'}${left <= 7 ? ` ${left} d` : ''}</span> `;
   };
-  $('#holdings').innerHTML = `<div class="scroll short">${table(B ? [
-    { h: 'voucher', f: h => `${expMark(h)}<a class="trace" data-tree="${esc(h.id)}" title="where it comes from: its inputs, owners, places and times">${esc(h.name || h.def)}</a> ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>` },
+  const vg = vgroup(), byDef = (f) => (vg ? { group: (r) => vg(f(r)) } : {});
+  $('#holdings').innerHTML = `<div class="scrollx">${table(B ? [
+    { h: 'voucher', f: h => `${expMark(h)}<a class="trace" data-tree="${esc(h.id)}" title="where it comes from: its inputs, owners, places and times">${esc(h.name || h.def)}</a> ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>${gdLine(h.def)}`, s: h => (h.name || h.def).toLowerCase() },
     { h: 'state', f: h => (h.obligation ? `<span class="flag yellow" title="comes with the monthly package; not transferable">owed · by ${day(h.deliver_by)}</span>` : h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
     { h: 'where', f: h => (h.stocked_at?.length ? h.stocked_at.map(x => `${who(x.station)} ×${x.units}`).join(', ') : h.gsp === 'good' ? '<span class="muted small">with its holder</span>' : '—'), s: h => h.stocked_at?.length || 0 },
     { h: '', f: h => (h.obligation
       ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: the Infrastructure station (the site) confirms them — all, or the part done so far">done</button> <button class="small" data-otrade="${esc(h.id)}" title="barter these owed hours for other infrastructure work that suits me better (person to person)">trade</button>`
       : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use/burn</button>${h.gsp === 'good' && h.stocked_at?.length ? ` <button class="small" data-home="${esc(h.id)}" title="${isConsumable(h.def) ? 'take it at the Barter station: food is eaten — the voucher burns (asks first)' : 'take it home from the Barter station: my voucher burns and the station issues me its own (traceable)'}">take at station</button>` : ''}`)
-      + (h.obligation ? '' : ` <button class="small expendable${isExpendable(h.id) ? ' on' : ''}" data-expendable="${esc(h.id)}" title="expendable: the station's 1.7B proposes it first when I only say what I want in a Shopping barter">⇄</button>`)
+      + (h.obligation ? '' : ` <button class="small expendable${isExpendable(h.id) ? ' on' : ''}" data-expendable="${esc(h.id)}" title="expendable: the station's 1.7B proposes it first when I only say what I want in a Shopping">⇄</button>`)
       + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
   ] : [
-    { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>` },
+    { h: 'item', f: h => `${esc(h.name || h.def)} <span class="muted small">${esc(h.gsp)}</span>${gdLine(h.def)}`, s: h => (h.name || h.def).toLowerCase() },
     { h: 'units', n: 1, f: h => h.units },
     { h: 'value/unit', n: 1, f: h => gl(h.value) },
     { h: 'minted', f: h => (h.minted ? day(h.minted) : h.gsp === 'good' ? '<span class="flag yellow">awaiting attests</span>' : '—') },
     { h: 'id', f: h => shortHash(h.id) },
     { h: '', f: h => `<button class="small" data-sell="${esc(h.id)}">sell</button> <button class="small" data-qr="${esc(h.id)}">QR</button>` },
-  ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings', { group: h => groupOfDef(h.def) })}</div>`;
+  ], vouchers, B ? 'no vouchers — register what you make, do or give (gsp_register)' : 'no holdings', byDef(h => h.def))}</div>`;
   onData('sell', b => prefill('offer', { holding: b.dataset.sell }));
   onData('give', b => prefill('give', { holding: b.dataset.give, units: 1, to: `pool:${w.region || 'global'}` }));
   onData('qr', b => openQr(b.dataset.qr));
@@ -1204,24 +1209,24 @@ async function drawWallet(id) {
   });
   const now = Date.parse(S.state.as_of);
   const dflag = (d) => ({ owed: 'yellow', late: 'red', failed: 'red', picked_up: 'open', delivered: 'passed' })[d.status] || 'fresh';
-  $('#deliveries').innerHTML = `<div class="scroll short">${table([
-    { h: 'goods', f: d => `${esc(d.name || defName(d.def))} ×${d.units}` },
+  $('#deliveries').innerHTML = `<div class="scrollx">${table([
+    { h: 'goods', f: d => `${esc(d.name || defName(d.def))} ×${d.units}${gdLine(d.def)}`, s: d => (d.name || defName(d.def)).toLowerCase() },
     { h: 'from → to', f: d => `${who(d.from)} → ${d.to ? who(d.to) : 'any station'}` },
     { h: 'how', f: d => (d.via === 'post' ? `📮 post${d.tracking ? ` <code title="${esc(d.courier?.slice(5) || '')}">${esc(d.tracking)}</code>` : ''}` : d.via === 'station' ? `🏪 at ${who(d.drop)}` : `🚚 courier${d.courier ? ` ${who(d.courier)}` : ''}`) },
     { h: 'status', f: d => `<span class="flag ${dflag(d)}">${esc(d.status.replace('_', ' '))}${d.late && d.status === 'delivered' ? ' late' : ''}</span>${d.courier ? ` <span class="muted small">courier ${who(d.courier)}</span>` : ''}` },
     { h: 'due', f: d => (d.status === 'owed' ? `${day(d.due_by)} <span class="muted small">${Math.max(0, Math.round((Date.parse(d.due_by) - now) / 3600000))} h left</span>` : day(d.delivered_at || d.due_by)), s: d => d.due_by },
     { h: '', f: d => (['owed', 'late', 'picked_up'].includes(d.status) && (d.from === S.me.id || d.to === S.me.id) ? `<button class="small" data-dqr="${esc(d.id)}" title="show it to the courier">QR</button>` : '') },
-  ], [...(w.deliveries || [])].reverse(), 'no deliveries — a swap with “deliver” owes the goods within a day')}</div>`;
+  ], [...(w.deliveries || [])].reverse(), 'no deliveries — a swap with “deliver” owes the goods within a day', byDef(d => d.def))}</div>`;
   onData('dqr', b => openDeliveryQr(b.dataset.dqr));
 
   drawPackage(w, id);
   if (!id) drawProfile();
-  $('#redemptions').innerHTML = `<div class="scroll short">${table([
+  $('#redemptions').innerHTML = `<div class="scrollx">${table([
     { h: 'when', f: r => day(r.at) },
-    { h: 'voucher', f: r => `${esc(defName(r.def))} ×${r.units} ${glb(r.value)}` },
+    { h: 'voucher', f: r => `${esc(defName(r.def))} ×${r.units} ${glb(r.value)}${gdLine(r.def)}`, s: r => defName(r.def).toLowerCase() },
     { h: 'how', f: r => `<span class="flag ${r.how === 'obligation done' ? 'passed' : 'fresh'}">${esc(r.how)}</span>` },
     { h: 'where / with', f: r => (r.station ? `at ${who(r.station)}` : r.provider ? `from ${who(r.provider)}` : '—') },
-  ], [...(w.redemptions || [])].reverse(), 'nothing used yet', { group: r => groupOfDef(r.def) })}</div>`;
+  ], [...(w.redemptions || [])].reverse(), 'nothing used yet', byDef(r => r.def))}</div>`;
 
   // trades: each one rated in place, once, if I want; and how it went (user 2026-12-14: "add the type of trade (in person, courier, ...)")
   const TRADE_HOW = { in_person: ['in person', 'fresh', 'handed over: no delivery owed'], courier: ['courier', 'yellow', 'a courier carries it'], post: ['post', 'yellow', 'sent by post'],
@@ -1231,15 +1236,18 @@ async function drawWallet(id) {
   const mine = !id || S.actAs === id;
   const stars = (t) => (t.rateable === false ? '<span class="muted small" title="a ring or a station barter: its parties are rated by the ledger itself">—</span>' : t.my_stars ? `<span class="stars" title="I rated it">${'★'.repeat(t.my_stars)}<span class="muted">${'★'.repeat(5 - t.my_stars)}</span></span>`
     : mine ? `<span class="rater" data-trade="${esc(t.id)}" title="rate ${esc(S.names.get(t.with) || 'them')} once (optional)">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-rstar="${n}" aria-label="${n} stars">☆</button>`).join('')}</span>` : '<span class="muted">—</span>');
-  $('#tradesBox').innerHTML = `<div class="scroll short">${table([
+  const tdef = (t) => t.def || t.gets?.[0]?.def;
+  $('#tradesBox').innerHTML = `<div class="scrollx">${table([
     { h: 'when', f: t => day(t.at) },
     { h: 'trade', f: t => (t.side === 'buyer' ? `got ${(t.gets || [{ def: t.def, units: t.units }]).map(g => `${esc(defName(g.def))} ×${g.units}`).join(' + ')}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`
-      : `gave ${esc(defName(t.def))} ×${t.units}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`) },
+      : `gave ${esc(defName(t.def))} ×${t.units}${t.barter.length ? ` for ${t.barter.map(b => `${esc(defName(b.def))} ×${b.units}`).join(' + ')}` : t.gift ? ' <span class="flag passed">gift</span>' : ''}`) + gdLine(tdef(t)), s: t => defName(tdef(t)).toLowerCase() },
     { h: 'with', f: t => who(t.with) },
     { h: 'how', f: t => (t.how || []).map(k => `<span class="flag ${TRADE_HOW[k]?.[1] || ''}" title="${esc(TRADE_HOW[k]?.[2] || '')}">${esc(TRADE_HOW[k]?.[0] || k)}</span>`).join(' ') },
     { h: 'my rating', f: stars },
     { h: 'theirs', f: t => (t.their_stars ? `${t.their_stars} ★` : '<span class="muted">—</span>') },
-  ], w.trades || [], 'no trades yet')}</div>`;
+  ], w.trades || [], 'no trades yet', byDef(tdef))}</div>`;
+  S.vsubN = { holdings: vouchers.length, redemptions: (w.redemptions || []).length, deliveries: (w.deliveries || []).length, tradesBox: (w.trades || []).length, lots: (w.lots || []).length };
+  setupVouchersPanel();
   $('#tradesBox').onclick = async (ev) => {
     const b = ev.target.closest('[data-rstar]'), box = b?.closest('.rater');
     if (!b || !box) return;
@@ -1447,18 +1455,28 @@ function walletStrip(w, id) {
 
 // ---- "My vouchers": one panel, sub-tabs Vouchers · Used vouchers · Deliveries · Lots; the notices open from its title
 // (user 2026-12-09: "Group the Vouchers, Used vouchers and Deliveries on subsection")
+// (user 2026-12-15: "Make those tabs … toggable"): each list on or off, several at once, the choice kept on this device
+const VSUBS = [['holdings', 'Vouchers'], ['redemptions', 'Used vouchers'], ['deliveries', 'Deliveries'], ['tradesBox', 'Trades'], ['lots', 'Lots']];
+function vsubShow() { try { return { holdings: true, ...JSON.parse(localStorage.getItem('ca.vsubs') || '{}') }; } catch { return { holdings: true }; } }
 function setupVouchersPanel() {
   const show = () => {
-    const k = S.vsub || 'holdings';
-    $$('#vsubs [data-vsub]').forEach(b => b.classList.toggle('on', b.dataset.vsub === k));
-    $$('#vouchersPanel .vsub').forEach(el => el.classList.toggle('hidden', el.id !== k));
-    $$('#vouchersPanel .vsubnote').forEach(el => el.classList.toggle('hidden', el.dataset.for !== k));
+    const s = vsubShow(), n = S.vsubN || {}, B = isBarter();
+    $('#vsubs').innerHTML = VSUBS.filter(([k]) => !(B && k === 'lots')).map(([k, label]) => `<button type="button" class="chip pick${s[k] ? ' on' : ''}" data-vsub="${k}" aria-pressed="${!!s[k]}">${label}${n[k] !== undefined ? ` <span class="muted small">${n[k]}</span>` : ''}</button>`).join(' ');
+    $$('#vouchersPanel [data-vpart]').forEach(el => el.classList.toggle('hidden', !s[el.dataset.vpart] || (B && el.dataset.vpart === 'lots')));
   };
   show();
+  $('#vsort').value = vsortOf();
   const box = $('#vouchersPanel');
   if (box.dataset.ready) return;
   box.dataset.ready = '1';
-  $('#vsubs').addEventListener('click', (ev) => { const b = ev.target.closest('[data-vsub]'); if (b) { S.vsub = b.dataset.vsub; show(); } });
+  $('#vsubs').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-vsub]');
+    if (!b) return;
+    const s = vsubShow(); s[b.dataset.vsub] = !s[b.dataset.vsub];
+    try { localStorage.setItem('ca.vsubs', JSON.stringify(s)); } catch { /* no storage */ }
+    show();
+  });
+  $('#vsort').addEventListener('change', () => { try { localStorage.setItem('ca.vsort', $('#vsort').value); } catch { /* no storage */ } drawWallet($('#viewAs').value || null); });
   const t = $('#vouchersTitle'), toggle = () => { $('#noticesBox').classList.toggle('hidden'); t.classList.toggle('on', !$('#noticesBox').classList.contains('hidden')); };
   t.addEventListener('click', toggle);
   t.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } });
@@ -1582,14 +1600,14 @@ const ACTS = {
   give: { only: 'barter', help: 'Give vouchers away: to a person, a group, or a common pool (pool:<region>) — e.g. infrastructure participation hours. It earns rating points bound to its value: about 1 point per labour hour of gL (infrastructure effort to the pool ×1.5, at most 8 per gift).',
     fields: () => [['holding', 'my voucher', 'holding'], ['units', 'units', 'int', 1], ['to', 'to (a person, a group or a common pool)', 'pick:targets', () => `pool:${S.me.wallet.region || 'global'}`]],
     body: f => ({ holding: f.holding, units: f.units, to: f.to }) },
-  swap: { only: 'barter', help: 'Shopping barter: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ expendable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). It always goes through a station (here, any, or its id): Sign & append gives the QR code — the station, you or the other person scans it, and only then it runs. Without a station it is a barter with a person: a packed deal (Packed deals → ＋ my own packed deal).',
+  swap: { only: 'barter', help: 'Shopping: my vouchers for the ones I want — people\'s open offers first, then the common pool (it keeps what nobody took). Fill in either side (or both) and let the station propose the rest (1.7B): what I give → what I get; what I want (＋ from my wishes) → which of my vouchers to give, the ⇄ expendable ones first. Check… opens the check: Sign & append is there only, and only within the station tolerance (±10 %; the 1.7B fits the units to it). A swap that takes more than that marks me greedy. A station swap does not raise my trade rating (a fair barter with a person does). It always goes through a station (here, any, or its id): Sign & append gives the QR code — the station, you or the other person scans it, and only then it runs. Without a station it is a barter with a person: a packed deal (Packed deals → ＋ my own packed deal).',
     fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['station', `at a station${nearestStation() ? ` (here: ${nearestStation().name})` : ''}`, 'pick:stations?', () => (nearestStation() ? 'here' : 'any'), false], ['pool', 'pool', 'pick:pools', () => `pool:${S.me.wallet.region || 'global'}`],
       ['take', 'take the goods with me now (off the station shelf)', 'check'], ['deliver', 'online: my goods are at home (I send them), goods on no shelf come to me — courier or by hand', 'check'], ['delivery_days', 'within days (retention)', 'int?']],
     body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), pool: f.pool, station: need(stationOf(f.station), 'pick a station: the swap runs when it scans the QR code'),
       ...(f.take ? { take: true } : {}), ...(f.deliver ? { deliver: true, ...(f.delivery_days ? { delivery_days: f.delivery_days } : {}) } : {}) }) },
   // a swap without a station is a barter with a person (user 2026-12-12: "the swaps without the station should be part of
   // the package deal"): a 2-party packed deal, both sign it in Open rings, then it moves at once
-  pack: { only: 'barter', help: 'My own packed deal: a barter with a person, no station. Name what I give and what I want; the node finds the person who holds it (or the one I name) and balances the two packs in gL. Propose posts it as a ring: we both sign it in Open rings, and the last signature moves everything at once. The common pool is not in it — its goods are on station shelves (Shopping barter).',
+  pack: { only: 'barter', help: 'My own packed deal: a barter with a person, no station. Name what I give and what I want; the node finds the person who holds it (or the one I name) and balances the two packs in gL. Propose posts it as a ring: we both sign it in Open rings, and the last signature moves everything at once. The common pool is not in it — its goods are on station shelves (Shopping).',
     fields: () => [['give', 'I give', 'gives'], ['want', 'I want', 'wants'], ['with', 'with', 'pick:persons?', '', 'anyone who holds it']],
     body: f => ({ give: need(f.give, 'name what you give'), want: need(f.want, 'name what you want'), ...(f.with ? { with: f.with } : {}) }) },
   redeem: { only: 'barter', help: 'Use a voucher: it is burned, its good or service has left circulation. Food eaten at home: no station. Picked up at a station (its id or any): it waits, show the pick-up QR there and the station hands the good out of its shelf. A service from its provider (the haircutter): provider = who issued it, their promise rating rises. An infrastructure obligation: station = someone at the site (or any) confirms the hours.',
@@ -1612,7 +1630,7 @@ const ACTS = {
   station_stock: { only: 'barter', help: 'Station: record units of a Good physically put on (+) or taken off (−) my shelf. Goods handed in at my swaps are stocked by themselves.',
     fields: () => [['holding', 'the good', 'pick:goods'], ['units', 'units (+ in, − out)', 'text', '1']],
     body: f => ({ holding: f.holding, units: Math.trunc(Number(f.units)) }) },
-  wish: { help: 'Wish list: what I want, as tags by group — ＋ adds several, then Sign & append; × removes one; one I got turns gray, click it to wish it again. Offers and barter rings are matched against it. Expendable list: my vouchers I can spare, by group — the 1.7B proposes them first in a Shopping barter (kept on this device, nothing to sign).', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
+  wish: { help: 'Wish list: what I want, as tags by group — ＋ adds several, then Sign & append; × removes one; one I got turns gray, click it to wish it again. Offers and barter rings are matched against it. Expendable list: my vouchers I can spare, by group — the 1.7B proposes them first in a Shopping (kept on this device, nothing to sign).', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['max_price', isBarter() ? 'at most worth per unit (gL measure, optional)' : 'max price per unit (gL, optional)', 'gl?']],
     body: f => ({ def: f.def, units: f.units, ...(f.max_price ? { max_price: f.max_price } : {}) }) },
   ring_sign: { only: 'barter', help: 'Agree to an open barter ring I give in; the last signature swaps every leg at once.', fields: () => [['ring', 'ring', 'pick:rings']],
     body: f => ({ ring: f.ring }), other: f => f.ring },
@@ -1667,14 +1685,14 @@ const ACT_HOMES = {
   // taking an offer opens from its "take" button, filled in (user 2026-12-15: "the listed is already listed in Take now …
   // Isnt this redundant?"): no empty "take an offer" form in the tab
   take: { title: 'Take an offer', acts: ['accept'], modalOnly: true, noTags: true },
-  barter: { title: 'Station', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
+  barter: { title: 'Pick Up', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
   packs: { title: 'My own packed deal', acts: ['pack'], modalOnly: true },   // opens from Packed deals → ＋ my own packed deal
   rings: { title: 'Open rings', acts: ['ring_sign', 'station_stock'], modalOnly: true },
   governance: { title: 'Other proposals', acts: ['proposal'] },
   network: { title: 'Membership', acts: ['person_join', 'vouch', 'attest', 'json'] },
 };
 const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'Wish/Expendable', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
-  offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping barter', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
+  offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
   courier: 'Receive my vouchers', scanpack: 'Test: Scan a pack (station)', pack: 'my own packed deal', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
   attest: 'attest a new Good', json: 'raw event (advanced)' };
 const homeOf = (type) => Object.keys(ACT_HOMES).find(k => ACT_HOMES[k].acts.includes(type)) || null;
@@ -1854,7 +1872,7 @@ async function packCheck(body, out, loc) {
   if (go) go.onclick = () => proposeRing(r.body, go, go.nextElementSibling, loc);
 }
 
-// Shopping barter: Sign & append opens the check first (user 2026-12-10: "should instead open the modal like the 1.7B and
+// Shopping: Sign & append opens the check first (user 2026-12-10: "should instead open the modal like the 1.7B and
 // should be possible only if the tolerance is 5% or less"): the node measures both sides; the 1.7B can fit the units
 async function shopCheck(body, out, loc) {
   const d = $('#shopDialog'), msg = $('#shopMsg'), sign = $('#shopSign'), fitB = $('#shopFit');
@@ -2110,7 +2128,7 @@ async function openSwapQr(hash) {
   try {
     const v = await api(`swap/${encodeURIComponent(hash)}`);
     const b = v.event.body, pick = v.event.type !== 'swap';
-    $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Redeem my vouchers' : pick ? 'Pick up at a station' : 'Shopping barter';
+    $('#qrTitle').textContent = v.event.type === 'pickup' ? 'Redeem my vouchers' : pick ? 'Pick up at a station' : 'Shopping';
     $('#qrImg').src = await apiSrc(`swap/${encodeURIComponent(hash)}/qr.svg?scale=6${v.qr?.ecl === 'L' ? '&ecl=L' : ''}`);
     $('#qrSave').href = $('#qrImg').src; $('#qrSave').download = `${pick ? 'pickup' : 'swap'}-${hash.slice(0, 8)}.svg`;
     $('#qrUri').title = 'the QR text of the pack: paste it where there is no camera';

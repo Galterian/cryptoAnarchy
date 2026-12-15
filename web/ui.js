@@ -125,8 +125,8 @@ const BY_LABEL = [
   [/create the gsp with others|invite/i, 'userplus'], [/^join/i, 'login'], [/start/i, 'play'], [/finish/i, 'flag'], [/template/i, 'bookmark'],
   [/take|buy/i, 'bag'], [/withdraw/i, 'undo'], [/offer|sell/i, 'tag'], [/back it|wish/i, 'heart'], [/expendable/i, 'layers'],
   [/scan|camera/i, 'camera'], [/qr/i, 'qr'], [/copy/i, 'copy'], [/share/i, 'share'], [/open|clone/i, 'external'],
-  [/supply chain|chain/i, 'chain'], [/trade|ring|swap|barter/i, 'rings'], [/^vote|voting/i, 'vote'], [/give|gift/i, 'gift'], [/use\/burn|burn|redeem|used vouchers/i, 'flame'],
-  [/remove|delete/i, 'trash'], [/unpack|pack|package|shelf/i, 'box'], [/station|location/i, 'pin'], [/deliver|courier|picked up|checkpoint/i, 'truck'],
+  [/supply chain|chain/i, 'chain'], [/trade|ring|swap|barter|shopping/i, 'rings'], [/^vote|voting/i, 'vote'], [/give|gift/i, 'gift'], [/use\/burn|burn|redeem|used vouchers/i, 'flame'],
+  [/remove|delete/i, 'trash'], [/unpack|pack|package|shelf/i, 'box'], [/station|location|pick ?up/i, 'pin'], [/deliver|courier|picked up|checkpoint/i, 'truck'],
   [/register|^add|add the|new|create|machine|step/i, 'plus'], [/agree|accept|done|check|all \/ none/i, 'check'], [/without the 8b|facts only|lots/i, 'list'],
   [/jump|next/i, 'forward'], [/continue/i, 'arrowR'], [/profile/i, 'user'], [/chat|write/i, 'message'], [/search|find/i, 'search'],
   // the sections and sub-tabs

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foldLedger, balanceOf, invariant, personView } from '../src/economy.mjs';
-import { findRings, ringBody, packWith } from '../src/barter.mjs';
+import { findRings, ringBody, packWith, isRound } from '../src/barter.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
 
@@ -252,6 +252,20 @@ ok(baseRules.versions.at(-1).data.trade.settlement === 'barter', 'barter is the 
   ok(raw(2).governance >= RT.governance.vote + RT.governance.officer_elected - 1e-9, 'being elected officer earns governance');
   const v = S.ratings.view(ids[1].id);
   ok(v.infrastructure > 0 && v.governance > 0 && v.score >= 0 && v.score <= 100, `the rating view shows infrastructure ${v.infrastructure} and governance ${v.governance}`);
+}
+
+// a round deal of 3+ sides is a ring (user 2026-12-15: "Radka · Olga · Ivo where every one of them is bartering with 2 sides
+// like a round deal it should be listed under the Rings list"; "Ivo + Radka <-> Olga + Maria + Gergana" stays a packed deal)
+{
+  const L = (from, to, def = 'x') => ({ from, to, def });
+  ok(isRound([L('radka', 'olga', 'bread'), L('radka', 'olga', 'honey'), L('olga', 'ivo', 'eggs'), L('ivo', 'radka', 'repair')]), 'Radka → Olga → Ivo → Radka, two vouchers on a leg: a ring');
+  ok(!isRound([L('ivo', 'olga'), L('ivo', 'maria'), L('radka', 'gergana'), L('olga', 'ivo'), L('maria', 'radka'), L('gergana', 'ivo')]), 'Ivo + Radka ⇄ Olga + Maria + Gergana: a packed deal');
+  ok(!isRound([L('ivo', 'radka', 'a'), L('ivo', 'radka', 'b'), L('radka', 'ivo', 'c')]), 'two sides: a packed deal, never a ring');
+  ok(!isRound([L('a', 'b'), L('b', 'a'), L('c', 'd'), L('d', 'c')]), 'two separate swaps: not one round');
+  // the demo's: Olga → Elena2 → Sofia Station → Olga, and Elena2 → Olga back too — each still barters with its 2 neighbours
+  ok(isRound([L('station', 'olga'), L('olga', 'elena'), L('elena', 'station'), L('elena', 'olga')]), 'a round with a leg back: still a ring');
+  ok(isRound([L('a', 'b'), L('b', 'c'), L('c', 'd'), L('d', 'a'), L('b', 'a')]), 'four sides in a circle: a ring');
+  ok(!isRound([L('a', 'b'), L('b', 'c'), L('c', 'd'), L('d', 'a'), L('a', 'c')]), 'one side barters with three: a packed deal');
 }
 
 console.log(fails ? `${fails}/${checks} barter checks FAILED` : `all barter checks passed (${checks})`);

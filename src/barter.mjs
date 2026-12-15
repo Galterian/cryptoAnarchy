@@ -5,6 +5,7 @@
 //   findPacks(S, { maxParties, maxLegs, limit, tolerance, focus }) → the same shape, but a party gives and gets a PACK:
 //   several vouchers (good, service, project effort, industry effort, infrastructure participation) at once.
 //   packWith(S, { me, give, want, with }) → my own packed deal: what I give for what I want, with the person who holds it.
+//   isRound(legs) → a round deal: listed with the rings, even when a leg carries several vouchers.
 // Pure: it suggests. Anyone posts a suggestion as a `ring` event; every giver signs it (`ring_sign`); the last
 // signature swaps all vouchers at once (economy.mjs applyRing / signRing).
 // Scale (8 billion people): the graph is built per shard — a region, or the cells around `focus` — so each peer
@@ -111,6 +112,22 @@ export function findRings(S, { maxLen = 4, limit = 30, tolerance = (S.rules.trad
 // another wishes for becomes an item. Units are then tuned greedily (+1 / −1 on one item at a time) until each
 // party's pack out and pack in are worth about the same in gL. A pack has at least one party with 2+ kinds of
 // vouchers in or out (else it is a plain ring). It is posted and signed as a ring (several legs per party).
+/** A round deal (user 2026-12-15: "if we have Radka · Olga · Ivo where every one of them is bartering with 2 sides like a
+ *  round deal it should be listed under the Rings list"; "Ivo + Radka <-> Olga + Maria + Gergana" stays a packed deal):
+ *  3+ parties, each bartering with exactly 2 of them (its neighbours, whichever way the vouchers go — a leg back as
+ *  well is still a round), all in one circle. A party bartering with 3+ others makes it a packed deal. */
+export function isRound(legs) {
+  const nb = new Map();
+  const add = (a, b) => { if (a !== b) (nb.get(a) || nb.set(a, new Set()).get(a)).add(b); };
+  for (const l of legs) { add(l.from, l.to); add(l.to, l.from); }
+  const parties = [...nb.keys()];
+  if (parties.length < 3 || parties.some(p => nb.get(p).size !== 2)) return false;
+  // one circle: walking on from neighbour to neighbour comes back having met every party
+  let prev = null, cur = parties[0], n = 0;
+  do { const next = [...nb.get(cur)].find(x => x !== prev); prev = cur; cur = next; n++; } while (cur !== parties[0] && n <= parties.length);
+  return n === parties.length;
+}
+
 export function findPacks(S, { maxParties = 3, maxLegs = S.rules.trade?.pack_max_legs || 16, limit = 20, tolerance = (S.rules.trade?.barter_tolerance_pct ?? 15) / 100, focus = null, budget = 100000 } = {}) {
   const supply = supplyOf(S);
   const wishes = S.wishes;
@@ -182,7 +199,7 @@ export function findPacks(S, { maxParties = 3, maxLegs = S.rules.trade?.pack_max
     const kinds = (p, side) => new Set(legs.filter(l => l[side] === p).map(l => l.def)).size;
     if (!parties.some(p => kinds(p, 'from') >= 2 || kinds(p, 'to') >= 2)) continue;          // a plain ring, not a pack
     const balance = bal(u).map(b => ({ ...b, gives_kinds: kinds(b.party, 'from'), gets_kinds: kinds(b.party, 'to') }));
-    packs.push({ pack: true, legs, parties, balance, imbalance: Math.round(cur * 1000) / 1000, fair: cur <= tolerance, km: null, value: legs.reduce((a, l) => a + l.value, 0) });
+    packs.push({ pack: true, round: isRound(legs), legs, parties, balance, imbalance: Math.round(cur * 1000) / 1000, fair: cur <= tolerance, km: null, value: legs.reduce((a, l) => a + l.value, 0) });
   }
   packs.sort((a, b) => (b.fair - a.fair) || (a.imbalance - b.imbalance) || (b.legs.length - a.legs.length) || (b.value - a.value));
   return packs.slice(0, limit);
