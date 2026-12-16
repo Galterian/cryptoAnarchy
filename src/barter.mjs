@@ -6,11 +6,14 @@
 //   several vouchers (good, service, project effort, industry effort, infrastructure participation) at once.
 //   packWith(S, { me, give, want, with }) → my own packed deal: what I give for what I want, with the person who holds it.
 //   isRound(legs) → a round deal: listed with the rings, even when a leg carries several vouchers.
+//   extendRing(S, { legs, me, give, want, pack? }) → the ring with me in it too: what I want from its parties, what I give them
+//     (pack: a packed deal extended has no circle — I trade with ONE of its people; else it is not fair and cannot be signed).
 // Pure: it suggests. Anyone posts a suggestion as a `ring` event; every giver signs it (`ring_sign`); the last
 // signature swaps all vouchers at once (economy.mjs applyRing / signRing).
 // Scale (8 billion people): the graph is built per shard — a region, or the cells around `focus` — so each peer
 // searches its neighbourhood, and long-distance rings come from shards that overlap.
 import { km } from './matcher.mjs';
+import { reserved } from './economy.mjs';
 import { ID_RE as ID } from './identity.mjs';
 
 
@@ -269,4 +272,124 @@ export function packWith(S, { me, give = [], want = [], with: partner = null, to
     if (fit) delete fit.far;
   }
   return { with: best.with, parties: [me, best.with].sort(), legs, gives: G, gets: best.gets, imbalance: Math.round(best.imbalance * 1000) / 1000, fair, tolerance_pct: Math.round(tolerance * 100), body: ringBody({ legs }), ...(fit ? { fit } : {}) };
+}
+
+// Extend a ring between others (user 2026-12-15: "instead of propose … open the modal and extend the ring by putting your
+// I want and I give vouchers … multiple people can contract a complex deal with multiple participants that everyone is
+// getting what he wants"). Each wanted kind comes from a party of the ring that holds it free (beyond what it already gives
+// in the ring), the one that wishes for my vouchers first; my vouchers go to the parties I take from, in proportion to
+// what I take from each (the ones who wish for them first), and my units are tuned (±1) until every party — me and the
+// ones I trade with — is within the tolerance. The others then sign the extended ring like any other.
+//   extendRing(S, { legs: [{ from, to, holding, units }], me, give: [{ holding, units }], want: [{ def, units }] })
+//     → { legs, parties, balance, imbalance, fair, tolerance_pct, body } | { problems }
+export function extendRing(S, { legs: base = [], me, give = [], want = [], pack = false, tolerance = (S.rules.trade?.barter_tolerance_pct ?? 15) / 100 } = {}) {
+  const problems = [];
+  const free = (h, who) => (h.owners.get(who) || 0) - reserved(S, h.id, who);   // the ledger's own rule: an expired offer holds nothing
+  const usable = (h) => h && !h.revoked && !h.obligation && !(h.gsp === 'good' && !h.minted) && !(h.gsp === 'promise' && (h.fulfilled || h.defaulted));
+  const value = (h) => S.market.get(h.def.id)?.value || h.def.ref_value || 1;   // as supplyOf
+  const defId = (d) => (typeof d === 'string' ? d.split('/').pop() : d?.id);
+  const ring = [];
+  for (const l of base) {
+    const h = S.holdings.get(l?.holding);
+    if (!h || !Number.isInteger(l.units) || l.units < 1) return { problems: ['the ring has a bad leg'] };
+    ring.push({ from: l.from, to: l.to, holding: h.id, def: h.def.id, units: l.units, unit_value: value(h), value: value(h) * l.units });
+  }
+  const parties = [...new Set(ring.flatMap(l => [l.from, l.to]))];
+  if (parties.length < 2) return { problems: ['no ring to extend'] };
+  if (parties.includes(me)) return { problems: ['I am in this ring already: propose it'] };
+  const max = S.rules.trade?.ring_max_legs || 6, maxLegs = Math.max(max, S.rules.trade?.pack_max_legs || 16);
+  if (parties.length + 1 > max) return { problems: [`a ring has at most ${max} parties`] };
+  if (!give.length) problems.push('name what I give');
+  if (!want.length) problems.push('name what I want');
+  // what each party already gives in the ring, per holding: it cannot give those units to me as well
+  const inRing = new Map();
+  for (const l of ring) inRing.set(`${l.holding}|${l.from}`, (inRing.get(`${l.holding}|${l.from}`) || 0) + l.units);
+  const left = (h, who) => free(h, who) - (inRing.get(`${h.id}|${who}`) || 0);
+  const mine = [];
+  for (const g of give) {
+    const h = S.holdings.get(g?.holding);
+    if (!usable(h)) { problems.push(`${h?.title || h?.def?.id || 'a voucher'}: not one to barter (unattested, an obligation or closed)`); continue; }
+    if (!Number.isInteger(g.units) || g.units < 1 || free(h, me) < g.units) { problems.push(`${h.title || h.def.id}: I hold only ${Math.max(0, free(h, me))} free`); continue; }
+    mine.push({ h, units: g.units });
+  }
+  if (problems.length) return { problems };
+  const wishes = (p, d) => !!S.wishes.get(p)?.has(d);
+  // what each party gives beyond what it gets in it already (a suggested packed deal may be uneven: user 2026-12-15) —
+  // I take first from the ones who get more, and my vouchers make up for the ones who give more
+  const net = new Map();
+  for (const l of ring) { net.set(l.from, (net.get(l.from) || 0) + l.value); net.set(l.to, (net.get(l.to) || 0) - l.value); }
+  // what I want: from the ring's parties, the one wishing for one of my vouchers first
+  const takes = [];
+  // a packed deal (user 2026-12-15: "Package deal should not have round deals like circles"): I am new in it, so a second
+  // person I trade with closes a circle through me (Radka → Ivo → Galt → Radka) — all I want comes from ONE of them
+  let only = null;
+  if (pack) {
+    const holds = (p, d, n) => [...S.holdings.values()].filter(h => h.def.id === d && usable(h)).reduce((a, h) => a + Math.max(0, left(h, p)), 0) >= n;
+    const ok = parties.filter(p => want.every(w => !defId(w?.def) || holds(p, defId(w.def), Number.isInteger(w?.units) && w.units > 0 ? w.units : 1)));
+    only = ok.sort((a, b) => (mine.some(x => wishes(b, x.h.def.id)) - mine.some(x => wishes(a, x.h.def.id))) || ((net.get(a) || 0) - (net.get(b) || 0)) || (a < b ? -1 : 1))[0] || null;
+    if (!only) return { problems: ['in a packed deal I trade with ONE of its people (a second one would close a circle): nobody of them holds all I want — want less, or extend a ring under Rings via Station'] };
+  }
+  for (const w of want) {
+    const d = defId(w?.def);
+    let need = Number.isInteger(w?.units) && w.units > 0 ? w.units : 0;
+    if (!d || !need) { problems.push('a wanted item needs a kind and units'); continue; }
+    const from = only ? [only] : [...parties].sort((a, b) => (mine.some(x => wishes(b, x.h.def.id)) - mine.some(x => wishes(a, x.h.def.id))) || ((net.get(a) || 0) - (net.get(b) || 0)) || (a < b ? -1 : 1));
+    for (const p of from) {
+      for (const h of [...S.holdings.values()].filter(h => h.def.id === d && usable(h) && left(h, p) > 0).sort((a, b) => left(b, p) - left(a, p) || (a.id < b.id ? -1 : 1))) {
+        if (need <= 0) break;
+        const n = Math.min(need, left(h, p));
+        takes.push({ from: p, to: me, holding: h.id, def: d, units: n, unit_value: value(h), max: left(h, p) });
+        need -= n;
+      }
+      if (need <= 0) break;
+    }
+    if (need > 0) problems.push(`nobody in the ring holds ${need} more ${[...S.holdings.values()].find(h => h.def.id === d)?.def.name || d}`);
+  }
+  if (problems.length) return { problems };
+  // my vouchers to the ones I take from, in proportion to what I take from each (those who wish for them first)
+  const owed = new Map();
+  for (const t of takes) owed.set(t.from, (owed.get(t.from) || 0) + t.unit_value * t.units);
+  for (const p of parties) if (!only && (owed.has(p) || (net.get(p) || 0) > 0)) owed.set(p, (owed.get(p) || 0) + (net.get(p) || 0));
+  if (only) owed.set(only, Math.max(1, (owed.get(only) || 0) + Math.max(0, net.get(only) || 0)));   // all my vouchers to that one
+  const gives = [];
+  for (const x of mine) {
+    const v = value(x.h);
+    let n = x.units;
+    const to = [...owed.keys()].filter(p => owed.get(p) > 0).sort((a, b) => (wishes(b, x.h.def.id) - wishes(a, x.h.def.id)) || (owed.get(b) - owed.get(a)) || (a < b ? -1 : 1));
+    for (const p of to) {
+      if (n <= 0) break;
+      const u = Math.min(n, Math.max(0, Math.round(owed.get(p) / v)));
+      if (u <= 0) continue;
+      gives.push({ from: me, to: p, holding: x.h.id, def: x.h.def.id, units: u, unit_value: v, max: x.units });
+      owed.set(p, owed.get(p) - u * v); n -= u;
+    }
+    if (n > 0) { const p = [...owed.keys()].sort((a, b) => owed.get(b) - owed.get(a))[0]; const g = gives.find(y => y.to === p && y.holding === x.h.id); if (g) g.units += n; else gives.push({ from: me, to: p, holding: x.h.id, def: x.h.def.id, units: n, unit_value: v, max: x.units }); }
+  }
+  const all = [...ring, ...takes, ...gives];
+  if (all.length > maxLegs) return { problems: [`a ring has at most ${maxLegs} legs`] };
+  const who = [...parties, me].sort();
+  const bal = () => who.map(p => ({ party: p, gives: all.reduce((a, l) => a + (l.from === p ? l.unit_value * l.units : 0), 0), gets: all.reduce((a, l) => a + (l.to === p ? l.unit_value * l.units : 0), 0) }));
+  const imb = () => Math.max(...bal().map(b => Math.abs(b.gives - b.gets) / Math.max(1, b.gives, b.gets)));
+  // my units ±1 (no more than I hold of each voucher across its legs) until it is as even as it gets
+  const usedOf = (holding) => gives.filter(g => g.holding === holding).reduce((a, g) => a + g.units, 0);
+  for (let step = 0, cur = imb(); step < 200 && cur > 1e-9; step++) {
+    let best = null;
+    for (const g of [...gives, ...takes]) for (const d of [1, -1]) {
+      g.units += d;
+      const okU = g.units >= 1 && (g.from === me ? usedOf(g.holding) <= g.max : g.units <= g.max);
+      const x = okU ? imb() : Infinity;
+      g.units -= d;
+      if (x < cur - 1e-9 && (!best || x < best.x - 1e-9)) best = { g, d, x };
+    }
+    if (!best) break;
+    best.g.units += best.d; cur = best.x;
+  }
+  for (const t of takes) { const w = want.find(x => defId(x.def) === t.def); if (w && t.units !== w.units && takes.filter(y => y.def === t.def).length === 1) problems.push(`${S.holdings.get(t.holding)?.title || t.def}: ${w.units} → ${t.units} (to stay even)`); }
+  const legs = all.map(({ from, to, holding, def, units, unit_value }) => ({ from, to, holding, def, units, unit_value, value: unit_value * units }));
+  const imbalance = imb();
+  // the guard, whatever made the legs: in a packed deal I have one partner, or it has a circle through me
+  const partners = new Set(legs.flatMap(l => (l.from === me ? [l.to] : l.to === me ? [l.from] : [])));
+  const round = pack && (partners.size > 1 || isRound(legs));
+  if (round) problems.push('this closes a circle in the packed deal — not allowed: trade with one of its people only, or extend a ring under Rings via Station');
+  return { legs, parties: who, balance: bal(), imbalance: Math.round(imbalance * 1000) / 1000, fair: imbalance <= tolerance && !round, ...(pack ? { pack: true, round } : {}), tolerance_pct: Math.round(tolerance * 100), notes: problems, body: ringBody({ legs }) };
 }

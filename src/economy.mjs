@@ -1950,7 +1950,10 @@ function applyRing(ctx, e) {
   const parties = [...givers].sort();
   const balance = parties.map(p => ({ party: p, gives: out.filter(l => l.from === p).reduce((a, l) => a + l.value, 0), gets: out.filter(l => l.to === p).reduce((a, l) => a + l.value, 0) }));
   const days = Number.isFinite(e.body.days) && e.body.days > 0 ? Math.min(e.body.days, 30) : (R.trade?.ring_days || 3);
-  (S.rings || (S.rings = new Map())).set(e._hash, { id: e._hash, by: e.author, legs: out, parties, balance, signed: [], status: 'open', at: e.at, expires_at: iso(ms(e.at) + days * DAY), loc: e.loc || null });
+  // where its Goods are brought once everyone signed (user 2026-12-15: "To evade multiple couriers once signed you can bring
+  // your vouchers and your physical goods in the Station"); services and project shares just move, no QR
+  if (e.body.station !== undefined) { const bad = deliveryProblem(R, { via: 'station', station: e.body.station }); if (bad) return `ring: ${bad}`; }
+  (S.rings || (S.rings = new Map())).set(e._hash, { id: e._hash, by: e.author, legs: out, parties, balance, signed: [], status: 'open', at: e.at, expires_at: iso(ms(e.at) + days * DAY), loc: e.loc || null, ...(e.body.station ? { station: e.body.station } : {}) });
   return '';
 }
 
@@ -1971,6 +1974,8 @@ function signRing(ctx, e) {
   for (const l of r.legs) moveUnits(S.holdings.get(l.holding), l.from, l.to, l.units);
   for (const l of r.legs) { const m = S.market.get(l.def); if (m) { m.month.units += l.units; m.month.total += l.value; } }
   r.status = 'done'; r.done_at = e.at;
+  // its Goods via its station: each giver drops them there, the station confirms, the receiver takes them home (QR)
+  if (r.station) oweDeliveries(ctx, { ...e, _hash: r.id, type: 'ring' }, r.legs.map(l => ({ h: S.holdings.get(l.holding), units: l.units, from: l.from, to: l.to })), ms(e.at), { via: 'station', station: r.station });
   { const bal = new Map(r.balance.map(x => [x.party, x])); for (const l of r.legs) { const A = bal.get(l.from), B = bal.get(l.to); fairBarter(ctx, l.from, l.to, { ...e, _hash: r.id }, A.gives + B.gives, A.gets + B.gets); } }
   for (const p of r.parties) {
     const wl = S.wishes.get(p);

@@ -75,6 +75,18 @@
 
   <dialog id="shopDialog" class="actdlg"><h3>Shopping — check before signing</h3><div id="shopBody" class="small"></div><ol id="shopLog" class="shoplog small"></ol><div class="row"><button id="shopSign" type="button">Sign &amp; append</button> <button id="shopFit" type="button" class="small">✨ fit the units (1.7B)</button> <button id="shopBack" type="button" class="small">back</button> <span id="shopMsg" class="small"></span></div></dialog>
 
+  <!-- extend a ring between others with me (user 2026-12-15) -->
+  <dialog id="extDialog" class="actdlg"><div class="row"><b id="extTitle">Extend the ring with me</b><button type="button" id="extClose" class="small" style="margin-left:auto">close</button></div>
+    <div id="extRing" class="small"></div>
+    <div class="rows"><span class="lbl">I want (from its people)</span><div id="extWant" class="rowbox"></div><button type="button" id="extWantAdd" class="small">+ item</button><div id="extStock" class="small extstock"></div></div>
+    <div class="rows"><span class="lbl">I give</span><div id="extGive" class="rowbox"></div><button type="button" id="extGiveAdd" class="small">+ voucher</button></div>
+    <div class="row"><input id="extAIText" placeholder="what I need, in words (optional)…" size="34"> <button type="button" id="extAIBtn" class="small">✨ help me (1.7B)</button></div><div id="extAIOut" class="small"></div>
+    <label class="small">Pick Up at the Station <select id="extStation"></select></label>
+    <p class="small muted">Once everyone signs, the ring is complete: bring your vouchers and the physical goods to the Station — one trip, no couriers; the receivers pick them up with a QR. A service voucher or an open Project promise share moves straight to the other person (no QR: the QR only proves you got a physical item).</p>
+    <div id="extOut" class="small"></div>
+    <div class="row"><button id="extCheck" type="button">Check ⇄</button> <span id="extGoBox"></span> <span id="extMsg" class="small"></span> <button id="extBal" type="button" class="small hidden">✨ balance it (1.7B)</button></div>
+    <div id="extBalOut" class="small"></div><div id="extProps" class="small extprops"></div>
+  </dialog>
   <dialog id="gspDialog" class="actdlg gspdlg"><div class="row"><span class="muted small">a GSP</span><button type="button" id="gspClose" class="small" style="margin-left:auto">close</button></div><div id="gspBody"></div></dialog>
   <dialog id="qrDialog" class="qr">
     <h3 id="qrTitle"></h3>

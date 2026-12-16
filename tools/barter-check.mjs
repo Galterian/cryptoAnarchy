@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foldLedger, balanceOf, invariant, personView } from '../src/economy.mjs';
-import { findRings, ringBody, packWith, isRound } from '../src/barter.mjs';
+import { findRings, ringBody, packWith, isRound, extendRing } from '../src/barter.mjs';
+import { ringStock, draftRing } from '../src/ring-draft.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
 
@@ -266,6 +267,113 @@ ok(baseRules.versions.at(-1).data.trade.settlement === 'barter', 'barter is the 
   ok(isRound([L('station', 'olga'), L('olga', 'elena'), L('elena', 'station'), L('elena', 'olga')]), 'a round with a leg back: still a ring');
   ok(isRound([L('a', 'b'), L('b', 'c'), L('c', 'd'), L('d', 'a'), L('b', 'a')]), 'four sides in a circle: a ring');
   ok(!isRound([L('a', 'b'), L('b', 'c'), L('c', 'd'), L('d', 'a'), L('a', 'c')]), 'one side barters with three: a packed deal');
+}
+
+// Extend a ring between others (user 2026-12-15): dora joins ana → cveta → boris → ana with what she wants (eggs, from
+// cveta's free eggs) and what she gives (bread); all four sign; via a Station the goods are owed there, the haircut moves.
+{
+  const w = createWorld();
+  const [a, b, c, d, e] = ['ana', 'boris', 'cveta', 'dora', 'eva'].map(w.person);
+  const rules = rulesFor([a.id, b.id, c.id, d.id, e.id]);
+  for (const n of ['ana', 'boris', 'cveta', 'dora', 'eva']) w.emit(n, 'person_join', {}, { loc: SOF });
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 4 });
+  const cut = w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 2 });
+  const eggs = w.emit('cveta', 'gsp_register', { def: G('good_eggs_dozen'), units: 10 });
+  const bread = w.emit('dora', 'gsp_register', { def: G('good_bread_loaf'), units: 8 });
+  w.emit('ana', 'wish', { def: G('svc_haircut'), units: 1 });
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 10 });
+  w.emit('cveta', 'wish', { def: G('good_honey_jar'), units: 4 });
+  let S = fold(w, rules);
+  const base = findRings(S)[0];
+  ok(base && !base.parties.includes(d.id), 'a ring between others (dora is not in it)');
+  const inside = extendRing(S, { legs: base.legs, me: a.id, give: [{ holding: honey._h, units: 1 }], want: [{ def: 'good_eggs_dozen', units: 1 }] });
+  ok(inside.problems?.some(p => /already/.test(p)), 'a party of the ring proposes it, does not extend it');
+  const none = extendRing(S, { legs: base.legs, me: d.id, give: [{ holding: bread._h, units: 2 }], want: [{ def: 'good_bicycle', units: 1 }] });
+  ok(none.problems?.some(p => /nobody in the ring/.test(p)), 'what nobody in the ring holds: refused');
+  const over = extendRing(S, { legs: base.legs, me: d.id, give: [{ holding: bread._h, units: 99 }], want: [{ def: 'good_eggs_dozen', units: 2 }] });
+  ok(over.problems?.some(p => /hold only 8/.test(p)), 'giving more than I hold: refused');
+  const x = extendRing(S, { legs: base.legs, me: d.id, give: [{ holding: bread._h, units: 5 }], want: [{ def: 'good_eggs_dozen', units: 2 }] });
+  ok(!x.problems && x.fair, `dora's extension is fair (${x.imbalance}: ${JSON.stringify(x.balance)})`);
+  eq(x.parties.length, 4, 'four parties now');
+  ok(x.legs.some(l => l.from === c.id && l.to === d.id && l.holding === eggs._h), 'cveta gives dora eggs');
+  ok(x.legs.some(l => l.from === d.id && l.to === c.id && l.holding === bread._h), 'dora gives cveta bread');
+  const used = x.legs.filter(l => l.holding === eggs._h).reduce((s, l) => s + l.units, 0);
+  ok(used <= 10, `cveta gives no more eggs than she holds (${used})`);
+  w.emit('dora', 'ring', { ...x.body, station: 'nowhere' });
+  S = fold(w, rules);
+  ok(S.rejected.some(r => /^ring: via station/.test(r.why)), `a ring with a bad station is refused (${S.rejected.at(-1)?.why})`);
+  const ring = w.emit('dora', 'ring', { ...x.body, station: e.id });
+  for (const n of ['dora', 'ana', 'boris', 'cveta']) w.emit(n, 'ring_sign', { ring: ring._h }, { other_parent: ring._h });
+  S = fold(w, rules);
+  eq(S.rings.get(ring._h)?.status, 'done', 'the extended ring is complete once all four signed');
+  eq(S.holdings.get(eggs._h).owners.get(d.id), x.legs.find(l => l.holding === eggs._h && l.to === d.id).units, 'dora got her eggs');
+  const dl = [...(S.deliveries?.values() || [])].filter(v => v.swap === ring._h);
+  eq(dl.length, x.legs.filter(l => S.holdings.get(l.holding).gsp === 'good').length, 'one Station delivery per Good leg');
+  ok(dl.every(v => v.via === 'station' && v.drop === e.id), 'the goods are brought to the Station');
+  ok(!dl.some(v => v.holding === cut._h), 'the haircut (a service) moves straight, no delivery');
+  eq(invariant(S).drift, 0, 'invariant holds after the extended ring');
+}
+
+// The 1.7B helps extend the ring (user 2026-12-15): what the others hold (their published Expendable lists first), 10 I
+// might need, what I want and give, and the uneven check balanced — the legs always computed by extendRing.
+{
+  const w = createWorld();
+  const [a, b, c, d] = ['ana', 'boris', 'cveta', 'dora'].map(w.person);
+  const rules = rulesFor([a.id, b.id, c.id, d.id]);
+  for (const n of ['ana', 'boris', 'cveta', 'dora']) w.emit(n, 'person_join', {}, { loc: SOF });
+  const honey = w.emit('ana', 'gsp_register', { def: G('good_honey_jar'), units: 4 });
+  w.emit('boris', 'gsp_register', { def: G('svc_haircut'), units: 2 });
+  const eggs = w.emit('cveta', 'gsp_register', { def: G('good_eggs_dozen'), units: 10 });
+  const bread = w.emit('dora', 'gsp_register', { def: G('good_bread_loaf'), units: 8 });
+  w.emit('dora', 'gsp_register', { def: G('good_honey_jar'), units: 2 });   // a second voucher of mine: the balance has more than one way
+  w.emit('ana', 'wish', { def: G('svc_haircut'), units: 1 });
+  w.emit('boris', 'wish', { def: G('good_eggs_dozen'), units: 10 });
+  w.emit('cveta', 'wish', { def: G('good_honey_jar'), units: 4 });
+  w.emit('dora', 'wish', { def: G('good_eggs_dozen'), units: 2 });
+  const S = fold(w, rules);
+  const legs = findRings(S).find(r => !r.parties.includes(d.id)).legs;
+  const profiles = new Map([[c.id, { expendable: ['good_eggs_dozen'] }]]);
+  const st = ringStock(S, { legs, me: d.id, profiles });
+  const cv = st.parties.find(p => p.id === c.id), eggsIn = legs.filter(l => l.from === c.id).reduce((s, l) => s + l.units, 0);
+  ok(cv?.expendable_listed && cv.items[0]?.def === 'good_eggs_dozen' && cv.items[0].expendable && cv.items[0].wish, `cveta's published Expendable eggs come first, my wish marked (${JSON.stringify(cv?.items[0])})`);
+  eq(cv.items[0].units, 10 - eggsIn, 'only the eggs free beyond the ring');
+  ok(!st.parties.some(p => p.id === d.id), 'my own stock is not listed');
+  const sg = await draftRing(S, { mode: 'suggest', legs, me: d.id, profiles });
+  ok(sg.suggest.length >= 1 && sg.suggest.length <= 10 && sg.suggest[0].def === 'good_eggs_dozen' && sg.source === 'rule', `no 1.7B: suggested by rule, my wish first (${sg.suggest.map(x => x.def)})`);
+  const help = await draftRing(S, { mode: 'help', legs, me: d.id, profiles, expendable: [bread._h] });
+  ok(help.want?.[0]?.def === 'good_eggs_dozen' && help.give?.[0]?.holding === bread._h && help.result?.fair, `help: eggs for my expendable bread, fair (${JSON.stringify([help.want, help.give, help.result?.imbalance, help.why])})`);
+  const bal = await draftRing(S, { mode: 'balance', legs, me: d.id, give: [{ holding: bread._h, units: 1 }], want: [{ def: 'good_eggs_dozen', units: 2 }], profiles });
+  ok(extendRing(S, { legs, me: d.id, give: [{ holding: bread._h, units: 1 }], want: [{ def: 'good_eggs_dozen', units: 2 }] }).fair === false, 'one bread for two dozen eggs is uneven');
+  ok(bal.result?.fair && bal.change, `balance: brought within tolerance (${bal.change} → ${bal.result?.imbalance})`);
+  ok(bal.proposals?.length >= 2 && new Set(bal.proposals.map(p => p.kind)).size >= 2, `balance proposes several kinds of change (${bal.proposals?.map(p => p.kind + ': ' + p.what).join(' | ')})`);
+  eq(bal.proposals.filter(p => p.recommended).length, 1, 'one proposal is recommended');
+  ok(bal.proposals.every((p, i, l) => i === 0 || l[i - 1].fair >= p.fair) && bal.proposals.every(p => p.fair === extendRing(S, { legs, me: d.id, give: p.give, want: p.want }).fair), 'the fair proposals first, each one checked by extendRing');
+  // the 1.7B chooses; a choice outside the list falls back to the rule
+  const answer = { pick: ['c1'], why: 'c1 is eggs for breakfast (c1)' };
+  const small = async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }), text: async () => '' });
+  const cfg = { url: 'http://127.0.0.1:8095', model: 'qwen3-1.7b', tier: 'small', timeoutMs: 5000 };
+  const s2 = await draftRing(S, { mode: 'suggest', legs, me: d.id, profiles, cfg, fetchImpl: small });
+  ok(s2.source === '1.7b' && /^Eggs is eggs for breakfast$/.test(s2.why) && s2.suggest[0].def === 'good_eggs_dozen', `the 1.7B's suggestion (${s2.source} ${s2.llm_error || ''})`);
+  answer.pick = ['good_eggs_dozen'];
+  const s4 = await draftRing(S, { mode: 'suggest', legs, me: d.id, profiles, cfg, fetchImpl: small });
+  ok(s4.source === '1.7b' && s4.suggest[0].def === 'good_eggs_dozen', 'the 1.7B may name the item by its id');
+  answer.pick = ['c99'];
+  const s3 = await draftRing(S, { mode: 'suggest', legs, me: d.id, profiles, cfg, fetchImpl: small });
+  ok(s3.source === 'rule' && /nothing valid/.test(s3.llm_error || '') && s3.suggest.length >= 1, 'an invented id: by rule, the 1.7B error said');
+  // a packed deal extended has no circle (user 2026-12-15: "Package deal should not hvae round deals like circles"): I trade with ONE of its people
+  const pk = [{ from: a.id, to: c.id, holding: honey._h, units: 1 }, { from: c.id, to: a.id, holding: eggs._h, units: 2 }];
+  const both = extendRing(S, { legs: pk, me: d.id, pack: true, give: [{ holding: bread._h, units: 8 }], want: [{ def: 'good_honey_jar', units: 1 }, { def: 'good_eggs_dozen', units: 2 }] });
+  ok(both.problems?.some(p => /ONE of its people/.test(p)), `what two of them hold: refused — a second partner would close a circle (${JSON.stringify(both.problems)})`);
+  ok(!extendRing(S, { legs: pk, me: d.id, give: [{ holding: bread._h, units: 8 }], want: [{ def: 'good_honey_jar', units: 1 }, { def: 'good_eggs_dozen', units: 2 }] }).problems, 'as a ring the same extension is allowed');
+  const one = extendRing(S, { legs: pk, me: d.id, pack: true, give: [{ holding: bread._h, units: 5 }], want: [{ def: 'good_eggs_dozen', units: 2 }] });
+  ok(!one.round && one.fair, `trading with one side only keeps it a packed deal (${one.imbalance})`);
+  const pb = await draftRing(S, { mode: 'balance', pack: true, legs: pk, me: d.id, give: [{ holding: bread._h, units: 1 }], want: [{ def: 'good_honey_jar', units: 1 }, { def: 'good_eggs_dozen', units: 2 }], profiles });
+  const partnersOf = (legs) => new Set(legs.flatMap(l => (l.from === d.id ? [l.to] : l.to === d.id ? [l.from] : []))).size;
+  ok((pb.proposals || []).length && pb.proposals.every(p => partnersOf(p.result.legs) === 1), `every proposal for a pack trades with one person only (${(pb.proposals || []).map(p => p.what).join(' | ') || pb.why})`);
+  ok(pb.proposals.some(p => p.fair), 'and a fair one is found');
+  ok(pb.proposals.some(p => p.kind === 'other' && !p.give.some(x => x.holding === bread._h)), 'another voucher of mine is proposed instead of the bread');
+  ok(new Set(pb.proposals.map(p => JSON.stringify([p.give.map(x => x.holding).sort(), p.want.map(x => x.def).sort()]))).size === pb.proposals.length, 'no two proposals repeat the same vouchers and items');
+  ok(pb.proposals.every(p => /one person holds the rest/.test(p.what)), 'it says why a want was left out');
 }
 
 console.log(fails ? `${fails}/${checks} barter checks FAILED` : `all barter checks passed (${checks})`);

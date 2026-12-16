@@ -574,7 +574,17 @@ const meNow = () => S.actAs || S.me?.id;
 const expendableKey = () => `ca.expendable.${meNow() || ''}`;
 const expendableSet = () => { try { return new Set(JSON.parse(localStorage.getItem(expendableKey()) ?? localStorage.getItem(`ca.tradeable.${meNow() || ''}`) ?? '[]')); } catch { return new Set(); } };
 const isExpendable = (id) => expendableSet().has(id);
-function toggleExpendable(id) { const s = expendableSet(), on = !s.has(id); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(expendableKey(), JSON.stringify([...s])); } catch {} return on; }
+function toggleExpendable(id) { const s = expendableSet(), on = !s.has(id); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(expendableKey(), JSON.stringify([...s])); } catch {} shareExpendable(); return on; }
+// …and in my signed profile as kinds (user 2026-12-15: "list the expendable items … so I may easily know what the others
+// have"): profile.expendable = the def ids, so the people of a ring see what I would give away first
+function shareExpendable() {
+  clearTimeout(S.expShareT);
+  S.expShareT = setTimeout(() => {
+    const hs = new Map((actWallet().holdings || []).map(h => [h.id, h]));
+    const defs = [...new Set([...expendableSet()].map(id => hs.get(id)?.def).filter(Boolean))].slice(0, 60);
+    post('profile', { expendable: defs }).catch(() => {});   // no profile yet / read-only: it stays on this device
+  }, 2500);
+}
 function planHtml(pl, { project, lead } = {}) {
   if (!pl) return '';
   const mine = project && lead && lead === meNow();
@@ -3354,8 +3364,10 @@ const JOIN_FLAG = ['', 'passed', 'yellow', 'fresh'];
 const legsKey = (r) => r.legs.map(l => `${l.from}>${l.to}:${l.holding}×${l.units}`).sort().join('|');
 S.proposedRings = S.proposedRings || new Set();
 /** Propose = post the ring and sign it as me at once (user 2026-12-12: one step); the button turns into "proposed". */
-async function proposeRing(body, btn, out, loc) {
+async function proposeRing(body, btn, out, loc, { direct = false } = {}) {
   if (btn.disabled) return;
+  const st = nearestStation();   // "via Station": the goods are brought to one Station, picked up with a QR
+  if (st && !direct && body.station === undefined) body = { ...body, station: st.id };
   btn.disabled = true; btn.textContent = 'proposing…';
   const r = await submitAct('ring', body, undefined, out, loc);
   if (!r || r.applied === false) { btn.disabled = false; btn.textContent = 'propose'; return; }
@@ -3372,7 +3384,8 @@ function ringRows(list, kind, empty, key) {
     { h: 'what goes around', f: x => `<details class="ringfold"><summary class="small">${x.r.legs.map(l => `${esc(nameOf(l.from))} → ${esc(defName(l.def))} ×${l.units}`).join(' · ')}</summary>${ringSvg({ ...x.r, names: x.r.parties.map(nameOf) })}${legsList(x.r.legs)}</details>` },
     { h: 'balance', n: 1, s: x => x.r.imbalance ?? 0, f: x => (x.r.imbalance == null ? `<span class="small">${x.r.signed.length}/${x.r.parties.length} signed</span>` : `<span class="flag ${x.r.fair ? 'passed' : 'yellow'}" title="worst party: |gives − gets| / max">${x.r.fair ? 'fair' : 'uneven'} · ${Math.round(x.r.imbalance * 1000) / 10} %</span>`) },
     { h: kind === 'open' ? 'expires' : 'km', n: kind !== 'open', s: x => (kind === 'open' ? x.r.expires_at : x.r.km ?? 1e9), f: x => (kind === 'open' ? day(x.r.expires_at) : x.r.km ?? '—') },
-    { h: '', f: x => (kind === 'open' ? (x.j.n === 3 ? `<button class="small" data-sign="${esc(x.r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">waiting for ${x.r.parties.filter(p => !x.r.signed.includes(p)).map(p => esc(nameOf(p))).join(', ') || '—'}</span>`)
+    { h: '', f: x => (kind === 'open' ? (x.j.n === 3 ? `<button class="small" data-sign="${esc(x.r.id)}">sign</button> <span class="small"></span>` : `<span class="muted small">waiting for ${x.r.parties.filter(p => !x.r.signed.includes(p)).map(p => esc(nameOf(p))).join(', ') || '—'}</span>${x.j.n === 0 ? ` <button class="small" data-rext="${kind}:${x.i}" title="join it as one more party: what I want from them, what I give">extend</button>` : ''}`)
+      : x.j.n === 0 && (kind === 'propose' || kind === 'pack') ? `<button class="small" data-rext="${kind}:${x.i}" title="join it as one more party: what I want from them, what I give">extend</button>`
       : S.proposedRings.has(legsKey(x.r)) ? '<span class="flag passed">proposed</span>' : `<button class="small" data-${kind}="${x.i}">propose</button> <span class="small"></span>`) },
   ], rows, empty, { key, searchMin: 4 });
 }
@@ -3403,6 +3416,7 @@ async function drawBarter() {
   $('#rings').innerHTML = ringRows(rings, 'propose', `no ${onlyFair ? 'fair ' : ''}ring found — rings close among wishes (add wishes) and vouchers that other people wish for`, 'rings');
   onData('propose', b => proposeRing(rings[Number(b.dataset.propose)].body, b, b.nextElementSibling));
   onData('pack', b => proposeRing(packs[Number(b.dataset.pack)].body, b, b.nextElementSibling));
+  S.extLists = { propose: rings, pack: packs, open: d.open };
   // open rings first: what each waits for, and the one who closes it gets the trade rating bonus
   const meId = S.actAs || S.me.id, mine = (def) => (actWallet().holdings || []).filter(h => h.def === def && freeUnits(h) > 0).sort((a, b) => freeUnits(b) - freeUnits(a))[0];
   const chainHtml = (c, i) => {
@@ -3421,12 +3435,118 @@ async function drawBarter() {
   $('#shelfBtn').classList.toggle('hidden', !(d.stations || []).includes(meId));
   $('#shelfBtn').onclick = () => prefill('station_stock', {});
   $('#openRings').innerHTML = ringRows(d.open, 'open', 'no proposed rings waiting for signatures', 'openrings');
+  // a packed deal (suggested, or posted and not round) is extended as a packed deal: never into a round deal
+  onData('rext', b => { const [k, i] = b.dataset.rext.split(':'), r = S.extLists[k][Number(i)]; openExtend(r, k === 'pack' || (k === 'open' && r && !r.round)); });
   onData('sign', async b => {   // once: then it shows "signed" (user 2026-12-12: no second Sign → "already signed")
     if (b.disabled) return;
     b.disabled = true; b.textContent = 'signing…';
     const r = await submitAct('ring_sign', { ring: b.dataset.sign }, b.dataset.sign, b.nextElementSibling);
     if (r && r.applied !== false) { const fl = b.closest('tr')?.querySelector('td .flag'); if (fl) { fl.className = 'flag passed'; fl.textContent = 'signed by me'; } b.outerHTML = '<span class="flag passed">signed by me</span>'; } else { b.disabled = false; b.textContent = 'sign'; }
   });
+}
+
+// Extend a ring between others (user 2026-12-15: "open the modal and extend the ring by putting your I want and I give
+// vouchers … multiple people can contract a complex deal with multiple participants that everyone is getting what he
+// wants"): POST /api/ring-extend fits the units; Propose & sign posts the bigger ring, the others sign it like any ring.
+function openExtend(ring, pack = false) {
+  const d = $('#extDialog'), want = $('#extWant'), give = $('#extGive'), out = $('#extOut'), msg = $('#extMsg');
+  if (!ring) return;
+  $('#extTitle').textContent = pack ? 'Extend the packed deal with me — with ONE of its people (no circles)' : 'Extend the ring with me';
+  want.innerHTML = ''; give.innerHTML = ''; out.innerHTML = ''; msg.textContent = ''; $('#extAIOut').innerHTML = ''; $('#extStock').className = 'small extstock';
+  $('#extGoBox').innerHTML = '<button id="extGo" type="button" disabled>Propose &amp; sign</button>';   // proposeRing turns it into "proposed"
+  const go = $('#extGo');
+  $('#extRing').innerHTML = `<b>${ring.parties.map(p => esc(nameOf(p))).join(' · ')}</b> ${legsList(ring.legs)}`;
+  const ringLegs = ring.legs.map(({ from, to, holding, units }) => ({ from, to, holding, units }));
+  const defRef = (id) => { const c = S.catalogById.get(id); return c ? { repo: c.repo, id: c.id } : id; };
+  const addWant = (id) => { const only = want.children.length === 1 && !want.querySelector('[data-r=def]').value; if (only) want.innerHTML = ''; addRow(want, 'wants', { def: defRef(id), units: 1 }); stale(); };
+  const setRows = (box, kind, list) => { box.innerHTML = ''; for (const v of list) addRow(box, kind, v); if (!list.length) addRow(box, kind, {}); };
+  addRow(want, 'wants', {}); addRow(give, 'gives', {});
+  $('#extWantAdd').onclick = () => addRow(want, 'wants', {});
+  $('#extGiveAdd').onclick = () => addRow(give, 'gives', {});
+  const sts = (S.state?.stations || []).filter(x => x.id !== (S.actAs || S.me.id)), near = nearestStation();
+  $('#extStation').innerHTML = sts.map(x => `<option value="${esc(x.id)}">${esc(x.name || nameOf(x.id))}</option>`).join('') + '<option value="">— no station (each hands over directly)</option>';
+  $('#extStation').value = near?.id || '';
+  const rows = (box, k) => [...box.children].map(r => ({ [k]: r.querySelector(`[data-r=${k}]`).value, units: Math.round(Number(r.querySelector('[data-r=units]').value)) })).filter(x => x[k] && x.units > 0);
+  let body = null;
+  const stale = () => { body = null; go.disabled = true; $('#extBal').classList.add('hidden'); $('#extProps').innerHTML = ''; $('#extBalOut').innerHTML = ''; };
+  // what the others hold beyond the ring: their Expendable lists; nobody lists any → the 1.7B suggests 10 I might need
+  const stock = $('#extStock'), tag = (x, from) => `<span class="wtag${x.expendable ? ' xp' : ''}" data-def="${esc(x.def)}" title="${x.expendable ? 'on their Expendable list · ' : ''}${x.units} free · ≈ ${nf.format(x.unit_value / 100)} gL each${from ? ` · ${esc(from)}` : ''}">${x.wish ? '★ ' : ''}${esc(x.name)} ×${x.units}</span>`;
+  const wireTags = (el) => el.querySelectorAll('[data-def]').forEach(t => { t.onclick = () => addWant(t.dataset.def); });
+  stock.innerHTML = '<span class="muted">what they hold…</span>';
+  const suggest = async (btn) => {
+    const box = $('#extSuggest');
+    try {
+      const r = await ask17('ring-draft', { mode: 'suggest', pack, legs: ringLegs, text: $('#extAIText').value.trim(), expendable: [...expendableSet()] }, { out: box, btn, lock: [btn] });
+      if (r.error) throw new Error(r.error);
+      box.innerHTML = `<span class="muted">${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}: ${esc(r.why || '')}${r.llm_error ? ` (1.7B away: ${esc(r.llm_error.slice(0, 50))})` : ''}</span><div class="xs">${r.suggest.map(x => tag(x, (x.from || []).map(nameOf).join(', '))).join(' ')}</div>`;
+      wireTags(box);
+    } catch (e) { box.className = 'small err'; box.textContent = e.message; }
+  };
+  const tok = (S.extTok = (S.extTok || 0) + 1);   // a ring opened after this one wins
+  post('ring-stock', { legs: ringLegs }).then(st => {
+    if (tok !== S.extTok) return;
+    const listed = st.parties.filter(p => p.items.some(x => x.expendable));
+    stock.innerHTML = (listed.length ? `<div class="muted">their Expendable lists — tap to want it:</div>${listed.map(p => `<div class="xs"><b>${esc(p.name)}</b>: ${p.items.filter(x => x.expendable).map(x => tag(x)).join(' ')}</div>`).join('')}` : '<div class="muted">none of them lists expendable vouchers</div>')
+      + `<div class="xs"><button type="button" class="small" id="extSugBtn">✨ 10 I might need (1.7B)</button> <span id="extSuggest" class="small"></span></div>`
+      + `<details><summary class="muted">all they hold beyond the ring</summary>${st.parties.map(p => `<div class="xs"><b>${esc(p.name)}</b>: ${p.items.map(x => tag(x)).join(' ') || '<span class="muted">nothing free</span>'}${p.more ? ` <span class="muted">+${p.more} more</span>` : ''}</div>`).join('')}</details>`;
+    wireTags(stock);
+    $('#extSugBtn').onclick = () => suggest($('#extSugBtn'));
+    if (!listed.length) suggest($('#extSugBtn'));
+  }).catch(e => { stock.className = 'small err'; stock.textContent = e.message; });
+  want.oninput = give.oninput = want.onchange = give.onchange = stale;
+  const show = (r) => {
+    if (r.problems) { msg.className = 'small err'; msg.textContent = r.problems.join(' · '); out.innerHTML = ''; if (r.problems.some(p => /ONE of its people/.test(p))) $('#extBal').classList.remove('hidden'); return; }   // ✨ balance leaves a want out
+    out.innerHTML = `${ringSvg({ ...r, names: r.parties.map(nameOf) })}${legsList(r.legs)}<div>${r.balance.map(b => `<div>${esc(nameOf(b.party))}: gives ${glb(b.gives)} · gets ${glb(b.gets)}</div>`).join('')}</div>${(r.notes || []).length ? `<div class="muted">${r.notes.map(esc).join(' · ')}</div>` : ''}`;
+    if (r.round) { msg.className = 'small err'; msg.textContent = '⛔ this closes a circle in the packed deal — you cannot sign it: trade with ONE of its people only, or use ✨ balance it'; $('#extBal').classList.remove('hidden'); return; }
+    msg.className = r.fair ? 'small ok' : 'small err';
+    msg.textContent = `${r.fair ? 'fair' : 'uneven'} · worst side ${Math.round(r.imbalance * 1000) / 10} % (tolerance ${r.tolerance_pct} %)${r.fair ? '' : ' — change the units or what I give'}`;
+    if (r.fair) { body = r.body; go.disabled = false; } else $('#extBal').classList.remove('hidden');
+  };
+  $('#extCheck').onclick = async () => {
+    stale(); msg.className = 'small muted'; msg.textContent = 'fitting…';
+    show(await post('ring-extend', { pack, legs: ringLegs, want: rows(want, 'def'), give: rows(give, 'holding'), station: $('#extStation').value || null }).catch(e => ({ problems: [e.message] })));
+  };
+  // ✨ the 1.7B: what I want and give (help), or the uneven check brought within tolerance (balance); the rows follow it
+  const apply = (p) => {
+    setRows(want, 'wants', (p.want || []).map(x => ({ def: defRef(x.def), units: x.units })));
+    setRows(give, 'gives', (p.give || []).map(x => ({ holding: x.holding, units: x.units })));
+  };
+  const pct = (x) => `${Math.round(x * 1000) / 10} %`;
+  const proposals = (r) => {
+    const box = $('#extProps'), list = r.proposals || [];
+    box.innerHTML = list.length ? list.map((p, i) => `<div class="${p.recommended ? 'rec' : ''}"><button type="button" class="small" data-i="${i}">use it</button> <span>${p.recommended ? `<b>${r.source === '1.7b' ? '✨ the 1.7B recommends' : 'recommended'}:</b> ` : ''}${esc(p.what)}</span> <span class="flag ${p.fair ? 'passed' : 'yellow'}">${p.fair ? 'fair' : 'uneven'} · ${pct(p.imbalance)}</span></div>`).join('') : '';
+    box.querySelectorAll('[data-i]').forEach(b => { b.onclick = () => { const p = list[Number(b.dataset.i)]; apply(p); box.innerHTML = ''; $('#extBalOut').innerHTML = `<span class="muted">used: ${esc(p.what)}</span>`; show(p.result); }; });
+  };
+  const ai = async (mode, btn) => {
+    const aout = mode === 'balance' ? $('#extBalOut') : $('#extAIOut');
+    stale();
+    try {
+      const r = await ask17('ring-draft', { mode, pack, legs: ringLegs, want: rows(want, 'def'), give: rows(give, 'holding'), text: $('#extAIText').value.trim(), expendable: [...expendableSet()] }, { out: aout, btn, lock: [$('#extAIBtn'), $('#extBal'), $('#extCheck')] });
+      if (r.error) throw new Error(r.error);
+      if (mode === 'balance') {
+        aout.className = 'small';
+        aout.innerHTML = r.proposals?.length ? `<span class="muted">${r.proposals.some(p => p.fair) ? 'choose a change' : `none of these gets within ±${r.result?.tolerance_pct ?? 15} % — the nearest first${r.stuck ? `. ⚠ ${r.stuck}` : '; then try other vouchers'}`}${r.llm_error ? ` (1.7B away: ${esc(r.llm_error.slice(0, 50))})` : ''}${r.source === '1.7b' && r.why ? ` — ✨ ${esc(r.why)}` : ''}</span>` : `<span class="err">${esc(r.why || 'no small change brings it nearer')}</span>`;
+        proposals(r);
+        $('#extBal').classList.toggle('hidden', !!r.proposals?.length);
+        return;
+      }
+      apply(r);
+      aout.className = 'small';
+      aout.innerHTML = `${r.source === '1.7b' ? '✨ the 1.7B' : 'by rule'}: ${esc(r.why || '')}${r.llm_error ? ` <span class="muted" title="${esc(r.llm_error)}">(1.7B away: ${esc(r.llm_error.slice(0, 50))})</span>` : ''}`;
+      show(r.result);
+      if (r.proposals?.length > 1) proposals(r);   // the other ways it could be balanced
+    } catch (e) { aout.className = 'small err'; aout.textContent = e.message; }
+  };
+  $('#extAIBtn').onclick = () => ai('help', $('#extAIBtn'));
+  $('#extBal').onclick = () => ai('balance', $('#extBal'));
+  go.onclick = async () => {
+    if (!body) return;
+    const st = $('#extStation').value, { station, ...rest } = body;
+    await proposeRing(st ? { ...rest, station: st } : rest, go, msg, undefined, { direct: !st });
+    if (!go.isConnected) { refresh(); setTimeout(() => d.open && d.close(), 1800); }
+  };
+  $('#extClose').onclick = () => d.close();
+  d.showModal();
 }
 
 const legsList = (legs) => `<div class="small">${legs.map((l, i) => `<div><span class="legno">${i + 1}</span> ${esc(nameOf(l.from))} → ${esc(nameOf(l.to))}: ${esc(defName(l.def))} ×${l.units} ${glb(l.value)}</div>`).join('')}</div>`;

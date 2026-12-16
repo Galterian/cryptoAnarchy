@@ -33,6 +33,11 @@
 //   GET  /api/chat?thread=gsp:<id>|dm:<a>|<b>   the messages (local + permanent ones from the ledger); marks them read
 //   POST /api/chat { gsp | to, text, permanent? }   send (signed, over the live tiers); permanent → a gsp_note event
 //   GET  /api/notifications             invitations and unread chats (New GSP);  POST /api/chat-filter { min_rating, min_gsps }
+//   POST /api/ring-extend { legs, give: [{ holding, units }], want: [{ def, units }], station?, pack? }   a ring between others with me in
+//     it too: its parties give me what I want, I give them my vouchers, the units fitted → { legs, balance, fair, body }
+//   POST /api/ring-stock { legs }   what each other party of the ring holds free beyond it, their Expendable list first
+//   POST /api/ring-draft { mode: suggest|help|balance, legs, give, want, text?, expendable?, no_llm? }   the 1.7B: 10 I might
+//     need, what I want and give, or the uneven ring balanced (ring-draft.mjs)
 //   POST /api/pack-draft { give: [{ holding, units }], want: [{ def, units }], with? }   my own packed deal (a barter with a
 //        person, no station): the person who holds what I want, the 2-party ring body and its balance — post it as `ring`
 //   GET  /api/pool-stock?pool=        the pool's provisioned goods, services, industry (machines anyone may use, their
@@ -76,7 +81,8 @@ import { radicleLinks, authorBranch, DATA_REPOS, repoKind } from './radicle-link
 import { points, flows, grid, histogram, whereIs, activity } from './stats.mjs';
 import { suggestions } from './matcher.mjs';
 import { toTmj } from './tmj.mjs';
-import { findRings, findPacks, ringBody, packWith } from './barter.mjs';
+import { findRings, findPacks, ringBody, packWith, extendRing, isRound } from './barter.mjs';
+import { ringStock, draftRing } from './ring-draft.mjs';
 import { gspBranch, gspVisible, openProblem, templateReady, gspsOf, GSP_KINDS } from './gsp.mjs';
 import { loadDirections, partOf, DIRECTION_REPOS } from './directions.mjs';
 import { priorityView, kindOf } from './economy.mjs';
@@ -434,7 +440,7 @@ export function views(node) {
       const packs = found.filter(p => !p.round).slice(0, lim), round = found.filter(p => p.round).slice(0, lim);
       return plain({ settlement: S.rules.trade?.settlement || 'lions', rings: [...rings, ...round].map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
         packs: packs.map(r => ({ ...r, names: r.parties.map(name), body: ringBody(r) })),
-        open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50),
+        open: [...(S.rings?.values() || [])].filter(r => r.status === 'open' && r.expires_at >= S.as_of).slice(-50).map(r => ({ ...r, round: isRound(r.legs) })),   // a posted packed deal is extended as one
         // open rings: ring offers waiting for the one who closes them (user 2026-12-09)
         chains: openRingChains(S).map(c => ({ ...c, offers: c.offers.map(o => ({ ...o, name: name(o.seller) })) })),
         closed: [...(S.rings?.values() || [])].filter(r => r.auto).slice(-10).reverse().map(r => ({ ...r, names: r.parties.map(name), closer_name: name(r.closer) })),
@@ -577,6 +583,26 @@ export function views(node) {
       return plain({ ...r, rules: changeableRules(S.rules) });
     },
     // my own packed deal: a barter with a person, no station (user 2026-12-12) → the 2-party ring to sign
+    // extend a ring between others with me (user 2026-12-15): what I want from its parties, what I give them → the ring to sign
+    ringExtend(b) {
+      const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
+      const r = extendRing(S, { legs: Array.isArray(b.legs) ? b.legs.slice(0, 32) : [], me, give: Array.isArray(b.give) ? b.give.slice(0, 12) : [], want: Array.isArray(b.want) ? b.want.slice(0, 12) : [], pack: !!b.pack });
+      if (r.problems) return plain(r);
+      const station = typeof b.station === 'string' && b.station ? b.station : null;
+      return plain({ ...r, names: r.parties.map(p => shown(profiles.get(p)) || p.slice(0, 12)), body: { ...r.body, ...(station ? { station } : {}) } });
+    },
+    // what the ring's people hold beyond it (their Expendable lists first), and the 1.7B's help: suggest / help / balance
+    ringStock(b) {
+      const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
+      const legs = Array.isArray(b.legs) ? b.legs.slice(0, 32) : [];
+      const r = ringStock(S, { legs, me, profiles });
+      return plain({ parties: r.parties.map(p => ({ ...p, name: shown(profiles.get(p.id)) || p.id.slice(0, 12) })) });
+    },
+    async ringDraft(b, onText = null) {
+      const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
+      const arr = (x, n) => (Array.isArray(x) ? x.slice(0, n) : []);
+      return plain(await draftRing(S, { mode: ['suggest', 'help', 'balance'].includes(b.mode) ? b.mode : 'help', legs: arr(b.legs, 32), me, give: arr(b.give, 12), want: arr(b.want, 12), text: String(b.text || '').slice(0, 300), expendable: arr(b.expendable, 200).map(String), profiles, pack: !!b.pack, cfg: b.no_llm ? null : llmConfig(node.home, undefined, { tier: 'small' }), onText }));
+    },
     packDraft(b) {
       const { S, profiles } = st(), me = b.as || node.selfId?.() || node.identity.id;
       const r = packWith(S, { me, give: Array.isArray(b.give) ? b.give.slice(0, 16) : [], want: Array.isArray(b.want) ? b.want.slice(0, 16) : [], with: b.with ? String(b.with) : null });
@@ -805,6 +831,9 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/assistant') return send(200, await V.assistant(b));
         if (p === '/api/offer-draft') return streamed(b, (onText) => V.offerDraft(b, onText));
         if (p === '/api/pack-draft') return send(200, V.packDraft(b));
+        if (p === '/api/ring-extend') return send(200, V.ringExtend(b));
+        if (p === '/api/ring-stock') return send(200, V.ringStock(b));
+        if (p === '/api/ring-draft') return streamed(b, (onText) => V.ringDraft(b, onText));
         if (p === '/api/gsp-branch') return send(200, await V.gspSave(b));
         if (p === '/api/chat') return send(200, V.chatPost(b));
         if (p === '/api/chat-filter') return send(200, V.chatFilter(b));

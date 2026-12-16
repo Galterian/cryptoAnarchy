@@ -298,6 +298,12 @@ ol.steps17 li { margin: .1em 0; }
 @keyframes busy { 50% { opacity: .55; } }
 dialog.actdlg { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
 dialog.actdlg #actPanel { margin: 6px 0 0; }
+#extStock { margin: 4px 0 2px; }
+#extStock .xs { margin: 2px 0; }
+#extStock .wtag { cursor: pointer; }
+#extStock details summary { cursor: pointer; }
+.extprops > div { display: flex; gap: 6px; align-items: baseline; margin: 3px 0; }
+.extprops .rec { border-left: 3px solid #3987e5; padding-left: 5px; }
 .pk-nav { gap: 10px; align-items: center; margin: 0 0 8px; }
 .pk-nav .pk-sel { min-width: 12em; text-align: center; }
 .planflow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 4px; margin: 6px 0 10px; }
