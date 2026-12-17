@@ -197,16 +197,20 @@ function tableRows(t) {
   const { cols, opts } = t;
   let rows = t.rows.map(r => ({ r, g: opts.group ? opts.group(r) : '' }));
   if (t.only) rows = rows.filter(x => x.g === t.only);
+  if (opts.filter) rows = rows.filter(x => opts.filter(x.r));
   for (const [i, q] of Object.entries(t.cq)) { const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean); if (terms.length && cols[i]) rows = rows.filter(x => { const hay = `${Number(i) === 0 ? x.g : ''} ${strip(cols[i].f(x.r))}`.toLowerCase(); return terms.every(w => hay.includes(w)); }); }
   if (t.sort && cols[t.sort.i]) { const c = cols[t.sort.i]; rows = rows.map(x => ({ ...x, k: sortKey(c, x.r) })).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0) * t.sort.dir); }
   if (opts.group) rows.sort((a, b) => (a.g < b.g ? -1 : a.g > b.g ? 1 : 0));   // stable: the column order stays inside a group
   const count = new Map(); for (const x of rows) count.set(x.g, (count.get(x.g) || 0) + 1);
   let body = '', last = null;
+  const more = opts.limit && !t.all && rows.length > opts.limit ? rows.length - opts.limit : 0;
+  if (more) rows = rows.slice(0, opts.limit);
   for (const x of rows) {
     if (opts.group && x.g !== last) { last = x.g; body += `<tr class="grp" data-grp="${esc(x.g)}"><td colspan="${cols.length}">${t.closed.has(x.g) ? '▸' : '▾'} ${esc(x.g)} <span class="muted small">${count.get(x.g)}</span></td></tr>`; }
     if (opts.group && t.closed.has(x.g)) continue;
     body += `<tr>${cols.map(c => `<td class="${c.n ? 'n' : ''}">${c.f(x.r)}</td>`).join('')}</tr>`;
   }
+  if (more) body += `<tr class="tmore"><td colspan="${cols.length}"><button type="button" class="small">show ${more} more</button></td></tr>`;
   return body || `<tr><td colspan="${cols.length}" class="empty">no match</td></tr>`;
 }
 const redraw = (box) => { const t = TBL.get(box.dataset.tbl); if (t) box.querySelector('.tbody').innerHTML = tableBody(t); };
@@ -214,6 +218,7 @@ document.addEventListener('click', (ev) => {
   const box = ev.target.closest?.('.tbl');
   const t = box && TBL.get(box.dataset.tbl);
   if (!t) return;
+  if (ev.target.closest('tr.tmore')) { t.all = true; redraw(box); return; }
   const qb = ev.target.closest('.thq'), th = ev.target.closest('th[data-sort]'), gr = ev.target.closest('tr.grp');
   if (qb) { const i = Number(qb.dataset.q); if (t.open.has(i) && !t.cq[i]) t.open.delete(i); else t.open.add(i); redraw(box); box.querySelector(`.thqin[data-qi="${i}"]`)?.focus(); return; }
   if (ev.target.closest('.thqin')) return;
@@ -319,6 +324,7 @@ async function boot() {
   S.marketValue = new Map((state.market || []).map(m => [m.id, m.value]));
   for (const p of map.persons) S.names.set(p.id, p.name);
   if (me.profile?.handle) S.names.set(me.id, me.profile.display_name || me.profile.handle);
+  S.names.set('ledger', 'the ledger');   // it opens a recall vote by itself when an officer's feedback is under 50 %
   S.demo = me.demo ?? (await api('network').catch(() => ({ sources: [] }))).sources.some(s => s.branch === 'demo');
   document.body.classList.toggle('barter', isBarter());
   $('#footerNote').innerHTML = isBarter()
@@ -865,11 +871,12 @@ function openNewGsp(gsp, defId, pool) {
 const PHASE_FLAG = { draft: 'open', preparation: 'yellow', started: 'fresh', finished: 'passed' };
 const GSP_KIND = { good: 'Goods', service: 'Service', project: 'Project', industry: 'Industry' };
 const asQ = () => `as=${encodeURIComponent(S.actAs || S.me.id)}`;
+const govBadge = (g) => { const b = $('#govBadge'); if (!b) return; const n = g?.total || 0; b.textContent = n > 99 ? '99+' : String(n || ''); b.classList.toggle('hidden', !n); b.title = n ? `${n} vote${n === 1 ? '' : 's'} the ledger opened and waiting for me:\n${(g.votes || []).slice(0, 8).map(v => `• ${v.title}`).join('\n')}` : ''; };
 const gspBadge = (n) => { const b = $('#gspBadge'); if (!b) return; b.textContent = n > 99 ? '99+' : String(n || ''); b.classList.toggle('hidden', !n); b.title = n ? `${n} new in New GSP: invitations and chats` : ''; };
 let gspPoll = null;
 function startGspPoll() {   // the tab's badge, wherever I am
   if (gspPoll || STATIC) return;
-  const tick = () => { if (!document.hidden && S.me) api(`notifications?${asQ()}&peek=1`).then(n => gspBadge(n.total)).catch(() => {}); };
+  const tick = () => { if (!document.hidden && S.me) api(`notifications?${asQ()}&peek=1`).then(n => { gspBadge(n.total); govBadge(n.governance); }).catch(() => {}); };
   gspPoll = setInterval(tick, 20000); tick();
 }
 async function gspAct(type, body, out, other_parent) {
@@ -884,7 +891,7 @@ async function drawGspInbox() {
   if (!box) return;
   const n = await api(`notifications?${asQ()}&peek=1`).catch(e => ({ error: e.message }));
   if (n.error) { $('#gspInboxList').innerHTML = `<div class="err small">${esc(n.error)}</div>`; return; }
-  gspBadge(n.total);
+  gspBadge(n.total); govBadge(n.governance);
   $('#gspInboxCount').textContent = n.total ? `${n.total} new` : '';
   const inv = n.invites.map(x => `<div class="row small"><span class="flag yellow">invited</span> <b>${esc(x.title)}</b> <span class="muted">${esc(GSP_KIND[x.kind] || x.kind)} · by ${esc(x.name)}</span>
     <button class="small" data-gspjoin="${esc(x.gsp)}">accept</button> <button class="small" data-gspdecline="${esc(x.gsp)}">decline</button> <button class="small" data-gspopen="${esc(x.gsp)}">open</button> <span class="small"></span></div>`).join('');
@@ -1652,17 +1659,22 @@ const ACTS = {
   gsp_register: { help: 'Register vouchers from the catalog: Goods, Services, project promises, industry effort, infrastructure participation.', fields: () => [['def', 'item', 'def'], ['units', 'units', 'int', 1], ['title', 'title (optional)', 'text']],
     body: f => ({ def: f.def, units: f.units, ...(f.title ? { title: f.title } : {}) }) },
   rate: { help: 'Rate the other side of a trade, 1..5 stars.', fields: () => [['trade', 'the trade', 'pick:trades'], ['stars', 'stars', 'select:5,4,3,2,1']], body: f => ({ trade: f.trade, stars: Number(f.stars) }) },
+  // the trigger (user 2026-12-16: officers act only "when a peer signs a dispute_open event"): a jury of the region's
+  // dispute officers is drawn for it, 2 of 3 agreeing decide
+  dispute: { help: 'Open a dispute about a voucher I got (a fake Good, a service not done, harm): it wakes a jury of 3 dispute officers of the region (the genesis officers where none is elected); 2 of them agreeing decide — revoke the voucher, mark a fake person, or dismiss it. Nobody else is involved; a dismissed dispute costs me a little honesty.',
+    fields: () => [['about', 'about', 'pick:disputable'], ['claim', 'claim', 'select:fake_good,unfulfilled,substandard,unsafe,violence,sybil,other'], ['evidence', 'evidence (what happened)', 'textarea']],
+    body: f => ({ about: f.about, claim: f.claim, ...(f.evidence ? { evidence: f.evidence } : {}) }) },
   vote: { help: 'Vote −6..+6. A minus vote needs a comment.', fields: () => [['proposal', 'proposal', 'pick:proposals'], ['value', 'value', 'select:6,5,4,3,2,1,0,-1,-2,-3,-4,-5,-6', '3'], ['comment', 'comment', 'text']],
     body: f => ({ proposal: f.proposal, value: Number(f.value), ...(f.comment ? { comment: f.comment } : {}) }) },
   proposal: { help: () => (isBarter()
-      ? 'pool_spend / project_funding hand vouchers the pool holds (holding + units) to someone (to); officer_election needs role + person; militia_mandate needs days; monthly_package: what every member of the region gets each month (from the common pool) and the infrastructure hours each one owes.'
-      : 'pool_spend / project_funding need amount + to; officer_election needs role + person; militia_mandate needs days (1..30).'),
-    fields: () => [['kind', 'kind', `select:pool_spend,project_funding,rule_change,officer_election,militia_mandate,${isBarter() ? 'monthly_package,' : ''}text`], ['title', 'title', 'text'],
+      ? 'pool_spend / project_funding hand vouchers the pool holds (holding + units) to someone (to); officer_election needs role + person (a term of 30..365 days, 180 by default); officer_recall (role + person) ends a term now; militia_mandate needs days (1..30; not renewed while one runs; once a district officer is elected, they convene it); monthly_package: what every member of the region gets each month (from the common pool) and the infrastructure hours each one owes.'
+      : 'pool_spend / project_funding need amount + to; officer_election needs role + person (term 30..365 days); officer_recall ends a term; militia_mandate needs days (1..30, not renewed while one runs).'),
+    fields: () => [['kind', 'kind', `select:pool_spend,project_funding,rule_change,officer_election,officer_recall,militia_mandate,capacity_increase,${isBarter() ? 'monthly_package,' : ''}text`], ['def', 'capacity_increase: the item short of capacity', 'def?'], ['title', 'title', 'text'],
       ...(isBarter() ? [['items', 'monthly_package: each member gets', 'wants'], ['owes', 'monthly_package: each member owes (infrastructure participation)', 'wants']] : []),
       ...(isBarter() ? [['holding', 'pool voucher', 'pick:pool_holdings?', '', '—'], ['units', 'units', 'int?']] : [['amount', 'amount (gL)', 'gl?']]),
-      ['to', 'to', 'pick:fund_targets?', '', '—'], ['role', 'role', 'select:,dispute_officer,district_officer'], ['person', 'person', 'pick:persons?', '', '—'], ['days', 'mandate days', 'int?'],
+      ['to', 'to', 'pick:fund_targets?', '', '—'], ['role', 'role', 'select:,dispute_officer,district_officer'], ['person', 'person', 'pick:persons?', '', '—'], ['days', 'days (militia 1..30 · officer term 30..365, default 180)', 'int?'], ['mandate', 'officer_election: the mandate (what the officer is for; empty = the role’s from the rules)', 'text'],
       ['path', 'rule_change: rule', 'pick:rule_paths?', '', '—'], ['value', 'rule_change: value (number)', 'text'], ['vote_days', 'voting days', 'int', 14], ['text', 'text', 'textarea']],
-    body: f => Object.fromEntries(Object.entries({ kind: f.kind, title: f.title, amount: f.amount, holding: f.holding, units: f.units, to: f.to, role: f.role, person: f.person, days: f.days,
+    body: f => Object.fromEntries(Object.entries({ kind: f.kind, title: f.title, amount: f.amount, holding: f.holding, units: f.units, to: f.to, role: f.role, person: f.person, days: f.days, mandate: f.kind === 'officer_election' ? f.mandate : undefined, def: f.kind === 'capacity_increase' ? f.def : undefined,
       path: f.path, value: f.value === '' || f.value === undefined ? undefined : (f.value === 'true' ? true : f.value === 'false' ? false : Number(f.value)), vote_days: f.vote_days, text: f.text,
       items: f.kind === 'monthly_package' ? need([...(f.items || []), ...(f.owes || []).map(x => ({ ...x, obligation: true }))], 'name what each member gets or owes') : undefined })
       .filter(([, v]) => v !== '' && v !== undefined && v !== null)) },
@@ -1698,12 +1710,12 @@ const ACT_HOMES = {
   barter: { title: 'Pick Up', acts: ['swap', 'pickup', 'courier', 'scanpack'] },
   packs: { title: 'My own packed deal', acts: ['pack'], modalOnly: true },   // opens from Packed deals → ＋ my own packed deal
   rings: { title: 'Open rings', acts: ['ring_sign', 'station_stock'], modalOnly: true },
-  governance: { title: 'Other proposals', acts: ['proposal'] },
+  governance: { title: 'Other proposals', acts: ['proposal', 'dispute'] },
   network: { title: 'Membership', acts: ['person_join', 'vouch', 'attest', 'json'] },
 };
 const ACT_LABEL = { gsp_register: 'register vouchers', give: 'give away', redeem: 'use/burn', wish: 'Wish/Expendable', move: 'I moved it', rate: 'rate a trade', transfer: 'pay',
   offer: 'make an offer', accept: 'take an offer', offer_withdraw: 'withdraw my offer', swap: 'Shopping', pickup: 'Redeem my vouchers', ring_sign: 'sign a ring',
-  courier: 'Receive my vouchers', scanpack: 'Test: Scan a pack (station)', pack: 'my own packed deal', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', person_join: 'join', vouch: 'vouch for a newcomer',
+  courier: 'Receive my vouchers', scanpack: 'Test: Scan a pack (station)', pack: 'my own packed deal', station_stock: 'station shelf', produce: 'make a product', proposal: 'pool spend · officers · militia', dispute: '⚖ open a dispute', person_join: 'join', vouch: 'vouch for a newcomer',
   attest: 'attest a new Good', json: 'raw event (advanced)' };
 const homeOf = (type) => Object.keys(ACT_HOMES).find(k => ACT_HOMES[k].acts.includes(type)) || null;
 /** Put the act form in this tab's host with its acts as tags; → true when the act shown changed (fields redrawn). */
@@ -3934,6 +3946,10 @@ async function renderGovernanceTab() {
     ['Pass line', `> ${G.pass_pct ?? 60} % weighted positive`], ['Quorum', `${G.min_votes ?? 10} votes`],
   ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
   renderGovernance(st, props);
+  const waiting = renderDisputes(st);
+  if (waiting) $('#govCards').insertAdjacentHTML('afterbegin', `<div class="card"><div class="k">Waiting for my verdict</div><div class="v">⚖ ${waiting}</div></div>`);
+  const offMsgs = (st.officer_notes || []).filter(n => n.to === S.me.id).length;
+  if (offMsgs) $('#govCards').insertAdjacentHTML('afterbegin', `<div class="card"><div class="k">Messages to me as officer</div><div class="v">✉ ${offMsgs}</div></div>`);
   for (const [k, sec] of [['infrastructure', '#infraPanel'], ['industry', '#industryPanel']]) if (!$(sec)?.classList.contains('secoff')) drawDirections(k).catch(e => console.error(e));
   // a new proposal is made here, in the Governance tab (user 2026-12-09: "dont return me to my wallet in Act")
   $('#govNew').onclick = () => { revealSec($('#govDraft')); $('#govDraft').open = true; $('#govDraft').scrollIntoView({ behavior: 'smooth' }); $('#gdText').focus(); };
@@ -3976,10 +3992,29 @@ const DIR_ITEM_IC = [
   [/town hall|civic|voting|ballot/, '🗳️'], [/fire|siren|emergency|dispatch/, '🚒'], [/\bmap/, '🗺️'],
 ];
 const dirIcon = (x, kind) => (DIR_ITEM_IC.find(([re]) => re.test(String(x.name || '').toLowerCase())) || [null, DIR_KIND_IC[kind] || DIR_KIND_IC[x.kind] || '•'])[1];
+const resvBar = (pct, line = 20, days = 30) => (pct == null ? '<span class="muted small">—</span>' : `<span class="resv${pct < line ? ' low' : ''}" title="monthly reserve: left / (left + used in ${days} days); the line is ${line} %"><i style="width:${Math.max(2, Math.min(100, pct))}%"></i><b style="left:${line}%"></b></span><span class="mono small${pct < line ? ' err' : ''}">${pct} %</span>`);
 const dic = (e) => `<span class="dic" aria-hidden="true">${e}</span>`;
-const prioOf = (p) => (p.people ? `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span><span class="muted small">${p.people}</span>` : '');
+const prioOf = (p) => (p.shortage ? `<span class="flag red" title="a passed shortage vote: P1 until ${day(p.until)}">🔺 P1</span>${p.people ? `<span class="muted small">${p.people}</span>` : ''}`
+  : p.people ? `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span><span class="muted small">${p.people}</span>` : '');
 const prioHtml = (t, p) => `<span class="prio" data-target="${esc(t)}" data-mine="${p.mine}" title="${p.people ? `everyone: ${p.marker} (${p.avg} ▲ of 5 from ${p.people})` : 'no priority yet'}${p.mine ? ` · mine: ${p.mine} ▲` : ''} — click: my priority (5 = first; the same again: take it back)">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="psym${n <= p.mine ? ' on' : ''}" data-prioset="${n}" aria-label="priority ${n}">▲&#xFE0E;</button>`).join('')}<span class="pagg">${prioOf(p)}</span></span>`;
 S.dirOpen = new Set();
+const DIR_VIEW_PARTS = { votes: 'Votes', prov: 'Prov', tree: 'Dirs' };
+function dirView(id) {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(`ca.dirview.${id}`) || 'null'); } catch { /* no storage */ }
+  return { votes: true, prov: true, tree: true, ...(v || {}) };
+}
+function applyDirView(id) {
+  const v = dirView(id);
+  for (const [k, part] of Object.entries(DIR_VIEW_PARTS)) $(`#${id}${part}`)?.classList.toggle('hidden', !v[k]);
+  $$(`#${id}Toggles .dtog`).forEach(b => { const on = v[b.dataset.dtog.split('|')[1]]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+}
+onData('dtog', b => {
+  const [id, k] = b.dataset.dtog.split('|'), v = dirView(id);
+  v[k] = !v[k];
+  try { localStorage.setItem(`ca.dirview.${id}`, JSON.stringify(v)); } catch { /* no storage */ }
+  applyDirView(id);
+});
 S.dirShut = new Set();   // the groups open one level by default (user 2026-12-14: "expand one level"): the ones I closed
 async function drawDirections(repo) {
   const id = repo === 'industry' ? 'industry' : 'infra', box = $(`#${id}Dirs`);
@@ -3987,31 +4022,77 @@ async function drawDirections(repo) {
   const r = await api(`directions?repo=${repo}&${asQ()}`).catch(e => ({ error: e.message }));
   if (r.error) { box.innerHTML = `<div class="err small">${esc(r.error)}</div>`; return; }
   if (!r.groups.length) { box.innerHTML = `<div class="empty">no direction branches on this node — tools/directions/build.mjs writes them; a Radicle fetch brings others'</div>`; return; }
-  const all = [];
-  const row = (x, kindName, kind) => { all.push(x); const known = x.repo && x.id && !String(x.target).startsWith('gen:');
-    return `<div class="dirrow" data-find="${esc(`${x.name} ${kindName || ''}`.toLowerCase())}"><span class="nm">${dic(dirIcon(x, kind))}${known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>` : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name)}</span>
-      <span class="muted small">${esc(kindName || DIR_KIND[x.kind] || x.kind || '')}${x.value ? ` · ${glb(x.value)}` : ''}${x.ledger ? ' · ✦ ledger' : ''}${x.gsp_phase ? ` · <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}</span>${prioHtml(x.target, x.prio)}</div>`; };
-  const list = (title, xs, kindName, kind) => (xs.length ? `<h5>${dic(DIR_KIND_IC[kind] || '•')}${title} <span class="muted small">${xs.length}</span></h5>${xs.map(x => row(x, kindName ? kindName(x) : null, kind)).join('')}` : '');
+  const line = r.reserve_below_pct ?? 20, days = r.window_days ?? 30;
+  const resBar = (pct) => resvBar(pct, line, days);
+  // every item of a direction as a row (built, machines, generic GSPs, known GSPs), the same columns as Provisioned
+  const placeOf = (g, d) => `${g.group} / ${d.direction}`;
+  const itemsOf = (g, d) => [
+    ...(d.built || []).map(x => ({ ...x, k: 'built', icon: dirIcon(x, 'built') })),
+    ...(d.machines || []).map(x => ({ ...x, k: 'machine', icon: dirIcon(x, 'machine') })),
+    ...(d.generic || []).map(x => ({ ...x, k: `${x.kind} · generic`, icon: dirIcon(x, x.kind) })),
+    ...(d.gsps || []).map(x => ({ ...x, k: `${x.kind || 'mixed'} · GSP`, icon: dirIcon(x, x.kind) })),
+  ].map(x => ({ ...x, place: g ? placeOf(g, d) : 'not placed yet' }));
+  const nameCell = (x) => { const known = x.repo && x.id && !String(x.target).startsWith('gen:');
+    const nm = known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>`
+      : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name);
+    return `${dic(x.icon)}${nm}${x.ledger ? ' <span class="muted small" title="defined in the ledger">✦</span>' : ''}${x.gsp_phase ? ` <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}${x.prio?.shortage ? ' <span class="flag red" title="a passed shortage vote: P1">🔺 shortage</span>' : ''}`; };
+  const cols = (withPlace) => [
+    { h: 'item', s: x => x.name, f: nameCell },
+    ...(withPlace ? [{ h: 'group / direction', s: x => x.place, f: x => `<span class="muted small">${esc(x.place)}</span>` }] : []),
+    { h: 'kind', s: x => x.k, f: x => `<span class="chip">${dic(DIR_KIND_IC[x.k.split(' ')[0]] || '•')}${esc(x.k)}</span>` },
+    { h: 'value', n: 1, s: x => x.value ?? -1, f: x => (x.value ? glb(x.value) : '<span class="muted small">—</span>') },
+    { h: 'capacity', n: 1, s: x => x.capacity ?? -1, f: x => (x.capacity == null ? '<span class="muted small">—</span>' : `<b class="mono">${x.capacity}</b>${x.unit ? ` <span class="muted small">${esc(x.unit)}</span>` : ''}`) },
+    { h: `used ${days} d`, n: 1, s: x => x.used ?? -1, f: x => (x.used == null ? '<span class="muted small">—</span>' : `<span class="mono">${x.used}</span>`) },
+    { h: 'reserve %', n: 1, s: x => x.reserve_pct ?? 1e9, f: x => resBar(x.reserve_pct) },
+    { h: 'priority', s: x => (x.prio?.marker ? Number(x.prio.marker.slice(1)) : 9), f: x => (x.target ? prioHtml(x.target, x.prio || { mine: 0 }) : prioOf(x.prio || {}) || '<span class="muted small">—</span>') },
+  ];
+  // the find box filters the rows of every table here (and hides the directions with none left)
+  S.dirQ = S.dirQ || {};
+  const hay = (x) => `${x.name} ${x.k} ${x.place}`.toLowerCase();
+  const filter = (x) => !S.dirQ[id] || hay(x).includes(S.dirQ[id]);
+  const dirRows = new Map();
   const open = (k) => (S.dirOpen.has(k) ? ' open' : ''), openG = (k) => (S.dirShut.has(k) ? '' : ' open');
+  const unplaced = itemsOf(null, { gsps: r.unplaced || [] });
   box.innerHTML = r.groups.map(g => `<details class="dirgroup" data-key="${esc(g.target)}"${openG(g.target)}><summary><b>${dic(DIR_GROUP_IC[g.group] || '🗂️')}${esc(g.group)}</b> ${prioHtml(g.target, g.prio)} <span class="muted small">${g.directions.length} directions · ${g.directions.reduce((a, d) => a + d.gsps.length, 0)} known GSPs</span></summary>
-    ${g.directions.map(d => `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${dic(DIR_DIR_IC[d.direction] || '🧭')}${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
-      ${repo === 'infrastructure'
-        ? list('Built infrastructure', d.built, () => 'built', 'built') + list('Support <span class="muted small">— keeping it working</span>', d.generic.filter(x => x.kind === 'support'), () => 'generic · support', 'support') + list('Expansion', d.generic.filter(x => x.kind === 'expansion'), () => 'generic · expansion', 'expansion')
-        : list('Provisioned industry <span class="muted small">— machines anyone may use</span>', d.machines, () => 'machine', 'machine') + list('Goods', d.generic.filter(x => x.kind === 'good'), () => 'generic · good', 'good') + list('Services', d.generic.filter(x => x.kind === 'service'), () => 'generic · service', 'service') + list('Projects', d.generic.filter(x => x.kind === 'project'), () => 'generic · project', 'project')}
-      ${list('Known GSPs', d.gsps, null, 'gsp')}</div></details>`).join('')}</details>`).join('')
-    + (r.unplaced.length ? `<details class="dirgroup"><summary><b>${dic('📍')}Not placed yet</b> <span class="muted small">${r.unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${r.unplaced.map(x => row(x)).join('')}</div></details>` : '');
+    ${g.directions.map(d => { const rows = itemsOf(g, d); dirRows.set(d.target, rows); const held = rows.filter(x => x.capacity != null).length;
+      return `<details class="dirdir" data-key="${esc(d.target)}"${open(d.target)}><summary><b>${dic(DIR_DIR_IC[d.direction] || '🧭')}${esc(d.direction)}</b> ${prioHtml(d.target, d.prio)} <span class="muted small">${rows.length} items${held ? ` · ${held} with vouchers` : ''} · ${d.gsps.length} known · <code>${esc(d.branch)}</code></span></summary><div class="dirlist">
+      ${table(cols(false), rows, 'nothing here yet', { key: `dir-${d.target}`, searchMin: 12, limit: 25, filter })}</div></details>`; }).join('')}</details>`).join('')
+    + (unplaced.length ? `<details class="dirgroup" data-key="unplaced:${id}"${openG(`unplaced:${id}`)}><summary><b>${dic('📍')}Not placed yet</b> <span class="muted small">${unplaced.length} — new ones whose group has no direction</span></summary><div class="dirlist">${table(cols(false), unplaced, 'none', { key: `dir-unplaced-${id}`, searchMin: 12, limit: 25, filter })}</div></details>` : '');
   for (const d of $$('details[data-key]', box)) d.addEventListener('toggle', () => {
     if (d.classList.contains('dirgroup')) { if (d.open) S.dirShut.delete(d.dataset.key); else S.dirShut.add(d.dataset.key); }
     else if (d.open) S.dirOpen.add(d.dataset.key); else S.dirOpen.delete(d.dataset.key);
   });
+  // everything provisioned here in one list, sortable by capacity (units), monthly reserve %, kind (user 2026-12-16)
+  const prov = [...[...dirRows.values()].flat(), ...unplaced];
   // the first priorities: everyone's, the highest first
-  const top = [...r.groups.flatMap(g => [g, ...g.directions.map(d => ({ ...d, name: `${g.group} / ${d.direction}` }))]).map(x => ({ ...x, name: x.name || x.group })), ...all].filter(x => x.prio.people).sort((a, b) => b.prio.avg - a.prio.avg || b.prio.people - a.prio.people).slice(0, 8);
+  const top = [...r.groups.flatMap(g => [g, ...g.directions.map(d => ({ ...d, name: `${g.group} / ${d.direction}` }))]).map(x => ({ ...x, name: x.name || x.group })), ...prov].filter(x => x.prio?.people).sort((a, b) => b.prio.avg - a.prio.avg || b.prio.people - a.prio.people).slice(0, 8);
   $(`#${id}Top`).innerHTML = top.length ? `<span class="muted">first:</span> ${top.map(x => `${esc(x.name)} ${prioOf(x.prio)}`).join(' · ')}` : '<span class="muted">no priorities yet — the ▲ on any group, direction or GSP</span>';
+  // the votes the shortages triggered (user 2026-12-16: "Under the Infrastructure and under the Industry the triggered
+  // votes should be shown"): open first, each with its reserve and whether I voted
+  const votes = r.votes || [];
+  $(`#${id}Votes`).innerHTML = votes.length ? `<div class="capvh">🔺 <b>Shortage votes</b> <span class="muted small">${votes.filter(v => v.status === 'open').length} open · the ledger opens one when an item's monthly reserve falls under ${line} %; passed, it is P1</span></div>`
+    + votes.map((v, i) => `${i === votes.findIndex(x => x.status !== 'open') ? `<details class="small capold"><summary class="muted">${votes.filter(x => x.status !== 'open').length} closed</summary>` : ''}<div class="capv ${esc(v.status)}"><span class="flag ${v.status === 'open' ? 'red' : v.status === 'passed' ? 'passed' : 'fresh'}">${v.status === 'open' ? '● open' : esc(String(v.status).replace(/_/g, ' '))}</span>
+      <a href="#governance" data-goprop="${esc(v.id)}" class="capt">${esc(v.name || v.title)}</a> ${resBar(v.reserve_pct)}
+      <span class="muted small">${v.capacity ?? '—'} left · ${v.used ?? '—'} used · ${v.votes} vote${v.votes === 1 ? '' : 's'} · ${v.status === 'open' ? `closes ${day(v.closes_at)}` : day(v.closes_at)}</span>
+      ${v.status === 'open' ? (v.mine != null ? `<span class="ok small">✓ voted ${v.mine > 0 ? '+' : ''}${v.mine}</span>` : `<button class="small" data-goprop="${esc(v.id)}">🗳️ vote</button>`) : ''}</div>`).join('') + (votes.some(x => x.status !== 'open') ? '</details>' : '') : `<div class="capvh">🔺 <b>Shortage votes</b> <span class="muted small">none yet — the ledger opens one when an item's monthly reserve falls under ${line} %; passed, it is P1</span></div>`;
+  // the ones with vouchers in the ledger first, the lowest reserve on top (a header click sorts otherwise)
+  const provSorted = [...prov].sort((x, y) => (y.capacity != null) - (x.capacity != null) || (x.reserve_pct ?? 1e9) - (y.reserve_pct ?? 1e9) || (y.capacity ?? 0) - (x.capacity ?? 0));
+  const held = prov.filter(x => x.capacity != null).length;
+  $(`#${id}Prov`).innerHTML = `<div class="provfold"><div class="muted small">📊 ${prov.length} items · ${held} with vouchers in the ledger — sort by capacity, monthly reserve %, kind or priority (click a header); ▲ signs my priority</div>${table(cols(true), provSorted, 'nothing provisioned yet', { key: `prov-${id}`, searchMin: 8, limit: 15 })}</div>`;
+  // three toggle buttons (user 2026-12-16): the shortage votes, the Provisioned list, the groups → directions tree
+  const view = dirView(id), nOpen = votes.filter(v => v.status === 'open').length;
+  let bar = $(`#${id}Toggles`);
+  if (!bar) { $(`#${id}Votes`).insertAdjacentHTML('beforebegin', `<div class="dirtoggles" id="${id}Toggles"></div>`); bar = $(`#${id}Toggles`); }
+  bar.innerHTML = [['votes', `🔺 Shortage votes`, nOpen ? `${nOpen} open` : votes.length ? `${votes.length} closed` : '0'], ['prov', '📊 Provisioned', `${held}/${prov.length}`], ['tree', '🗂️ Groups & directions', `${r.groups.length}`]]
+    .map(([k, label, n]) => `<button type="button" class="dtog${view[k] ? ' on' : ''}" data-dtog="${id}|${k}" aria-pressed="${view[k]}">${label} <span class="ocount">${n}</span></button>`).join('');
+  applyDirView(id);
   const find = $(`#${id}Find`);
   find.oninput = () => {
     const q = find.value.trim().toLowerCase();
-    for (const el of $$('.dirrow', box)) el.classList.toggle('hidden', !!q && !el.dataset.find.includes(q));
-    for (const d of $$('details.dirdir, details.dirgroup', box)) { const hit = !q || $$('.dirrow:not(.hidden)', d).length || d.querySelector('summary').textContent.toLowerCase().includes(q); d.classList.toggle('hidden', !hit); if (q && hit) d.open = true; }
+    S.dirQ[id] = q;
+    for (const t of $$('.tbl', box)) redraw(t);
+    for (const d of $$('details.dirdir', box)) { const hit = !q || (dirRows.get(d.dataset.key) || []).some(x => hay(x).includes(q)) || d.querySelector('summary').textContent.toLowerCase().includes(q); d.classList.toggle('hidden', !hit); if (q && hit) d.open = true; }
+    for (const g of $$('details.dirgroup', box)) { const hit = !q || $$('details.dirdir:not(.hidden)', g).length || g.querySelector('summary').textContent.toLowerCase().includes(q) || (g.dataset.key?.startsWith('unplaced:') && unplaced.some(x => hay(x).includes(q))); g.classList.toggle('hidden', !hit); if (q && hit) g.open = true; }
   };
   if (find.value) find.oninput();
 }
@@ -4071,6 +4152,8 @@ function setupProposalDraft() {
         <table class="mini"><thead><tr><th>wanted more than offered</th><th>wished</th><th>by</th><th>offered</th><th>pool</th></tr></thead><tbody>
         ${f.scarce.map(x => `<tr><td>${esc(x.name)}</td><td>${x.wished}</td><td>${x.wishers}</td><td>${x.offered}</td><td>${x.pool}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">none</td></tr>'}</tbody></table>
         <div>little wished: ${f.idle.map(x => `${esc(x.name)} (offered ${x.offered}, pool ${x.pool})`).join(', ') || '—'}</div>
+        <div>🏗️ priorities (Infrastructure · Industry): ${(f.priorities || []).map(p => `${esc(p.name)} ${p.shortage ? '<span class="flag red">🔺 P1</span>' : `<span class="flag ${PRIO_MARK[p.marker] || ''}">${p.marker}</span>`}`).join(' · ') || '—'}</div>
+        <div>📉 shortages (monthly reserve under 20 %): ${(f.shortages || []).map(x => `${esc(x.name)} <b class="err">${x.reserve_pct} %</b> (${x.capacity} left, ${x.used} used)`).join(' · ') || 'none'}</div>
         <div>monthly package: ${f.package?.items?.map(x => `${esc(x.id)} ×${x.units}${x.short ? ` <span class="flag yellow">short ${x.short}</span>` : ''}`).join(', ') || '—'} · obligations ${f.obligations.pct ?? '—'} % done</div>
       </details>
       ${r.analysis?.length ? `<h4>${r.source === '8b' ? 'The 8B’s analysis' : 'What the ledger shows'}</h4>${li(r.analysis)}` : ''}
@@ -4086,7 +4169,8 @@ function setupProposalDraft() {
     });
     const rules = r.rules || [];
     form.innerHTML = `<h4>The proposal</h4><div class="kv">
-      <span class="k">kind</span><select name="gd_kind">${['text', 'rule_change', 'monthly_package'].map(k => `<option ${k === d.kind ? 'selected' : ''}>${k}</option>`).join('')}</select>
+      <span class="k">kind</span><select name="gd_kind">${['text', 'rule_change', 'monthly_package', 'capacity_increase'].map(k => `<option ${k === d.kind ? 'selected' : ''}>${k}</option>`).join('')}</select>
+      <span class="k gd-cap">item short of capacity</span><select name="gd_def" class="gd-cap"><option value=""></option>${defOptions()}</select>
       <span class="k">title</span><input name="gd_title" value="${esc(d.title || '')}" maxlength="100">
       <span class="k gd-rule">rule</span><select name="gd_path" class="gd-rule"><option value=""></option>${rules.map(x => `<option value="${esc(x.path)}" ${x.path === d.path ? 'selected' : ''}>${esc(x.path)} = ${esc(String(x.value))}${x.bounds ? ` [${x.bounds[0]}..${x.bounds[1]}]` : ''}</option>`).join('')}</select>
       <span class="k gd-rule">new value</span><input name="gd_value" class="gd-rule" value="${d.value === undefined ? '' : esc(String(d.value))}" size="8">
@@ -4098,13 +4182,15 @@ function setupProposalDraft() {
     const ibox = $('[data-rows="gd_items"] .rowbox', form);
     (d.items || []).forEach(x => addRow(ibox, 'wants', { def: x.def, units: x.units }));
     $('#gdAdd').onclick = () => addRow(ibox, 'wants', {});
-    const show = () => { const k = $('[name=gd_kind]', form).value; $$('.gd-rule', form).forEach(e => e.classList.toggle('hidden', k !== 'rule_change')); $$('.gd-pkg', form).forEach(e => e.classList.toggle('hidden', k !== 'monthly_package')); };
+    const show = () => { const k = $('[name=gd_kind]', form).value; $$('.gd-rule', form).forEach(e => e.classList.toggle('hidden', k !== 'rule_change')); $$('.gd-pkg', form).forEach(e => e.classList.toggle('hidden', k !== 'monthly_package')); $$('.gd-cap', form).forEach(e => e.classList.toggle('hidden', k !== 'capacity_increase')); };
+    if (d.def) { const sel = $('[name=gd_def]', form), v = `${d.def.repo}/${d.def.id}`; if (![...sel.options].some(o => o.value === v)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(defName(d.def.id))}</option>`); sel.value = v; }
     $('[name=gd_kind]', form).onchange = show; show();
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       const res = $('#gdRes'), kind = $('[name=gd_kind]', form).value, v = $('[name=gd_value]', form).value.trim();
       const body = { kind, title: $('[name=gd_title]', form).value.trim(), text: $('[name=gd_text]', form).value.trim(), vote_days: Number($('[name=gd_days]', form).value) || 14 };
       if (kind === 'rule_change') Object.assign(body, { path: $('[name=gd_path]', form).value, value: v === 'true' ? true : v === 'false' ? false : Number(v) });
+      if (kind === 'capacity_increase') { const v2 = $('[name=gd_def]', form).value; if (!v2) { res.className = 'small err'; res.textContent = 'which item is short?'; return; } const [repo, ...id] = v2.split('/'); body.def = { repo, id: id.join('/') }; }
       if (kind === 'monthly_package') body.items = $$('.rowpair', ibox).map(r => { const [repo, ...id] = r.querySelector('[data-r=def]').value.split('/'); return { def: { repo, id: id.join('/') }, units: Math.trunc(Number(r.querySelector('[data-r=units]').value)) }; }).filter(x => x.def.id && x.units >= 1);
       if (!body.title) { res.className = 'small err'; res.textContent = 'a title, please'; return; }
       res.className = 'small muted'; res.textContent = 'signing…';
@@ -4134,6 +4220,40 @@ function voteSpread(votes) {
   return s + '</svg>';
 }
 
+// Disputes and their juries (user 2026-12-16: exception-only officers): a dispute is the trigger — it wakes a jury drawn
+// from its region's dispute officers (the genesis officers before any election); quorum of them agreeing decides. A
+// juror sees "waiting for my verdict" and gives it here, once.
+function renderDisputes(st) {
+  const list = Array.isArray(st.disputes) ? st.disputes : [], me = S.actAs || S.me.id;
+  const flag = { open: 'yellow', upheld: 'red', dismissed: 'passed', hung: 'fresh' };
+  const mineOpen = (d) => d.status === 'open' && d.jury.some(j => j.id === me && !j.spoke);
+  const juryHtml = (d) => d.jury.length ? d.jury.map(j => `<span class="chip${j.id === me ? ' me' : ''}" title="${j.spoke ? 'gave a verdict' : 'not yet'}">${j.spoke ? '✓' : '…'} ${esc(j.name)}</span>`).join(' ') + ` <span class="muted small">${d.quorum} of ${d.jury.length} decide${d.genesis ? ' · genesis officers (no dispute officer elected in the region)' : ''}</span>` : '<span class="muted small">no jury: no dispute officer in the region</span>';
+  const verdictsHtml = (d) => (d.verdicts || []).map(v => `<div class="small"><b>${esc(v.name)}</b>: ${v.upheld ? `upheld${v.action ? ` · ${esc(v.action.replace(/_/g, ' '))}` : ''}${Number.isInteger(v.amount) ? ` ${v.amount}` : ''}` : 'dismissed'}${v.note ? ` — ${esc(v.note)}` : ''} <span class="muted">${day(v.at)}</span></div>`).join('');
+  const form = (d) => `<div class="row jform" data-jd="${esc(d.id)}"><b class="small">my verdict:</b>
+    <select data-jr="verdict"><option value="dismissed">dismiss</option><option value="upheld">uphold</option></select>
+    <select data-jr="action"><option value="">— no action (ratings only)</option>${d.about_name ? '<option value="revoke_good">revoke the voucher</option>' : ''}<option value="sybil">a fake person (sybil)</option>${isBarter() ? '' : '<option value="refund">refund (gL)</option>'}</select>
+    ${isBarter() ? '' : '<input data-jr="amount" size="6" inputmode="numeric" placeholder="amount">'}
+    <input data-jr="note" size="30" placeholder="why (the others see it)">
+    <button type="button" class="small" data-jgo="${esc(d.id)}">sign my verdict</button> <span class="small"></span></div>`;
+  const waiting = list.filter(mineOpen);
+  $('#disputes').innerHTML = (waiting.length ? `<div class="jwait">⚖ <b>${waiting.length} dispute${waiting.length === 1 ? '' : 's'} wait${waiting.length === 1 ? 's' : ''} for my verdict</b> <span class="muted small">— I am on the jury</span></div>` : '')
+    + (list.length ? list.map(d => `<div class="prop dispute" id="disp-${esc(d.id)}">
+      <div class="row"><span class="flag ${flag[d.status] || ''}">${esc(d.status)}</span> <b>${esc(d.claim.replace(/_/g, ' '))}</b>${d.about_name ? ` · ${esc(d.about_name)}${d.accused_name ? ` <span class="muted small">of ${esc(d.accused_name)}</span>` : ''}` : ''}
+        <span class="muted small" style="margin-left:auto">${esc(d.region)} · opened by ${esc(d.by_name)} · ${day(d.at)}</span></div>
+      ${d.evidence ? `<div class="small muted">${esc(d.evidence.slice(0, 300))}</div>` : ''}
+      <div class="small">jury: ${juryHtml(d)}</div>${verdictsHtml(d)}
+      ${mineOpen(d) ? form(d) : ''}</div>`).join('') : '<div class="empty">no disputes — officers stay asleep: they act only when a member opens a dispute or the ledger finds an equivocation</div>');
+  onData('jgo', async b => {
+    const f = b.closest('.jform'), up = f.querySelector('[data-jr=verdict]').value === 'upheld', action = f.querySelector('[data-jr=action]').value, amount = Number(f.querySelector('[data-jr=amount]')?.value);
+    const note = f.querySelector('[data-jr=note]').value.trim();
+    const verdict = up ? { upheld: true, ...(action ? { action } : {}), ...(action === 'refund' && Number.isInteger(amount) && amount > 0 ? { amount: Math.round(amount * 100) } : {}), ...(note ? { note } : {}) } : { upheld: false, ...(note ? { note } : {}) };
+    b.disabled = true;
+    const r = await submitAct('resolve', { dispute: b.dataset.jgo, verdict }, b.dataset.jgo, b.nextElementSibling);
+    if (!r || r.applied === false) b.disabled = false; else setTimeout(() => renderGovernanceTab().catch(() => {}), 600);
+  });
+  return waiting.length;
+}
+
 function renderGovernance(st, props) {
   const G = S.me.rules.governance || {};
   const passPct = G.pass_pct ?? 60, quorum = G.min_votes ?? 10;
@@ -4159,7 +4279,10 @@ function renderGovernance(st, props) {
           ${p.kind === 'rule_change' ? `<span class="k">rule</span><span><code>${esc(p.body?.path)}</code> → ${esc(JSON.stringify(p.body?.value))}</span>` : ''}
           ${p.kind === 'monthly_package' ? `<span class="k">package / person</span><span>${(p.body?.items || []).map(i => `${esc(defName(i.def?.id || i.def))} ×${i.units}${i.obligation ? ' <span class="flag yellow">obligation</span>' : ''}`).join(' · ')}</span>` : ''}
           ${p.body?.role ? `<span class="k">role</span><span>${esc(p.body.role.replace(/_/g, ' '))} · ${who(p.body.person)}</span>` : ''}
-          ${p.body?.days ? `<span class="k">mandate</span><span>${p.body.days} days</span>` : ''}
+          ${p.body?.days ? `<span class="k">${p.kind === 'militia_mandate' ? 'mandate' : 'term'}</span><span>${p.body.days} days</span>` : ''}
+          ${p.body?.mandate ? `<span class="k">mandate</span><span>${esc(p.body.mandate)}</span>` : ''}
+          ${p.kind === 'capacity_increase' ? `<span class="k">item</span><span>🔺 ${esc(p.body?.name || defName(p.body?.def?.id || p.body?.def || ''))}${p.body?.reserve_pct != null ? ` · <b class="err">${p.body.reserve_pct} %</b> of its monthly reserve (${p.body.capacity} left, ${p.body.used} used in ${p.body.window_days || 30} days)` : ''}${p.body?.auto ? ' — opened by the ledger: if it passes, it is P1' : ''}</span>` : ''}
+          ${p.body?.auto && p.kind === 'officer_recall' ? `<span class="k">why</span><span class="err">the officer's feedback fell to ${p.body.score?.pct} % (${p.body.score?.n} ratings): the ledger opened this vote itself — if it passes, the office is vacant and the region elects a new one</span>` : ''}
           ${p.body?.text ? `<span class="k">text</span><span>${esc(p.body.text)}</span>` : ''}
         </div>
         <div>${voteSpread(votes)}</div>
@@ -4189,17 +4312,100 @@ function renderGovernance(st, props) {
   const mand = Array.isArray(st.mandates) ? st.mandates : [];
   const genesisOff = S.me.rules.governance?.genesis_officers || [];
   const active = (x) => x.from <= st.as_of && st.as_of <= x.until;
-  // every kind of officer (user 2026-12-13: "the 'Officers & mandate' (for all kind of officers)")
-  const term = (o) => (o.genesis ? 'genesis' : `${day(o.from)} → ${day(o.until)}${active(o) ? '' : ' <span class="muted">(ended)</span>'}`);
-  const kind = (title, note, rows, cols, empty) => `<h4>${title} <span class="muted small">${rows.length ? `${rows.length} · ` : ''}${note}</span></h4>${rows.length ? table(cols, rows, '', { key: `off-${title}`, searchMin: 10 }) : `<div class="empty small">${empty}</div>`}`;
-  const offCols = [{ h: 'person', f: o => who(o.person) }, { h: 'region', f: o => esc(o.region || '') }, { h: 'term', f: term }];
+  // every kind of officer (user 2026-12-13: "the 'Officers & mandate' (for all kind of officers)"), as compact cards with
+  // an icon per role (user 2026-12-16: "Beautify the Officers & mandates with more icons and make it more compact")
+  // every officer has a mandate, takes messages and feedback stars (user 2026-12-16: "post a message to the officer …
+  // a rating on the officer as feedback … under 50% the voting for new officer is triggered")
+  const terms = Array.isArray(st.officer_terms) ? st.officer_terms : [];
+  const FB = st.officer_feedback_rules || {};
+  const termOf = (o) => terms.find(t => (o.genesis ? t.id === `genesis:${o.person}` : t.id === o.proposal));
+  S.offTerms = new Map(terms.map(t => [t.id, t]));
+  const ROLE = {
+    genesis: { icon: '🌱', cls: 'gen', title: 'Genesis officers', note: 'the founding members — the jury of a dispute only where no dispute officer is elected; they sunset region by region' },
+    dispute_officer: { icon: '⚖️', cls: 'dis', title: 'Dispute officers', note: 'elected, recallable — a dispute draws 3 of them as its jury, 2 agreeing decide' },
+    district_officer: { icon: '🛡️', cls: 'dst', title: 'District officers', note: 'elected, recallable — the peace officer; convenes a militia mandate' },
+    militia: { icon: '🚩', cls: 'mil', title: 'Militia mandates', note: 'voted, 1..30 days, never renewed while one runs; they expire by themselves' },
+    station: { icon: '🏪', cls: 'stk', title: 'Station keepers', note: 'whoever scans swaps and pick-ups at a station' },
+  };
+  const head = (r, n, extra = '') => `<div class="offhead ${r.cls}"><span class="oico">${r.icon}</span><b>${r.title}</b>${n ? `<span class="ocount">${n}</span>` : ''}<span class="muted small onote" title="${esc(r.note)}">${esc(r.note)}</span>${extra}</div>`;
+  const stars = (m) => { const k = Math.round(m); return `<span class="ostars" title="${m}★ mean">${'★'.repeat(k)}<i>${'☆'.repeat(5 - k)}</i></span>`; };
+  const card = (o, r) => {
+    const t = termOf(o), f = t?.feedback, me = o.person === S.me.id;
+    const live = !o.recalled && (o.genesis || active(o));
+    const low = f && f.n >= (FB.min_raters ?? 3) && f.pct < (FB.recall_below_pct ?? 50);
+    const mineR = t?.ratings?.find(x => x.who === S.me.id);
+    const tip = esc((t?.ratings || []).map(x => `${x.name}: ${'★'.repeat(x.stars)}${x.comment ? ` — ${x.comment}` : ''}`).join('\n') || 'no ratings yet');
+    const mandate = t?.mandate || o.mandate || '';
+    return `<div class="ocard ${r.cls}${live ? '' : ' off'}${low ? ' low' : ''}">
+      <div class="otop"><span class="oav">${r.icon}</span><div class="oname"><b>${who(o.person)}</b>${me ? ' <span class="chip me">me</span>' : ''}
+        <div class="ometa"><span title="region">📍 ${esc(regionName(o.region === 'global' ? '' : o.region))}</span><span title="term">${o.genesis ? '♾️ genesis' : `🗓️ ${day(o.from)} → ${day(o.until)}`}</span>${o.recalled ? '<span class="flag yellow">recalled</span>' : live ? '' : '<span class="flag fresh">ended</span>'}</div></div>
+        ${live && t && !me ? `<div class="oact"><button class="ib" data-offmsg="${esc(t.id)}" title="✉ message: something that needs attending">✉️</button><button class="ib" data-offrate="${esc(t.id)}" title="★ rate this officer${mineR ? ` (mine: ${mineR.stars}★ — again changes it)` : ''}">⭐</button></div>` : ''}</div>
+      ${mandate ? `<div class="omand" title="${esc(mandate)}">📜 ${esc(mandate)}</div>` : ''}
+      ${f ? `<div class="ofb" title="${tip}"><div class="ometer"><i style="width:${f.pct}%"></i><b style="left:${FB.recall_below_pct ?? 50}%"></b></div><span class="mono">${f.pct} %</span>${stars(f.mean)}<span class="muted small">${f.n ? `${f.n} 👤` : 'no ratings'}${mineR ? ` · mine ${mineR.stars}★` : ''}</span>${low ? '<span class="flag red">⚠ recall vote</span>' : ''}</div>` : ''}
+    </div>`;
+  };
+  const group = (r, rows, empty, render = (o) => card(o, r)) => `<div class="offsec ${r.cls}">${head(r, rows.length)}${rows.length ? `<div class="ogrid">${rows.map(render).join('')}</div>` : `<div class="oempty muted small">${empty}</div>`}</div>`;
   const stations = Array.isArray(st.stations) ? st.stations : [];
-  $('#officers').innerHTML = kind('Genesis officers', 'the founding members: they resolve disputes until officers are elected', genesisOff.map(p => ({ person: p, region: 'global', genesis: true })), offCols, 'none')
-    + kind('Dispute officers', 'elected (officer_election): they resolve the disputes of their region', offList.filter(o => o.role === 'dispute_officer'), offCols, 'none elected — a proposal: officer_election, role dispute_officer')
-    + kind('District officers', 'elected (officer_election): the peace officer of a district', offList.filter(o => o.role === 'district_officer'), offCols, 'none elected — a proposal: officer_election, role district_officer')
-    + kind('Militia mandates', 'voted, temporary (1..30 days), they expire by themselves', mand, [{ h: '', f: m => `<span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? 'active' : 'ended'}</span>` }, { h: 'region', f: m => esc(m.region || '') }, { h: 'term', f: m => `${day(m.from)} → ${day(m.until)}` }, { h: 'purpose', f: m => esc(m.purpose || '') }], 'none — a proposal: militia_mandate')
-    + kind('Station keepers', 'whoever scans swaps and pick-ups at a station', stations, [{ h: 'station', f: x => who(x.id) }, { h: 'region', f: x => esc(x.region || '') }, { h: 'scans', n: 1, s: x => x.acks || 0, f: x => x.acks || 0 }], 'no station yet');
+  // the messages to officers: the ones to me first (what needs my attention), then the ones I sent
+  const notes = Array.isArray(st.officer_notes) ? st.officer_notes : [];
+  const toMe = notes.filter(n => n.to === S.me.id).reverse(), fromMe = notes.filter(n => n.from === S.me.id).reverse();
+  const noteRow = (n, mine) => `<div class="offnote"><span class="oico">${mine ? '📤' : '📥'}</span><div><div class="small">${mine ? `to <b>${esc(n.to_name)}</b>` : `from <b>${esc(n.from_name)}</b>`} <span class="chip">${ROLE[n.officer]?.icon || (n.officer === 'genesis_officer' ? '🌱' : '👮')} ${esc(String(n.officer).replace(/_/g, ' '))}</span>${n.about ? ` <span class="chip">🏷️ ${esc(n.about_name || n.about.slice(0, 12))}</span>` : ''} <span class="muted">${day(n.at)}</span></div><div>${esc(n.text)}</div></div>${mine ? '' : `<button class="ib" data-offreply="${esc(n.from)}" title="reply">↩️</button>`}</div>`;
+  const recallOpen = props.filter(p => p.kind === 'officer_recall' && p.status === 'open' && p.body?.auto);
+  $('#officers').innerHTML = `<div id="offForm" class="offform hidden"></div>`
+    + (recallOpen.length ? `<div class="orecall">🗳️ ${recallOpen.map(p => `<a href="#governance" data-goprop="${esc(p.id)}">${esc(nameOf(p.body.person))}: ${esc(p.body.title)}</a>`).join(' · ')}</div>` : '')
+    + (toMe.length ? `<div class="offsec inb">${head({ icon: '📥', cls: 'inb', title: 'Messages to me as an officer', note: 'activity members asked me to attend' }, toMe.length)}${toMe.map(n => noteRow(n, false)).join('')}</div>` : '')
+    + (fromMe.length ? `<details class="small osent"><summary class="muted">📤 ${fromMe.length} message${fromMe.length === 1 ? '' : 's'} I sent to officers</summary>${fromMe.map(n => noteRow(n, true)).join('')}</details>` : '')
+    + `<details class="small ohow"><summary class="muted">ℹ️ how feedback works</summary>1..5 ⭐ per term (again = changed), shown as % with a ${FB.prior_stars ?? 3}★ prior · at ${FB.min_raters ?? 3}+ ratings under ${FB.recall_below_pct ?? 50} % the ledger itself opens a ${FB.vote_days ?? 14}-day 🗳️ recall vote — if it passes, the region elects a new officer · genesis officers are not voted out: they go when the region elects its own.</details>`
+    + group(ROLE.genesis, genesisOff.map(p => ({ person: p, region: 'global', genesis: true })), 'none')
+    + group(ROLE.dispute_officer, offList.filter(o => o.role === 'dispute_officer'), 'none elected — ＋ New proposal: officer_election, role dispute_officer')
+    + group(ROLE.district_officer, offList.filter(o => o.role === 'district_officer'), 'none elected — ＋ New proposal: officer_election, role district_officer')
+    + group(ROLE.militia, mand, 'none — ＋ New proposal: militia_mandate', m => `<div class="ocard mil${active(m) ? '' : ' off'}"><div class="otop"><span class="oav">🚩</span><div class="oname"><b>${esc(m.purpose || 'militia')}</b> <span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? '● active' : 'ended'}</span><div class="ometa"><span>📍 ${esc(regionName(m.region))}</span><span>🗓️ ${day(m.from)} → ${day(m.until)}</span></div></div></div></div>`)
+    + `<div class="offsec stk">${head(ROLE.station, stations.length)}${stations.length ? `<div class="ochips">${stations.map(x => `<span class="ochip">🏪 <b>${who(x.id)}</b> <span class="muted">📍 ${esc(regionName(x.region))}</span> <span class="mono" title="scans">🔍 ${x.acks || 0}</span></span>`).join('')}</div>` : '<div class="oempty muted small">no station yet</div>'}</div>`;
 }
+// ✉ a message to an officer about something that needs attending (optionally about a voucher of mine), ★ feedback on
+// their term (1..5 + a comment), a reply to whoever wrote to me as an officer: one small form above the officer lists
+function offForm(html, go) {
+  const box = $('#offForm');
+  box.innerHTML = `${html}<div class="row"><button class="small" data-offsend>sign</button> <button class="small" data-offclose>×</button> <span class="offoutbox"><span class="small"></span></span></div>`;
+  box.classList.remove('hidden');
+  revealSec(box);
+  box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  box.querySelector('textarea, select')?.focus();
+  box.querySelector('[data-offsend]').onclick = async () => {
+    const r = await go(box, box.querySelector('.offoutbox > span'));
+    if (r && r.applied !== false) setTimeout(() => renderGovernanceTab().catch(() => {}), 600);   // the new % / the message shows
+  };
+}
+onData('offclose', () => $('#offForm')?.classList.add('hidden'));
+onData('offmsg', b => {
+  const t = S.offTerms?.get(b.dataset.offmsg);
+  if (!t) return;
+  offForm(`<div><b>✉ to ${esc(t.name)}</b> <span class="muted small">(${esc(t.role.replace(/_/g, ' '))}) — what needs attending</span></div>
+    <textarea class="offtext" rows="3" cols="60" placeholder="what happened, where, who — the officer sees it in their messages"></textarea>
+    <div><label class="small">about <select class="offabout"><option value="">— nothing specific</option>${myHoldingOptions()}</select></label></div>`, (box, out) => {
+    const text = box.querySelector('.offtext').value.trim(), about = box.querySelector('.offabout').value;
+    if (!text) { out.className = 'small err'; out.textContent = 'write what needs attending'; return; }
+    return submitAct('gsp_note', { to: t.person, officer: t.role, text, ...(about ? { about } : {}) }, undefined, out);
+  });
+});
+onData('offrate', b => {
+  const t = S.offTerms?.get(b.dataset.offrate);
+  if (!t) return;
+  const mine = t.ratings?.find(r => r.who === S.me.id);
+  offForm(`<div><b>★ feedback on ${esc(t.name)}</b> <span class="muted small">(${esc(t.role.replace(/_/g, ' '))}, now ${t.feedback?.pct ?? 50} % from ${t.feedback?.n ?? 0} ratings${mine ? `; mine ${'★'.repeat(mine.stars)} — signing again changes it` : ''})</span></div>
+    <label class="small">stars <select class="offstars">${[5, 4, 3, 2, 1].map(s => `<option value="${s}"${s === (mine?.stars ?? 3) ? ' selected' : ''}>${'★'.repeat(s)}${'☆'.repeat(5 - s)} ${s}</option>`).join('')}</select></label>
+    <input class="offcomment" size="50" placeholder="comment (optional)" value="${esc(mine?.comment || '')}">`, (box, out) => {
+    const comment = box.querySelector('.offcomment').value.trim();
+    return submitAct('rate', { trade: t.id, stars: Number(box.querySelector('.offstars').value), officer: true, ...(comment ? { comment } : {}) }, undefined, out);
+  });
+});
+onData('offreply', b => {
+  const to = b.dataset.offreply;
+  offForm(`<div><b>reply to ${esc(nameOf(to))}</b></div><textarea class="offtext" rows="3" cols="60"></textarea>`, (box, out) => {
+    const text = box.querySelector('.offtext').value.trim();
+    if (text) return submitAct('gsp_note', { to, text }, undefined, out);
+  });
+});
 // a rating reason → its proposal in Governance
 function focusProp() {
   const el = S.focusProp && document.getElementById(`prop-${S.focusProp}`);

@@ -16,7 +16,7 @@
     <a href="#market">Trade</a>
     <a href="#barter">Station</a>
     <a href="#projects" title="New Goods, Service or Projects">New GSP <span id="gspBadge" class="navbadge hidden"></span></a>
-    <a href="#governance">Governance</a>
+    <a href="#governance" title="Governance">Governance <span id="govBadge" class="navbadge hidden"></span></a>
     <a href="#stats">Stats</a>
   </nav>
   <div class="who"><span id="badge" class="badge hidden">demo · read-only</span> <span id="asof" class="muted"></span> <code id="myid" title="my identity"></code> <a id="myHg" class="hgbadge hidden" href="#hashgraph"></a></div>
@@ -217,10 +217,14 @@
     <div id="govCards" class="cards compact"></div>
     <div class="panel" id="infraPanel" data-sec="Infrastructure"><h3>Infrastructure <span class="muted small">— groups → directions (each its branch <code>cryptoAnarchy-Infrastructure/&lt;group&gt;/&lt;direction&gt;</code>): what is built, the citizen effort it needs (support, expansion) and the obligations placed there. ▲ = my priority, signed at once: 5 = first (P1), the same again takes it back</span></h3>
       <div class="row small"><input id="infraFind" placeholder="find…" size="18" aria-label="find"> <span id="infraTop"></span></div>
+      <div id="infraVotes" class="capvotes"></div>
+      <div id="infraProv"></div>
       <div id="infraDirs" class="dirs"></div>
     </div>
     <div class="panel" id="industryPanel" data-sec="Industry"><h3>Industry <span class="muted small">— groups → directions (each its branch <code>cryptoAnarchy-Industry/&lt;group&gt;/&lt;direction&gt;</code>): the machines provisioned for anyone to use, the goods, services and projects made with them, and the known GSPs placed there. ▲ = my priority, signed at once: 5 = first (P1), the same again takes it back</span></h3>
       <div class="row small"><input id="industryFind" placeholder="find…" size="18" aria-label="find"> <span id="industryTop"></span></div>
+      <div id="industryVotes" class="capvotes"></div>
+      <div id="industryProv"></div>
       <div id="industryDirs" class="dirs"></div>
     </div>
     <details class="panel" data-sec="Proposals" id="govDraft"><summary><b>A new proposal</b> <span class="muted small">— the 8B reads the market and what people need, then drafts it with you — checked against the rules, signed here</span></summary>
@@ -230,7 +234,8 @@
       <form id="gdForm" autocomplete="off"></form>
     </details>
     <div data-sec="Proposals" class="panel"><div class="row"><h3 style="margin:0">Proposals <span class="muted small">vote −6..+6, weighted by voting power; a minus vote needs a comment; open ones first</span></h3> <button id="govNew" style="margin-left:auto">New proposal</button></div><div id="proposals"></div></div>
-    <div class="panel" data-sec="Officers &amp; mandates"><h3>Officers &amp; mandates <span class="muted small">— every kind: genesis, dispute and district officers (elected), militia mandates (voted, temporary), station keepers</span></h3><div id="officers"></div></div>
+    <div class="panel" data-sec="Disputes"><h3>Disputes <span class="muted small">— the only time an officer acts: a member opens a dispute (or the ledger finds an equivocation), a jury of the region's dispute officers is drawn, 2 of 3 agreeing decide</span></h3><div id="disputes"></div></div>
+    <div class="panel" data-sec="Officers &amp; mandates"><h3>Officers &amp; mandates <span class="muted small">— exception-only: they never touch routine barter, rings or monthly packages; their keys count only on a trigger (a dispute, an equivocation, a station scan, an emergency vote)</span></h3><div id="officers"></div></div>
     <div data-sec="Proposals" class="actHost" data-acthome="governance"></div>
   </section>
 

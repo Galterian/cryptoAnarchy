@@ -314,6 +314,7 @@ const outstanding = (h) => [...h.owners.values()].reduce((a, b) => a + b, 0);
 // ---- time: expiry, month close, proposals, promise deadlines -------------------------------------------------
 function sweepTo(ctx, t) {
   const { S, R } = ctx;
+  openForkDisputes(ctx, t);
   if (S.clock.last === null) { S.clock.last = t; S.clock.next_month = nextMonth(t); S.clock.next_day = nextDay(t); return; }
   for (let guard = 0; guard < 1_000_000; guard++) {
     const timers = [];
@@ -336,7 +337,7 @@ function sweepTo(ctx, t) {
     ctx.ratings.at({ at: iso(next.at) });
     NOW = next.at;
     if (next.kind === 0) closeMonth(ctx, next.at);
-    else if (next.kind === 5) { expireVouchers(ctx, next.at); S.clock.next_day = next.at + DAY; }
+    else if (next.kind === 5) { expireVouchers(ctx, next.at); capacityWatch(ctx, next.at); S.clock.next_day = next.at + DAY; }
     else if (next.kind === 1) closeProposal(ctx, next.p, next.at);
     else if (next.kind === 2) defaultPromise(ctx, next.h, next.at);
     else if (next.kind === 4) deliveryTimer(ctx, next.d, next.at);
@@ -605,7 +606,9 @@ function applyPriority(ctx, e) {
 export function priorityView(S, target, me = null) {
   const m = S.priorities?.get(target), xs = m ? [...m.values()] : [];
   const avg = xs.length ? xs.reduce((a, x) => a + x.value, 0) / xs.length : 0;
-  return { marker: xs.length ? `P${6 - Math.min(5, Math.max(1, Math.round(avg)))}` : null, avg: Math.round(avg * 100) / 100, people: xs.length, mine: (me && m?.get(me)?.value) || 0 };
+  // a passed capacity_increase (a shortage call) makes it P1 until the call ends
+  const call = S.capacity_calls?.get(target), shortage = !!call && (!S.as_of || call.until > S.as_of);
+  return { marker: shortage ? 'P1' : xs.length ? `P${6 - Math.min(5, Math.max(1, Math.round(avg)))}` : null, avg: Math.round(avg * 100) / 100, people: xs.length, mine: (me && m?.get(me)?.value) || 0, ...(shortage ? { shortage: true, until: call.until } : {}) };
 }
 /** The common pool's provisioned items by kind: goods, services, industry (machines anyone may use, their hours), obligations. */
 export function poolStock(S, catalog, pool, me = null) {
@@ -1257,6 +1260,7 @@ function applyEvent(ctx, e) {
       return '';
     }
     case 'rate': {
+      if (b.officer === true) return applyOfficerRate(ctx, e);   // feedback on an officer's term
       const t = S.trades.get(b.trade);
       if (!t) return 'no such trade';
       const side = t.buyer === me ? 'buyer' : t.seller === me ? 'seller' : null;
@@ -1273,6 +1277,7 @@ function applyEvent(ctx, e) {
       const p = S.proposals.get(b.proposal);
       if (!p || p.status !== 'open') return 'proposal is not open';
       if (p.author === me) return 'cannot vote on your own proposal';
+      if (p.kind === 'officer_recall' && p.body.person === me) return 'an officer does not vote on their own recall';
       const tg = p.kind === 'gsp_template' ? S.gsps?.get(p.body.gsp) : null;
       if (p.kind === 'gsp_template' && !(tg && isIn(tg, me))) return 'only the GSP\'s people vote on its template';
       const G = R.governance;
@@ -1288,7 +1293,9 @@ function applyEvent(ctx, e) {
       if (!member(ctx, me)) return 'only a member opens a dispute';
       ratings.bump(me, 'disputes', 0.2, 'took part in dispute resolution');
       if (!ctx.byHash.has(b.about)) return 'unknown event';
-      S.disputes.set(e._hash, { id: e._hash, by: me, about: b.about, claim: String(b.claim), evidence: String(b.evidence || '').slice(0, 2000), region: regionOf(ctx, e), at: e.at, status: 'open' });
+      const d = { id: e._hash, by: me, about: b.about, claim: String(b.claim), evidence: String(b.evidence || '').slice(0, 2000), region: regionOf(ctx, e), at: e.at, status: 'open' };
+      if (officerRules(R)) Object.assign(d, { verdicts: [] }, drawJury(ctx, d));   // the trigger wakes a jury, no one else
+      S.disputes.set(e._hash, d);
       return '';
     }
     case 'resolve': return applyResolve(ctx, e);
@@ -2068,7 +2075,7 @@ export function openRingChains(S, { limit = 20 } = {}) {
 }
 
 // ---- governance -----------------------------------------------------------------------------------------------
-const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'militia_mandate', 'project_funding', 'monthly_package', 'text', 'gsp_template'];
+const PROPOSAL_KINDS = ['pool_spend', 'rule_change', 'officer_election', 'officer_recall', 'militia_mandate', 'project_funding', 'monthly_package', 'text', 'gsp_template', 'capacity_increase'];
 // rule_change may edit any numeric/boolean leaf of the rules except these (identity of the money, the founders, the
 // vote scale); some leaves are bounded so a vote cannot switch governance off.
 const RULE_PROTECTED = ['currency', 'start_pack.genesis', 'governance.genesis_officers', 'governance.vote_min', 'governance.vote_max'];
@@ -2208,6 +2215,13 @@ function applyGspNote(ctx, e) {
     g.notes.push(note);
   } else {
     if (!member(ctx, b.to) || b.to === me) return 'gsp_note: to another member';
+    // to an officer about something that needs attending (user 2026-12-16): marked with the office they hold
+    if (b.officer !== undefined) {
+      const role = String(b.officer);
+      if (role === 'genesis_officer' ? !ctx.R.governance.genesis_officers.includes(b.to) : !electedOfficers(S, role, regionOf(ctx, e, b.to), e.at).includes(b.to) && !S.officers.some(o => o.person === b.to && o.role === role && o.from <= e.at && e.at <= o.until)) return `gsp_note: ${b.to.slice(0, 12)} is not a ${role.replace(/_/g, ' ')} now`;
+      note.officer = role;
+      if (typeof b.about === 'string' && b.about.length <= 100) note.about = b.about;
+    }
     (S.notes || (S.notes = [])).push(note);
   }
   return '';
@@ -2305,10 +2319,21 @@ function applyProposal(ctx, e) {
     if (!ph || !Number.isInteger(b.units) || b.units < 1 || !(owner(ctx, b.to) || ctx.S.holdings.has(b.to))) return 'pool_spend needs holding, units and a member/group recipient';
   } else if ((b.kind === 'pool_spend' || b.kind === 'project_funding') && !(Number.isInteger(b.amount) && b.amount > 0 && (owner(ctx, b.to) || ctx.S.holdings.has(b.to)))) return 'pool_spend needs amount and a member/group recipient';
   if (b.kind === 'officer_election' && !(['dispute_officer', 'district_officer'].includes(b.role) && ID_RE.test(b.person))) return 'officer_election needs role and person';
+  const OR = officerRules(R);
+  if (OR && b.kind === 'officer_election' && b.days !== undefined && !(Number.isInteger(b.days) && b.days >= (OR.term_min_days ?? 30) && b.days <= (OR.term_max_days ?? 365))) return `an officer's term is ${OR.term_min_days ?? 30}..${OR.term_max_days ?? 365} days`;
+  if (b.kind === 'officer_recall') {
+    if (!(['dispute_officer', 'district_officer'].includes(b.role) && ID_RE.test(b.person))) return 'officer_recall needs role and person';
+    if (!electedOfficers(S, b.role, b.region || regionOf(ctx, e), e.at).includes(b.person)) return 'officer_recall: not an officer of that role in the region now';
+  }
+  if (OR?.militia_by_district_officer && b.kind === 'militia_mandate') {
+    const dist = electedOfficers(S, 'district_officer', b.region || regionOf(ctx, e), e.at);
+    if (dist.length && !dist.includes(e.author)) return 'a militia mandate is convened by the district officer of the region';
+  }
   // A proposal about a definition (infrastructure …) obeys that definition's own governance when it is stricter.
   let def = null;
   if (b.def !== undefined) { def = ctx.catalog.resolve(b.def); if (!def) return 'unknown def'; }
   else if (b.kind === 'militia_mandate') def = ctx.catalog.list?.('infrastructure').find(d => d.raw?.governance?.proposal === 'militia_mandate') || null;
+  if (b.kind === 'capacity_increase' && !def) return 'capacity_increase needs def (the item short of capacity)';
   const gov = def?.raw?.governance || {};
   const maxDays = Math.min(30, Number(gov.max_days) || 30);
   if (b.kind === 'militia_mandate' && !(Number.isFinite(b.days) && b.days > 0 && b.days <= maxDays)) return `a militia mandate is temporary: 1..${maxDays} days`;
@@ -2326,7 +2351,7 @@ function applyProposal(ctx, e) {
   }
   const days = Number.isFinite(b.vote_days) && b.vote_days > 0 ? Math.min(b.vote_days, 60) : R.governance.default_days;
   S.proposals.set(e._hash, { id: e._hash, author: e.author, kind: b.kind, body: b, region: b.region || regionOf(ctx, e), at: e.at, closes_at: iso(ms(e.at) + days * DAY), votes: new Map(), status: 'open',
-    ...(def ? { def: def.id } : {}), ...(gov.min_votes > R.governance.min_votes ? { min_votes: gov.min_votes } : {}) });
+    ...(def ? { def: def.id } : {}), ...(b.kind === 'capacity_increase' ? { target: `def:${def.repo}/${def.id}` } : {}), ...(gov.min_votes > R.governance.min_votes ? { min_votes: gov.min_votes } : {}) });
   return '';
 }
 
@@ -2358,7 +2383,7 @@ function closeProposal(ctx, p, at) {
   p.status = p.tally.verdict;
   if (p.status !== 'passed') return;
   const b = p.body;
-  ctx.ratings.bump(p.author, 'governance', ratingConfig(R).governance.proposal_passed, `my proposal passed: “${b.title || b.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
+  if (p.author !== 'ledger') ctx.ratings.bump(p.author, 'governance', ratingConfig(R).governance.proposal_passed, `my proposal passed: “${b.title || b.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
   if (b.kind === 'pool_spend' || b.kind === 'project_funding') {
     const to = S.holdings.has(b.to) ? S.holdings.get(b.to).author : b.to;
     if (barter(R)) {
@@ -2371,11 +2396,22 @@ function closeProposal(ctx, p, at) {
     p.paid = pay(ctx, POOL(p.region), to, b.amount, at, `pool:${p.id}`) || pay(ctx, POOL('global'), to, b.amount, at, `pool:${p.id}:central`);
     if (p.paid) ctx.ratings.bump(to, 'common_good', 2, `runs a common-pool project: “${b.title || b.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
   } else if (b.kind === 'officer_election') {
-    S.officers.push({ role: b.role, person: b.person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || 365) * DAY), proposal: p.id });
+    const OR = officerRules(R);
+    const mandate = String(b.mandate || '').trim().slice(0, 500) || OR?.mandates?.[b.role] || '';
+    S.officers.push({ role: b.role, person: b.person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || (OR ? OR.term_days ?? 180 : 365)) * DAY), proposal: p.id, ...(mandate ? { mandate } : {}) });
     ctx.ratings.bump(b.person, 'governance', ratingConfig(R).governance.officer_elected, `elected ${b.role.replace(/_/g, ' ')}`, { proposal: p.id });
+  } else if (b.kind === 'officer_recall') {
+    // the region takes the office back: the term ends now
+    for (const o of S.officers) if (o.role === b.role && o.person === b.person && (o.region === p.region || o.region === 'global') && o.from <= iso(at) && iso(at) <= o.until) { o.until = iso(at); o.recalled = p.id; }
+  } else if (b.kind === 'militia_mandate' && officerRules(R) && !officerRules(R).militia_renewable && S.mandates.some(m => m.region === p.region && m.until > iso(at))) {
+    p.status = 'refused'; p.why = 'a militia mandate is running in the region: it is not renewed (it ends by itself, then a new vote)';
   } else if (b.kind === 'militia_mandate') {
     // §6 / discussion 1.4: a very temporary, voted authorisation — recorded, visible to all, expires by itself.
     S.mandates.push({ region: p.region, purpose: String(b.purpose || ''), from: iso(at), until: iso(at + b.days * DAY), proposal: p.id });
+  } else if (b.kind === 'capacity_increase') {
+    // the shortage call: the item is P1 for call_days (its priority marker), then everyone's symbols again
+    const C = capacityRules(R) || { call_days: 90 };
+    (S.capacity_calls || (S.capacity_calls = new Map())).set(p.target, { from: iso(at), until: iso(at + C.call_days * DAY), proposal: p.id, def: p.def });
   } else if (b.kind === 'monthly_package') {
     // from the next month close on, every member of the region receives this package
     (S.packages || (S.packages = new Map())).set(p.region, { items: b.items.map(normItem), from: iso(at), proposal: p.id });
@@ -2388,31 +2424,195 @@ function closeProposal(ctx, p, at) {
   }
 }
 
+// ---- capacity (user 2026-12-16: "When a depletion is under 20% a shortage increasing capacity priority is triggered as
+// vote"): each provisioned item's capacity (its live units with every holder, the pools too), what was used of it in the
+// last window_days (redeemed, burned into a product) and its monthly reserve = capacity / (capacity + used) %. Once a
+// day, an Infrastructure or Industry item (or any item with priority symbols) whose reserve fell under reserve_below_pct
+// gets a capacity_increase vote opened by the ledger itself (max_open at a time, cooldown_days after the last one on it);
+// if it passes, the item is P1 for call_days (its priority marker shows the shortage). rules governance.capacity
+// (1.5.0 on; without it: no watch).
+const capacityRules = (R) => (R.governance?.capacity ? { reserve_below_pct: 20, window_days: 30, min_units: 5, vote_days: 14, cooldown_days: 30, call_days: 90, max_open: 5, ...R.governance.capacity } : null);
+const CAP_CACHE = new WeakMap();
+/** Every item's capacity at atMs (default: as of the fold): Map 'repo/id' → { repo, id, name, kind, capacity, used, reserve_pct }. */
+export function capacityStats(S, atMs = null, windowDays = null) {
+  const cached = atMs === null;   // the folded state (the views); inside the fold it is recomputed each day
+  if (cached && CAP_CACHE.has(S)) return CAP_CACHE.get(S);
+  const at = atMs ?? ms(S.as_of), W = (windowDays ?? capacityRules(S.rules)?.window_days ?? 30) * DAY, since = iso(at - W), now = iso(at);
+  const out = new Map(), byHolding = new Map();
+  const it = (h) => { const k = `${h.def.repo}/${h.def.id}`; return out.get(k) || out.set(k, { repo: h.def.repo, id: h.def.id, name: h.def.name || h.title, kind: kindOf({ ...h.def, gsp: h.def.gsp || h.gsp }), capacity: 0, used: 0, reserve_pct: null }).get(k); };
+  for (const h of S.holdings.values()) {
+    if (h.revoked || h.obligation || h.at > now) continue;   // an obligation is burned by doing the work: no reserve
+    byHolding.set(h.id, h);
+    const x = it(h);
+    x.capacity += outstanding(h);
+    for (const u of h.used_in || []) if (u.at >= since && u.at <= now) x.used += u.units;
+  }
+  for (const r of S.redemptions || []) { if (r.at < since || r.at > now) continue; const h = byHolding.get(r.holding); if (h) it(h).used += r.units; }
+  for (const x of out.values()) x.reserve_pct = x.capacity + x.used > 0 ? Math.round((1000 * x.capacity) / (x.capacity + x.used)) / 10 : null;
+  if (cached) CAP_CACHE.set(S, out);
+  return out;
+}
+/** The items the watch looks at: Infrastructure and Industry ones, and any with priority symbols on it. */
+const capacityWatched = (S, x) => x.repo === 'industry' || x.repo === 'infrastructure' || (S.priorities?.get(`def:${x.repo}/${x.id}`)?.size || 0) > 0;
+/** The shortages now: the watched items under the reserve line that were used (lowest reserve first). */
+export function capacityShortages(S, atMs = null) {
+  const C = capacityRules(S.rules) || { reserve_below_pct: 20, min_units: 5 };
+  return [...capacityStats(S, atMs, C.window_days).values()]
+    .filter(x => capacityWatched(S, x) && x.used > 0 && x.capacity + x.used >= C.min_units && x.reserve_pct < C.reserve_below_pct)
+    .sort((a, b) => a.reserve_pct - b.reserve_pct || b.used - a.used || (a.id < b.id ? -1 : 1));
+}
+function capacityWatch(ctx, at) {
+  const { S, R } = ctx, C = capacityRules(R);
+  if (!C) return;
+  const all = [...S.proposals.values()].filter(p => p.kind === 'capacity_increase');
+  let open = all.filter(p => p.status === 'open').length;
+  if (open >= C.max_open) return;
+  for (const x of capacityShortages(S, at)) {
+    if (open >= C.max_open) break;
+    const target = `def:${x.repo}/${x.id}`;
+    if (all.some(p => p.target === target && (p.status === 'open' || ms(p.closes_at) + C.cooldown_days * DAY > at))) continue;
+    const call = S.capacity_calls?.get(target);
+    if (call && ms(call.until) > at) continue;
+    const id = sha256Hex(`capacity_increase|${target}|${iso(at)}`), pv = priorityView(S, target);
+    S.proposals.set(id, { id, author: 'ledger', kind: 'capacity_increase', region: 'global', at: iso(at), closes_at: iso(at + C.vote_days * DAY), votes: new Map(), status: 'open', def: x.id, target,
+      body: { kind: 'capacity_increase', auto: true, def: { repo: x.repo, id: x.id }, name: x.name, item_kind: x.kind, capacity: x.capacity, used: x.used, reserve_pct: x.reserve_pct, window_days: C.window_days, ...(pv.marker ? { priority: pv.marker } : {}),
+        title: `Shortage: ${x.name} at ${x.reserve_pct} % of its monthly reserve — raise its capacity to P1?`,
+        text: `${x.capacity} left, ${x.used} used in the last ${C.window_days} days (the line is ${C.reserve_below_pct} %). If it passes, ${x.name} is P1 for ${C.call_days} days: the Infrastructure and Industry lists, the pools and the 8B's proposals put more of it first.` } });
+    open++;
+  }
+}
+
+// ---- officers: exception-only (user 2026-12-16: "all officers operate on an Exception-Only (Escalation) Model … Officers
+// never touch routine transactions — their keys only unlock elevated permissions when an explicit trigger event (a
+// dispute flag, equivocation proof …) occurs"). rules governance.officers (1.5.0 on; before it: one officer resolves,
+// genesis officers everywhere, as it was):
+//   a dispute (opened by a member, or by the ledger for an equivocation) gets a jury drawn from its region's elected
+//   dispute officers (jury_size, by the dispute's hash: anyone can recompute it); quorum of them agreeing decides it —
+//   no single key voids, revokes or refunds; genesis officers judge only where no dispute officer is elected (sunset);
+//   officer terms are bounded and can be recalled; a militia mandate is not renewed while one runs, and once a district
+//   officer is elected it is the one who convenes it.
+const officerRules = (R) => R.governance?.officers || null;
+// Feedback on officers (user 2026-12-16: "add an option to put a rating on the officer as feedback … If the rating of the
+// officer drops under 50% the voting for new officer is triggered"): members rate an officer's term 1..5 stars (again =
+// changed; the latest counts), the score is the stars' mean with a prior (3 stars, prior_weight), as % from 1★ = 0 to
+// 5★ = 100 (3★ = 50 %). Below recall_below_pct with at least min_raters, the ledger opens an officer_recall vote by itself
+// (one at a time, cooldown_days after the last one closed); if it passes the office is vacant and the region elects anew.
+const feedbackRules = (R) => ({ prior_stars: 3, prior_weight: 3, min_raters: 3, recall_below_pct: 50, vote_days: 14, cooldown_days: 30, ...(officerRules(R)?.feedback || {}) });
+/** The term an officer serves: an elected one (its election proposal id) or a genesis officer ('genesis:<id>'). */
+export function officerTerm(S, id, atIso) {
+  if (typeof id !== 'string') return null;
+  if (id.startsWith('genesis:')) { const p = id.slice(8); return S.rules.governance.genesis_officers.includes(p) ? { id, person: p, role: 'genesis_officer', region: 'global', genesis: true } : null; }
+  const o = S.officers.find(x => x.proposal === id);
+  return o && (!atIso || (o.from <= atIso && atIso <= o.until)) ? { ...o, id } : null;
+}
+/** The feedback score of a term: { n, mean, pct } (pct with the prior; n = raters). */
+export function officerScore(S, id) {
+  const F = feedbackRules(S.rules), m = S.officer_feedback?.get(id);
+  const stars = m ? [...m.values()].map(x => x.stars) : [];
+  const mean = (stars.reduce((a, s) => a + s, 0) + F.prior_stars * F.prior_weight) / (stars.length + F.prior_weight);
+  return { n: stars.length, mean: Math.round(mean * 100) / 100, pct: Math.round(((mean - 1) / 4) * 1000) / 10 };
+}
+function applyOfficerRate(ctx, e) {
+  const { S, R } = ctx, b = e.body, me = e.author;
+  if (!officerRules(R)) return 'no such trade';   // the rules before 1.5.0: a rate is a trade's
+  if (!member(ctx, me)) return 'only a member rates an officer';
+  const t = officerTerm(S, b.trade, e.at);
+  if (!t) return 'no such officer in office (trade: the term — its election proposal, or genesis:<id>)';
+  if (t.person === me) return 'an officer does not rate themselves';
+  if (!Number.isInteger(b.stars) || b.stars < 1 || b.stars > 5) return 'stars 1..5';
+  const m = (S.officer_feedback || (S.officer_feedback = new Map())).get(t.id) || S.officer_feedback.set(t.id, new Map()).get(t.id);
+  m.set(me, { stars: b.stars, comment: String(b.comment || '').slice(0, 300), at: e.at });
+  // under the line: the region votes on it (an elected officer; a genesis officer goes when the region elects its own)
+  const F = feedbackRules(R), sc = officerScore(S, t.id);
+  if (t.genesis || sc.n < F.min_raters || sc.pct >= F.recall_below_pct) return '';
+  const past = [...S.proposals.values()].filter(p => p.kind === 'officer_recall' && p.body.auto && p.body.term === t.id);
+  if (past.some(p => p.status === 'open') || past.some(p => ms(p.closes_at) + F.cooldown_days * DAY > ms(e.at))) return '';
+  const id = sha256Hex(`officer_recall|${t.id}|${e._hash}`);
+  S.proposals.set(id, { id, author: 'ledger', kind: 'officer_recall', region: t.region, at: e.at, closes_at: iso(ms(e.at) + F.vote_days * DAY), votes: new Map(), status: 'open',
+    body: { kind: 'officer_recall', auto: true, term: t.id, role: t.role, person: t.person, region: t.region, score: sc, title: `feedback ${sc.pct} % (${sc.n} ratings): recall this ${t.role.replace(/_/g, ' ')} and elect a new one?` } });
+  return '';
+}
+/** The officers of a role in a region at a moment (elected, not recalled, in their term). */
+export function electedOfficers(S, role, region, atIso) {
+  return [...new Set(S.officers.filter(o => o.role === role && (o.region === region || o.region === 'global') && o.from <= atIso && atIso <= o.until).map(o => o.person))];
+}
 export function isOfficer(S, person, role, region, atIso) {
-  if (S.rules.governance.genesis_officers.includes(person)) return true;
-  return S.officers.some(o => o.person === person && o.role === role && (o.region === region || o.region === 'global') && o.from <= atIso && atIso <= o.until);
+  const elected = electedOfficers(S, role, region, atIso);
+  if (elected.includes(person)) return true;
+  if (!S.rules.governance.genesis_officers.includes(person)) return false;
+  return !(officerRules(S.rules)?.genesis_sunset && elected.length);   // genesis sunset: not where officers are elected
+}
+/** The jury of a dispute: the region's dispute officers (else, before any election, the genesis officers), never one of
+ *  its parties, ordered by sha256(dispute id | officer) — deterministic, the same on every peer. */
+function drawJury(ctx, d) {
+  const { S, R } = ctx, OR = officerRules(R);
+  const parties = new Set([d.by, ctx.byHash.get(d.about)?.author].filter(Boolean));
+  const elected = electedOfficers(S, 'dispute_officer', d.region, d.at);
+  const genesis = !elected.length;
+  const pool = (genesis ? R.governance.genesis_officers : elected).filter(p => !parties.has(p));
+  const jury = [...new Set(pool)].map(p => [sha256Hex(`${d.id}|${p}`), p]).sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, OR.jury_size || 3).map(x => x[1]);
+  return { jury, genesis, quorum: Math.min(OR.quorum || 2, jury.length) };
+}
+/** An equivocation proof (two events with one seq) opens a dispute by itself, at the later of the two events. */
+function openForkDisputes(ctx, t) {
+  const { S } = ctx;
+  if (!officerRules(ctx.R)) return;
+  for (const f of S.forks) {
+    const id = `fork:${f.author}:${f.seq}`;
+    if (S.disputes.has(id)) continue;
+    const evs = f.hashes.map(h => ctx.byHash.get(h)).filter(Boolean);
+    const at = evs.map(e => e.at).sort().at(-1);
+    if (!at || ms(at) > t) continue;
+    const d = { id, by: 'ledger', about: f.hashes[0], claim: 'equivocation', evidence: `two events with seq ${f.seq}: ${f.hashes.join(', ')}`, region: S.persons.get(f.author)?.region || ctx.profiles.get(f.author)?.region || 'global', at, status: 'open', verdicts: [] };
+    Object.assign(d, drawJury(ctx, d));
+    S.disputes.set(id, d);
+  }
 }
 
 function applyResolve(ctx, e) {
-  const { S, ratings } = ctx;
+  const { S } = ctx;
   const b = e.body;
   const d = S.disputes.get(b.dispute);
   if (!d || d.status !== 'open') return 'dispute is not open';
-  if (!isOfficer(S, e.author, 'dispute_officer', d.region, e.at)) return 'only an elected dispute officer resolves';
-  if (d.by === e.author) return 'an officer cannot judge their own dispute';
   const v = b.verdict || {};
+  if (!officerRules(ctx.R)) {   // the rules before 1.5.0: one officer decides
+    if (!isOfficer(S, e.author, 'dispute_officer', d.region, e.at)) return 'only an elected dispute officer resolves';
+    if (d.by === e.author) return 'an officer cannot judge their own dispute';
+    decide(ctx, d, v, [e.author], e.at);
+    return '';
+  }
+  // the jury: each juror once; the verdict holds when quorum of them agree on it (upheld, and the same action)
+  if (!d.jury?.length) return 'this dispute has no jury: no dispute officer of its region (or genesis officer) can judge it';
+  if (!d.jury.includes(e.author)) return "only a juror of this dispute resolves it (drawn from its region's dispute officers)";
+  if (d.verdicts.some(x => x.officer === e.author)) return 'already gave my verdict on this dispute';
+  const key = v.upheld ? `upheld|${v.action || ''}` : 'dismissed';
+  d.verdicts.push({ officer: e.author, key, upheld: !!v.upheld, action: v.upheld ? v.action || null : null, ...(Number.isInteger(v.amount) ? { amount: v.amount } : {}), note: String(v.note || '').slice(0, 500), at: e.at, event: e._hash });
+  const agree = d.verdicts.filter(x => x.key === key);
+  if (agree.length >= d.quorum) {
+    // a refund is the smallest amount the agreeing jurors named
+    const amounts = agree.map(x => x.amount).filter(Number.isInteger);
+    decide(ctx, d, { ...v, ...(amounts.length ? { amount: Math.min(...amounts) } : {}) }, agree.map(x => x.officer), e.at);
+  } else if (d.verdicts.length >= d.jury.length) { d.status = 'hung'; d.verdict = { hung: true, at: e.at }; }   // all spoke, no quorum: nothing happens
+  return '';
+}
+
+/** The verdict carried out (by one officer before 1.5.0, by the agreeing jurors after). */
+function decide(ctx, d, v, officers, atIso) {
+  const { S, ratings } = ctx;
   d.status = v.upheld ? 'upheld' : 'dismissed';
-  d.verdict = { ...v, officer: e.author, at: e.at };
-  if (!v.upheld) { ratings.bump(d.by, 'honesty', -0.5, 'dispute dismissed'); return ''; }
+  d.verdict = { ...v, officer: officers[0], officers, at: atIso };
+  const jury = !!officerRules(ctx.R);
+  if (!v.upheld) { if (d.by !== 'ledger') ratings.bump(d.by, 'honesty', -0.5, 'dispute dismissed'); if (jury) for (const o of officers) ratings.bump(o, 'disputes', 1, 'resolved a dispute'); return; }
   const about = ctx.byHash.get(d.about);
   const accused = about?.author;
   if (accused) ratings.bump(accused, d.claim === 'violence' ? 'aggression' : 'honesty', d.claim === 'violence' ? 1 : -3, `dispute upheld: ${d.claim}`);
-  ratings.bump(e.author, 'disputes', 1, 'resolved a dispute');
-  const at = ms(e.at);
+  for (const o of officers) ratings.bump(o, 'disputes', 1, 'resolved a dispute');
+  const at = ms(atIso);
+
   if (v.action === 'revoke_good') {
     const h = S.holdings.get(d.about);
     if (h && h.gsp === 'good' && !h.revoked) {
-      h.revoked = e.at;
+      h.revoked = atIso;
       if (h.minted) { const value = marketOf(ctx, h.def).value * outstanding(h); burnFromPools(ctx, value, h.region); S.totals.goods_burned += value; }
       for (const a of h.attests) ratings.bump(a, 'honesty', -2, 'attested a fake Good');
       h.owners.clear();
@@ -2422,7 +2622,7 @@ function applyResolve(ctx, e) {
     if (p?.start_paid) {
       const got = burn(ctx, p.id, Math.min(p.start_amount || 0, balanceOf(S, p.id)));
       S.totals.start_packs -= got;
-      p.left = e.at; p.sybil = true;
+      p.left = atIso; p.sybil = true;
       for (const v2 of p.vouchers) ratings.bump(v2, 'honesty', -3, 'vouched for a fake person');
     }
   } else if (v.action === 'refund' && Number.isInteger(v.amount) && v.amount > 0 && accused) {

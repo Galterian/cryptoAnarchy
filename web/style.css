@@ -299,6 +299,9 @@ ol.steps17 li { margin: .1em 0; }
 dialog.actdlg { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
 dialog.actdlg #actPanel { margin: 6px 0 0; }
 #extStock { margin: 4px 0 2px; }
+.chip.me { outline: 1px solid #3987e5; }
+.jwait { margin: 0 0 8px; padding: 6px 8px; border-left: 3px solid #d95926; background: rgba(217, 89, 38, .08); }
+.jform { margin-top: 6px; gap: 6px; flex-wrap: wrap; }
 #extStock .xs { margin: 2px 0; }
 #extStock .wtag { cursor: pointer; }
 #extStock details summary { cursor: pointer; }
@@ -738,3 +741,58 @@ button.xbtn .b-ic { opacity: 1; }
 .scrollx { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .gd { font-size: 10.5px; line-height: 1.25; opacity: .6; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42ch; }
 .gd .gdsep { opacity: .7; padding: 0 2px; }
+.offform { border: 1px solid var(--line, #ccc); border-radius: 6px; padding: 8px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.offnote { padding: 3px 0; border-bottom: 1px dotted var(--line, #ddd); }
+/* Officers & mandates: compact cards, an icon per role (user 2026-12-16) */
+#officers { --oc: var(--accent); }
+#officers .gen { --oc: var(--gold); } #officers .dis { --oc: var(--accent); } #officers .dst { --oc: var(--serious); }
+#officers .mil { --oc: var(--critical); } #officers .stk { --oc: var(--good); } #officers .inb { --oc: var(--warning); }
+.offsec { margin: 10px 0 4px; }
+.offhead { display: flex; align-items: center; gap: 8px; padding: 3px 0 5px; border-bottom: 1px solid color-mix(in srgb, var(--oc) 35%, var(--line)); margin-bottom: 6px; min-width: 0; }
+.offhead .oico { width: 24px; height: 24px; display: inline-grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--oc) 22%, transparent); font-size: 13px; flex: none; }
+.offhead .ocount { background: color-mix(in srgb, var(--oc) 30%, transparent); color: var(--ink, #fff); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 700; }
+.offhead .onote { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ogrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.ocard { border: 1px solid var(--line); border-left: 3px solid var(--oc); border-radius: 8px; padding: 7px 9px; background: linear-gradient(135deg, color-mix(in srgb, var(--oc) 9%, var(--surface)), var(--surface)); display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ocard.off { opacity: .55; }
+.ocard.low { box-shadow: 0 0 0 1px var(--critical) inset; }
+.otop { display: flex; align-items: flex-start; gap: 8px; }
+.oav { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 50%; font-size: 15px; background: color-mix(in srgb, var(--oc) 25%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--oc) 60%, transparent); }
+.oname { flex: 1; min-width: 0; line-height: 1.25; }
+.ometa { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+.oact { display: flex; gap: 4px; flex: none; }
+.ib { padding: 2px 6px; min-width: 28px; font-size: 14px; line-height: 1.2; border-radius: 999px; }
+.omand { font-size: 12px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ofb { display: flex; align-items: center; gap: 7px; font-size: 12px; flex-wrap: wrap; cursor: help; }
+.ometer { position: relative; width: 70px; height: 6px; border-radius: 3px; background: var(--surface-2); flex: none; }
+.ometer > i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--critical), var(--warning) 50%, var(--good)); background-size: 70px 100%; }
+.ometer > b { position: absolute; top: -2px; width: 1px; height: 10px; background: var(--ink-2); }
+.ostars { color: var(--gold); letter-spacing: -1px; font-size: 12px; } .ostars i { font-style: normal; opacity: .35; }
+.oempty { padding: 4px 8px; border: 1px dashed var(--line); border-radius: 6px; }
+.ochips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ochip { border: 1px solid var(--line); border-left: 3px solid var(--oc); border-radius: 999px; padding: 2px 10px; font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
+.offnote { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-bottom: 1px dotted var(--line); }
+.offnote > div { flex: 1; min-width: 0; }
+.offnote .oico { font-size: 15px; }
+.orecall { border: 1px solid var(--critical); background: color-mix(in srgb, var(--critical) 14%, transparent); border-radius: 6px; padding: 5px 9px; font-size: 12.5px; margin: 4px 0; }
+.ohow, .osent { margin: 4px 0; }
+.offform { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.offhead > b { white-space: nowrap; }
+/* capacity: the shortage votes under Infrastructure / Industry, the monthly reserve bars (user 2026-12-16) */
+.capvotes:empty { display: none; }
+.capvotes { border: 1px solid color-mix(in srgb, var(--critical) 45%, var(--line)); border-radius: 8px; padding: 6px 9px; margin: 6px 0; background: color-mix(in srgb, var(--critical) 7%, var(--surface)); }
+.capvh { margin-bottom: 4px; }
+.capv { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; border-top: 1px dotted var(--line); font-size: 13px; }
+.capv:not(.open) { opacity: .7; }
+.capv .capt { font-weight: 600; }
+.resv { position: relative; display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--surface-2); vertical-align: middle; margin-right: 4px; }
+.resv > i { display: block; height: 100%; border-radius: 3px; background: var(--good); }
+.resv.low > i { background: var(--critical); }
+.resv > b { position: absolute; top: -2px; width: 1px; height: 10px; background: var(--ink-2); }
+.provfold { margin: 6px 0; }
+/* the three toggles over Infrastructure / Industry: shortage votes, Provisioned, groups & directions (user 2026-12-16) */
+.dirtoggles { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.dtog { border-radius: 999px; padding: 3px 12px; font-size: 13px; opacity: .6; display: inline-flex; gap: 6px; align-items: center; }
+.dtog.on { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.dtog .ocount { background: var(--surface-2); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 700; }
+.provfold .prio { white-space: nowrap; }
