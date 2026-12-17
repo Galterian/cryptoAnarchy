@@ -146,7 +146,7 @@ const wxs = `<?xml version="1.0" encoding="utf-8"?>
     </ComponentGroup>
     <Component Id="MenuShortcuts" Directory="MenuDir" Guid="{6B1F3C1E-5A0D-4C7B-9E2F-CA0A7E5D1A02}">
       ${shortcut('StartMenu', 'cryptoAnarchy', 'Start the cryptoAnarchy node and open it in the browser', start)}
-      ${shortcut('RadAuth', 'cryptoAnarchy - Radicle identity', 'Make your own Radicle identity (rad auth) and start the Radicle node', { Target: '[System64Folder]cmd.exe', Arguments: '/k ""[INSTALLFOLDER]radicle\\rad.exe" auth && "[INSTALLFOLDER]radicle\\rad.exe" node start"', WorkingDirectory: 'INSTALLFOLDER', Icon: 'ca.ico' })}
+      ${shortcut('RadAuth', 'cryptoAnarchy - Radicle identity', 'Make your own Radicle identity (rad auth) and start the Radicle node', { ...start, Arguments: '"[INSTALLFOLDER]app\\desktop-entry.mjs" --rad-setup', Show: 'normal' })}
       <RemoveFolder Id="RemoveMenuDir" On="uninstall" />
       <RegistryValue Root="HKCU" Key="Software\\cryptoAnarchy" Name="menu" Type="integer" Value="1" KeyPath="yes" />
     </Component>
@@ -155,11 +155,26 @@ const wxs = `<?xml version="1.0" encoding="utf-8"?>
       <RegistryValue Root="HKCU" Key="Software\\cryptoAnarchy" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
     </Component>
     <StandardDirectory Id="DesktopFolder" />
+    <!-- user 2026-12-17: "add the rad to PATH env" (the user's PATH; removed again on uninstall) -->
+    <Component Id="RadPath" Directory="INSTALLFOLDER" Guid="{6B1F3C1E-5A0D-4C7B-9E2F-CA0A7E5D1A04}">
+      <Environment Id="RadOnPath" Name="PATH" Value="[INSTALLFOLDER]radicle" Part="last" Action="set" System="no" Permanent="no" />
+      <RegistryValue Root="HKCU" Key="Software\\cryptoAnarchy" Name="path" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- user 2026-12-17: "once gathering the requirements is finished it does nothing": with no WixUI dialogs the
+         install is silent, so it ends by starting cryptoAnarchy (the browser opens). Through explorer.exe and the
+         Start menu shortcut: the node then runs in the person's own shell, not in msiexec's environment.
+         Not on uninstall, not on a silent install (/qn: UILevel 2). -->
+    <CustomAction Id="LaunchApp" Directory="INSTALLFOLDER" ExeCommand="${x('"[WindowsFolder]explorer.exe" "[MenuDir]cryptoAnarchy.lnk"')}" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="LaunchApp" After="InstallFinalize" Condition="${x('NOT (REMOVE~="ALL") AND UILevel > 2')}" />
+    </InstallExecuteSequence>
 
     <Feature Id="Main" Title="cryptoAnarchy">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="MenuShortcuts" />
       <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="RadPath" />
     </Feature>
   </Package>
 </Wix>
