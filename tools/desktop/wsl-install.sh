@@ -95,12 +95,22 @@ if [ "$RADICLE" = 1 ]; then
     curl -sSfL https://radicle.dev/install | sh -s -- --version="$RAD_VERSION"
   fi
   rad --version
-  if ! rad self --nid >/dev/null 2>&1; then
+  # rad and radicle-node in every new terminal too (the installer does not always add them)
+  grep -qs '.radicle/bin' "$HOME/.bashrc" || { printf '\n# Radicle (cryptoAnarchy wsl-install.sh)\nexport PATH="$HOME/.radicle/bin:$PATH"\n' >> "$HOME/.bashrc"; echo "added ~/.radicle/bin to PATH in ~/.bashrc"; }
+  if ! rad self --did >/dev/null 2>&1; then
     echo "no Radicle identity yet: rad auth makes your own (an alias and a passphrase; the key stays in ~/.radicle)"
     rad auth </dev/tty
   fi
-  echo "identity $(rad self --alias) · node $(rad self --nid)"
-  rad node status >/dev/null 2>&1 || { rad node start; sleep 3; }
+  echo "identity $(rad self --alias) · node $(rad self --did | sed 's/^did:key://')"
+  # `rad node status` exits 0 for a stopped node too: --only nid answers only while it runs. Starting it asks for
+  # the passphrase (from the terminal: this script may come through a pipe)
+  if ! rad node status --only nid >/dev/null 2>&1; then
+    echo "starting your Radicle node (your passphrase, if it asks)"
+    rad node start </dev/tty
+    for _ in $(seq 1 30); do rad node status --only nid >/dev/null 2>&1 && break; sleep 1; done
+  fi
+  rad node status --only nid >/dev/null 2>&1 || { echo "!! the Radicle node did not start: rad node start, then run this again (rad node logs shows why)" >&2; exit 1; }
+  echo "node running"
   rad node connect "$SEED_NID@$SEED_ADDR" >/dev/null 2>&1 || echo "(the seed did not answer now: the clones retry through it)"
 else say "3/7 Radicle: skipped (--no-radicle)"; fi
 

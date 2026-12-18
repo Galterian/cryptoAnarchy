@@ -77,12 +77,17 @@ echo "git $(git --version | cut -d' ' -f3) · node $(node -v) · $([ "$RADICLE" 
 # ---- 2. Radicle: my identity and my node
 if [ "$RADICLE" = 1 ]; then
 say "2/6 your Radicle identity and node"
-if ! rad self --nid >/dev/null 2>&1; then
+if ! rad self --did >/dev/null 2>&1; then
   echo "no Radicle identity yet: rad auth makes one (pick an alias and a passphrase)"
-  rad auth
+  rad auth </dev/tty
 fi
-echo "identity $(rad self --alias) · node $(rad self --nid)"
-if ! rad node status >/dev/null 2>&1; then echo "starting the Radicle node"; rad node start; sleep 3; fi
+echo "identity $(rad self --alias) · node $(rad self --did | sed 's/^did:key://')"
+# `rad node status` exits 0 for a stopped node too: --only nid answers only while it runs
+if ! rad node status --only nid >/dev/null 2>&1; then
+  echo "starting the Radicle node (your passphrase, if it asks)"; rad node start </dev/tty
+  for _ in $(seq 1 30); do rad node status --only nid >/dev/null 2>&1 && break; sleep 1; done
+fi
+rad node status --only nid >/dev/null 2>&1 || { echo "!! the Radicle node did not start: rad node start, then run this again" >&2; exit 1; }
 rad node connect "$SEED_NID@$SEED_ADDR" >/dev/null 2>&1 || echo "(the seed did not answer now: the clones retry through it)"
 
 # ---- 3. the full clones

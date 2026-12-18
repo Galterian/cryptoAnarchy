@@ -115,6 +115,8 @@ and has no default host.
 7. **Clients:** set the environment from [Client settings](#client-settings), and add
    `<nid>@<host>:8776` to `preferredSeeds` / `node.connect`.
 
+**Everything (2026-12-19):** `bash infra/oci/install-oci.sh` with no host first creates the VM with terraform. It installs the Terraform CLI if missing, makes `terraform/keys/oci_seeder` and writes `terraform.tfvars` from `~/.oci/config` (the user's API key). On "Out of host capacity" it tries the region's next availability domain (`ad_index`, kept in tfvars; `--tf-rounds N`). It then goes on as below, with `--upstream` defaulting to the current seed.
+
 **One line (2026-12-18):** `bash infra/oci/install-oci.sh ubuntu@<ip> [--key …]` runs `new-seed.sh` with the 8 RIDs of `tools/publish/rids.json`. It installs the 1.7B **and** the 8B, and stops before installing anything if the VM has under 20 GB, unless you pass `--no-big`. Then `demo-setup.sh` serves the demo read-only at `https://demo.<ip-dashed>.sslip.io`. That copy has no `key_seed`, and Caddy refuses the write routes. Pass `--dry-run` to see the plan first.
 
 All in one go:

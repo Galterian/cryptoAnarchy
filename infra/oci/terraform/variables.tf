@@ -56,3 +56,9 @@ variable "display_name" {
   default     = "cryptoanarchy-peer"
   description = "VM display name shown in the OCI console."
 }
+
+variable "ad_index" {
+  type        = number
+  default     = 0
+  description = "Which availability domain of the region (0 = the first). Free A1 is often out of capacity in one: try the next."
+}

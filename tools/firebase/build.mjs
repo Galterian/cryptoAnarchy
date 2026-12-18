@@ -395,13 +395,42 @@ const installPage = page('cryptoAnarchy — install', `    <h1 class="page-title
     <p>Already have the repos? <code>bash ~/crypto-anarchy/cryptoAnarchy/tools/desktop/wsl-install.sh</code> does the same from the clone.</p>
 
     <h2>An always-online peer: a new OCI VM</h2>
+    <p>Three steps: the OCI sign-up, the prerequisites (once), then the install script — it makes the VM (terraform) and installs everything on it (ssh).</p>
+    <h3>1. The OCI sign-up: an Oracle Cloud Always Free account</h3>
     <ol>
-      <li>A VM with a public IP: Ubuntu 22.04 / 24.04, <b>A1.Flex 4 OCPU / 24 GB</b> (the 8B needs ≥ 20 GB), ingress open on 22, 80, 443, 8776 and 4001,
-        your ssh key on it. Or let terraform make it: fill <code>infra/oci/terraform/terraform.tfvars</code> and add <code>--terraform</code>.</li>
-      <li>From your desktop (the WSL install above), in <code>~/crypto-anarchy/cryptoAnarchy</code>:
-        <pre><code>bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code></pre>
-        Everything goes over ssh; <code>--dry-run</code> shows the plan first.</li>
+      <li>Sign up at <a href="https://signup.oraclecloud.com/"><b>signup.oraclecloud.com</b></a> (the Always Free tier). One account per person;
+        a card in your own name is checked (nothing is charged on Always Free).</li>
+      <li><b>Pick the home region with care</b> — it cannot be changed later, and the free Ampere VM (A1) is only free there.
+        Close to you, e.g. <i>Germany Central (Frankfurt)</i> = <code>eu-frankfurt-1</code>.</li>
+      <li>Wait for the mail “Your account is ready” (minutes up to a day), then sign in at <a href="https://cloud.oracle.com">cloud.oracle.com</a>.</li>
     </ol>
+    <h3>2. The prerequisites</h3>
+    <ol>
+      <li>Your desktop with the repos: the WSL install above (<code>~/crypto-anarchy/cryptoAnarchy</code>, Node 22).</li>
+    </ol>
+    <p><b>The API key</b> (so the script may create the VM in your account):</p>
+    <ol>
+      <li>In the console: the <b>profile icon</b> (top right) → <b>My profile</b> → <b>API keys</b> (left, under Resources) → <b>Add API key</b>.</li>
+      <li>Choose <b>Generate API key pair</b> → <b>Download private key</b>. In your WSL Ubuntu save it as <code>~/.oci/oci_api_key.pem</code>:
+        <pre><code>mkdir -p ~/.oci && cp "/mnt/c/Users/&lt;you&gt;/Downloads/&lt;the-downloaded&gt;.pem" ~/.oci/oci_api_key.pem && chmod 600 ~/.oci/oci_api_key.pem</code></pre></li>
+      <li>Click <b>Add</b>. The console shows a <b>Configuration file preview</b> (user, fingerprint, tenancy, region, key_file): copy it into
+        <code>~/.oci/config</code> (<code>nano ~/.oci/config</code>, paste) and change its last line to <code>key_file=~/.oci/oci_api_key.pem</code>.</li>
+    </ol>
+    <p class="muted">The key is yours: it stays in <code>~/.oci</code> on your machine; the script only reads the tenancy and the region from the config and hands the key to terraform.</p>
+    <h3>3. The install script: <code>install-oci.sh</code></h3>
+    <ol>
+      <li>From your desktop (the WSL install above), in <code>~/crypto-anarchy/cryptoAnarchy</code>:
+        <pre><code>bash infra/oci/install-oci.sh</code></pre></li>
+      <li>It installs the Terraform CLI (asks for your password), makes the VM's ssh key <code>infra/oci/terraform/keys/oci_seeder</code>
+        (keep it: it is how you reach the VM), and creates the VM: <b>A1.Flex 4 OCPU / 24 GB</b> (all of the free Ampere share; the 8B needs ≥ 20 GB),
+        Ubuntu 22.04, 50 GB, its own network with 22, 80, 443, 8776 and 4001 open.</li>
+      <li>“Out of host capacity” is common for the free A1: it tries the region's other availability domains; still full — run it again later, or
+        <code>--tf-rounds 12</code> keeps trying for two hours.</li>
+      <li>Then, over ssh, everything below (about 30–40 min, most of it the two models' download), the eight repos fetched first from the current seed.
+        Run it again any time: it keeps the same VM and updates the code, the demo and the services.</li>
+    </ol>
+    <p>Made the VM yourself in the console (same shape, a public IP, those ports open in its subnet's security list, your ssh key)? Then:
+      <code>bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code>. <code>--dry-run</code> shows the plan first.</p>
     <table class="ca-table">
       <thead><tr><th>on the VM</th><th>where</th></tr></thead>
       <tbody>
@@ -415,7 +444,7 @@ const installPage = page('cryptoAnarchy — install', `    <h1 class="page-title
       </tbody>
     </table>
     <p>At the end it prints the client settings: point a desktop or a phone to the new peer with <code>CA_OCI_HOST=&lt;host&gt;</code>.
-      Options: <code>--no-big</code> (a smaller VM: only the 1.7B), <code>--no-demo</code>, <code>--hostname</code>, <code>--upstream &lt;nid@host:port&gt;</code>.
+      Options: <code>--no-big</code> (a smaller VM: only the 1.7B), <code>--no-demo</code>, <code>--region</code>, <code>--hostname</code>, <code>--upstream &lt;nid@host:port&gt;|none</code>. To remove the VM again: <code>bash infra/oci/terraform/deploy.sh destroy</code>.
       The details: <a href="${explorer(RIDS.cryptoAnarchy)}">infra/oci/README.md</a> in the cryptoAnarchy repo.</p>`);
 
 fs.rmSync(OUT, { recursive: true, force: true });

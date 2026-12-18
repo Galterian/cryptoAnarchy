@@ -27,7 +27,8 @@ data "oci_core_images" "ubuntu_arm" {
 }
 
 locals {
-  ad_name     = data.oci_identity_availability_domains.ads.availability_domains[0].name
+  # the availability domain: ad_index (install-oci.sh tries the next one on "Out of host capacity")
+  ad_name     = data.oci_identity_availability_domains.ads.availability_domains[min(var.ad_index, length(data.oci_identity_availability_domains.ads.availability_domains) - 1)].name
   image_id    = data.oci_core_images.ubuntu_arm.images[0].id
   # minimal: firewall + packages; seed-provision.sh (new-seed.sh) does the rest over ssh
   cloud_init  = templatefile("${path.module}/cloud-init.yaml", {
@@ -155,6 +156,11 @@ resource "oci_core_instance" "seeder" {
 }
 
 # ----- outputs -----
+output "availability_domains" {
+  value       = length(data.oci_identity_availability_domains.ads.availability_domains)
+  description = "How many availability domains the region has (ad_index 0 .. this - 1)."
+}
+
 output "public_ip" {
   value       = oci_core_instance.seeder.public_ip
   description = "Public IP of the seeder VM. The always-online cryptoAnarchy peer."
