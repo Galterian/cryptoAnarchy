@@ -843,6 +843,7 @@ async function drawPoolStock() {
   const part = (k, title, note) => `<details class="ringfold" ${r[k].length ? 'open' : ''}><summary><b>${title}</b> <span class="muted small">${r[k].length} kinds · ${note}</span></summary>${table([
     { h: 'item', f: x => `${esc(x.name)} <span class="muted small">${esc(x.group || '')}</span>` },
     { h: 'in the pool', n: 1, f: x => `${x.units} <span class="muted small">${esc(x.unit || '')}</span>` },
+    { h: 'next month', n: 1, s: x => x.next_month ?? -1, f: x => `<b class="mono">${x.next_month ?? '—'}</b>${x.plan_factor != null && x.plan_factor !== 1 ? ` <span class="small ${x.plan_factor > 1 ? 'ok' : 'warn'}" title="${x.units} × ${x.plan_factor}: its priority ÷ the others' mean ${x.plan_mean}">×${x.plan_factor}</span>` : ''}` },
     { h: 'each', n: 1, s: x => x.value || 0, f: x => glb(x.value) },
     { h: 'priority', s: x => x.rank ?? 1e9, f: x => (x.marker ? `<span class="flag ${MARK[x.marker] || ''}">${x.marker}</span>${x.short ? ` <span class="small">${x.short} short</span>` : ''}` : '<span class="muted small">—</span>') + (k === 'obligation' && x.factor !== 1 ? ` <span class="flag ${x.factor > 1 ? 'red' : 'open'}">gL ×${x.factor}</span>` : '') },
   ], r[k], `nothing provisioned yet`, { key: `ps-${k}`, searchMin: 8 })}</details>`;
@@ -1672,7 +1673,7 @@ const ACTS = {
     fields: () => [['kind', 'kind', `select:pool_spend,project_funding,rule_change,officer_election,officer_recall,militia_mandate,capacity_increase,${isBarter() ? 'monthly_package,' : ''}text`], ['def', 'capacity_increase: the item short of capacity', 'def?'], ['title', 'title', 'text'],
       ...(isBarter() ? [['items', 'monthly_package: each member gets', 'wants'], ['owes', 'monthly_package: each member owes (infrastructure participation)', 'wants']] : []),
       ...(isBarter() ? [['holding', 'pool voucher', 'pick:pool_holdings?', '', '—'], ['units', 'units', 'int?']] : [['amount', 'amount (gL)', 'gl?']]),
-      ['to', 'to', 'pick:fund_targets?', '', '—'], ['role', 'role', 'select:,dispute_officer,district_officer'], ['person', 'person', 'pick:persons?', '', '—'], ['days', 'days (militia 1..30 · officer term 30..365, default 180)', 'int?'], ['mandate', 'officer_election: the mandate (what the officer is for; empty = the role’s from the rules)', 'text'],
+      ['to', 'to', 'pick:fund_targets?', '', '—'], ['role', 'role', `select:,${(S.offKinds || ['dispute_officer', 'district_officer']).join(',')}`], ['person', 'person', 'pick:persons?', '', '—'], ['days', 'days (militia 1..30 · officer term 30..365, default 180)', 'int?'], ['mandate', 'officer_election: the mandate (what the officer is for; empty = the role’s from the rules)', 'text'],
       ['path', 'rule_change: rule', 'pick:rule_paths?', '', '—'], ['value', 'rule_change: value (number)', 'text'], ['vote_days', 'voting days', 'int', 14], ['text', 'text', 'textarea']],
     body: f => Object.fromEntries(Object.entries({ kind: f.kind, title: f.title, amount: f.amount, holding: f.holding, units: f.units, to: f.to, role: f.role, person: f.person, days: f.days, mandate: f.kind === 'officer_election' ? f.mandate : undefined, def: f.kind === 'capacity_increase' ? f.def : undefined,
       path: f.path, value: f.value === '' || f.value === undefined ? undefined : (f.value === 'true' ? true : f.value === 'false' ? false : Number(f.value)), vote_days: f.vote_days, text: f.text,
@@ -4009,6 +4010,25 @@ function applyDirView(id) {
   for (const [k, part] of Object.entries(DIR_VIEW_PARTS)) $(`#${id}${part}`)?.classList.toggle('hidden', !v[k]);
   $$(`#${id}Toggles .dtog`).forEach(b => { const on = v[b.dataset.dtog.split('|')[1]]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
 }
+// a Provisioned row's group / direction → that direction in Groups & directions, expanded, the item's row lit up
+// (user 2026-12-18: "redirect you to the Groups & directions tab item expanded")
+onData('dirgo', b => {
+  const [id, gkey, dkey, name] = b.dataset.dirgo.split('|'), box = $(`#${id}Dirs`);
+  const v = dirView(id);
+  if (!v.tree) { v.tree = true; try { localStorage.setItem(`ca.dirview.${id}`, JSON.stringify(v)); } catch { /* no storage */ } applyDirView(id); }
+  const find = $(`#${id}Find`);
+  if (find?.value) { find.value = ''; find.oninput?.(); }
+  const g = [...$$('details.dirgroup', box)].find(x => x.dataset.key === gkey);
+  if (!g) return;
+  g.open = true; S.dirShut.delete(gkey);
+  const d = dkey ? [...$$('details.dirdir', g)].find(x => x.dataset.key === dkey) : null;
+  if (d) { d.open = true; S.dirOpen.add(dkey); }
+  const scope = d || g;
+  let tr = [...$$('tbody tr', scope)].find(r => r.cells[0]?.textContent.trim().includes(name));
+  if (!tr) { $('tr.tmore', scope)?.click(); tr = [...$$('tbody tr', scope)].find(r => r.cells[0]?.textContent.trim().includes(name)); }
+  (tr || scope).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (tr) { tr.classList.remove('rowlit'); void tr.offsetWidth; tr.classList.add('rowlit'); }
+});
 onData('dtog', b => {
   const [id, k] = b.dataset.dtog.split('|'), v = dirView(id);
   v[k] = !v[k];
@@ -4031,19 +4051,25 @@ async function drawDirections(repo) {
     ...(d.machines || []).map(x => ({ ...x, k: 'machine', icon: dirIcon(x, 'machine') })),
     ...(d.generic || []).map(x => ({ ...x, k: `${x.kind} · generic`, icon: dirIcon(x, x.kind) })),
     ...(d.gsps || []).map(x => ({ ...x, k: `${x.kind || 'mixed'} · GSP`, icon: dirIcon(x, x.kind) })),
-  ].map(x => ({ ...x, place: g ? placeOf(g, d) : 'not placed yet' }));
+  ].map(x => ({ ...x, place: g ? placeOf(g, d) : 'not placed yet', gkey: g ? g.target : `unplaced:${id}`, dkey: g ? d.target : null }))
+    .map((x, i) => ({ x, i })).sort((a, b) => (b.x.capacity != null) - (a.x.capacity != null) || a.i - b.i).map(o => o.x);   // the ones with vouchers first
   const nameCell = (x) => { const known = x.repo && x.id && !String(x.target).startsWith('gen:');
     const nm = known && (x.kind === 'good' || x.kind === 'service') && !STATIC ? `<a class="trace" data-dirmake="${esc(x.kind)}|${esc(x.id)}" title="make it / offer it (New GSP)">${esc(x.name)}</a>`
       : known && (x.kind === 'industry' || x.kind === 'obligation') && !STATIC ? `<a class="trace" data-dirprov="${esc(x.repo)}/${esc(x.id)}" title="${x.kind === 'obligation' ? 'do the work' : 'provide it'}: register its vouchers">${esc(x.name)}</a>` : esc(x.name);
     return `${dic(x.icon)}${nm}${x.ledger ? ' <span class="muted small" title="defined in the ledger">✦</span>' : ''}${x.gsp_phase ? ` <span class="flag ${PHASE_FLAG[x.gsp_phase] || ''}">${esc(x.gsp_phase)}</span>` : ''}${x.prio?.shortage ? ' <span class="flag red" title="a passed shortage vote: P1">🔺 shortage</span>' : ''}`; };
+  // next month's capacity: this month's (left + used) × its priority ÷ the mean of the others' (user 2026-12-18)
+  const planCell = (x) => { if (x.plan == null) return '<span class="muted small">—</span>';
+    const f = x.plan_factor ?? 1, cls = f > 1 ? 'ok' : f < 1 ? 'warn' : 'muted';
+    return `<b class="mono">${x.plan}</b> <span class="small ${cls}" title="${x.capacity + x.used} this month × ${f}${x.plan_mean != null ? ` (its priority ÷ the others' mean ${x.plan_mean})` : ' (no priority to compare)'}">×${f}</span>`; };
   const cols = (withPlace) => [
     { h: 'item', s: x => x.name, f: nameCell },
-    ...(withPlace ? [{ h: 'group / direction', s: x => x.place, f: x => `<span class="muted small">${esc(x.place)}</span>` }] : []),
+    ...(withPlace ? [{ h: 'group / direction', s: x => x.place, f: x => `<a class="trace small" data-dirgo="${esc(id)}|${esc(x.gkey)}|${esc(x.dkey || '')}|${esc(x.name)}" title="open it in Groups & directions">${esc(x.place)}</a>` }] : []),
     { h: 'kind', s: x => x.k, f: x => `<span class="chip">${dic(DIR_KIND_IC[x.k.split(' ')[0]] || '•')}${esc(x.k)}</span>` },
     { h: 'value', n: 1, s: x => x.value ?? -1, f: x => (x.value ? glb(x.value) : '<span class="muted small">—</span>') },
     { h: 'capacity', n: 1, s: x => x.capacity ?? -1, f: x => (x.capacity == null ? '<span class="muted small">—</span>' : `<b class="mono">${x.capacity}</b>${x.unit ? ` <span class="muted small">${esc(x.unit)}</span>` : ''}`) },
     { h: `used ${days} d`, n: 1, s: x => x.used ?? -1, f: x => (x.used == null ? '<span class="muted small">—</span>' : `<span class="mono">${x.used}</span>`) },
     { h: 'reserve %', n: 1, s: x => x.reserve_pct ?? 1e9, f: x => resBar(x.reserve_pct) },
+    { h: 'next month', n: 1, s: x => x.plan ?? -1, f: planCell },
     { h: 'priority', s: x => (x.prio?.marker ? Number(x.prio.marker.slice(1)) : 9), f: x => (x.target ? prioHtml(x.target, x.prio || { mine: 0 }) : prioOf(x.prio || {}) || '<span class="muted small">—</span>') },
   ];
   // the find box filters the rows of every table here (and hides the directions with none left)
@@ -4254,6 +4280,19 @@ function renderDisputes(st) {
   return waiting.length;
 }
 
+// an election for an empty office (the ledger opens it, user 2026-12-18): the yes per candidate, the most first
+function candTally(p) {
+  const m = new Map((p.body?.candidates || []).map(c => [c, 0]));
+  for (const v of p.votes || []) if (v.value > 0 && v.candidate) m.set(v.candidate, (m.get(v.candidate) || 0) + v.value);
+  return [...m].sort((a, b) => b[1] - a[1]);
+}
+// its ballot: the suggested (the region's best rated), then any other member of the region (me too: I can stand)
+function candOptions(p) {
+  const sug = p.body?.candidates || [], reg = p.region;
+  const others = (S.choices?.persons || []).filter(x => x.g === 'members' && !sug.includes(x.v) && (reg === 'global' || x.l.includes(` · ${reg}`)));
+  return `<option value="">— who —</option><optgroup label="suggested (the best rated)">${sug.map(c => `<option value="${esc(c)}">${esc(nameOf(c))}${c === S.me.id ? ' (me)' : ''}</option>`).join('')}</optgroup>`
+    + (others.length ? `<optgroup label="another member of ${esc(reg)}">${others.map(x => `<option value="${esc(x.v)}">${esc(x.l)}</option>`).join('')}</optgroup>` : '');
+}
 function renderGovernance(st, props) {
   const G = S.me.rules.governance || {};
   const passPct = G.pass_pct ?? 60, quorum = G.min_votes ?? 10;
@@ -4278,7 +4317,8 @@ function renderGovernance(st, props) {
           ${p.body?.holding && p.body?.units ? `<span class="k">pool vouchers</span><span>${p.body.units} × ${shortHash(p.body.holding)} → ${who(p.body.to)}${p.paid ? ' <span class="ok">handed over</span>' : ''}</span>` : ''}
           ${p.kind === 'rule_change' ? `<span class="k">rule</span><span><code>${esc(p.body?.path)}</code> → ${esc(JSON.stringify(p.body?.value))}</span>` : ''}
           ${p.kind === 'monthly_package' ? `<span class="k">package / person</span><span>${(p.body?.items || []).map(i => `${esc(defName(i.def?.id || i.def))} ×${i.units}${i.obligation ? ' <span class="flag yellow">obligation</span>' : ''}`).join(' · ')}</span>` : ''}
-          ${p.body?.role ? `<span class="k">role</span><span>${esc(p.body.role.replace(/_/g, ' '))} · ${who(p.body.person)}</span>` : ''}
+          ${p.body?.role ? `<span class="k">role</span><span>${p.body.new_role ? `🆕 a new kind: <b>${esc(p.body.new_role)}</b> · ` : ''}${esc(p.body.role.replace(/_/g, ' '))}${p.body.vacancy ? '' : ` · ${who(p.body.person)}`}</span>` : ''}
+          ${p.body?.vacancy ? `<span class="k">candidates</span><span>${candTally(p).map(([c, n]) => `${who(c)} <b class="mono">${n}</b>`).join(' · ') || '—'}${p.elected ? ` · <span class="ok">elected ${who(p.elected)}</span>` : ''} <span class="muted small">— opened by the ledger: no ${esc(p.body.role.replace(/_/g, ' '))} in ${esc(p.region)}; a yes names who, the most yes wins</span></span>` : ''}
           ${p.body?.days ? `<span class="k">${p.kind === 'militia_mandate' ? 'mandate' : 'term'}</span><span>${p.body.days} days</span>` : ''}
           ${p.body?.mandate ? `<span class="k">mandate</span><span>${esc(p.body.mandate)}</span>` : ''}
           ${p.kind === 'capacity_increase' ? `<span class="k">item</span><span>🔺 ${esc(p.body?.name || defName(p.body?.def?.id || p.body?.def || ''))}${p.body?.reserve_pct != null ? ` · <b class="err">${p.body.reserve_pct} %</b> of its monthly reserve (${p.body.capacity} left, ${p.body.used} used in ${p.body.window_days || 30} days)` : ''}${p.body?.auto ? ' — opened by the ledger: if it passes, it is P1' : ''}</span>` : ''}
@@ -4292,6 +4332,7 @@ function renderGovernance(st, props) {
       ${p.status === 'open' && mine ? `<div class="row small ok voted">✓ Already voted with <b class="mono">${mine.value > 0 ? '+' : ''}${mine.value}</b> <span class="muted">· ${day(mine.at)}</span>${mine.comment ? ` — ${esc(mine.comment)}` : ''}</div>`
       : p.status === 'open' ? `<div class="row voteform" data-prop="${esc(p.id)}">
         <label>my vote <input type="range" min="${G.vote_min ?? -6}" max="${G.vote_max ?? 6}" step="1" value="${mine ? mine.value : 3}"> <b class="mono vval">${mine ? mine.value : 3}</b></label>
+        ${p.body?.vacancy ? `<label class="small">for <select class="vcand">${candOptions(p)}</select></label>` : ''}
         <input class="vcomment" placeholder="comment (needed for a minus vote)" size="34" value="${esc(mine?.comment || '')}">
         <button class="small vbtn">${mine ? 'change vote' : 'vote'}</button> <span class="vout small"></span>
         ${p.author === S.me.id ? '<span class="muted small">(your own proposal: you cannot vote on it)</span>' : ''}</div>` : ''}
@@ -4302,9 +4343,10 @@ function renderGovernance(st, props) {
     const r = f.querySelector('input[type=range]'), out = f.querySelector('.vout');
     r.oninput = () => { f.querySelector('.vval').textContent = (r.value > 0 ? '+' : '') + r.value; };
     f.querySelector('.vbtn').onclick = async () => {
-      const value = Number(r.value), comment = f.querySelector('.vcomment').value.trim();
+      const value = Number(r.value), comment = f.querySelector('.vcomment').value.trim(), candidate = f.querySelector('.vcand')?.value || '';
       if (value < 0 && !comment) { out.className = 'vout small err'; out.textContent = 'a minus vote needs a comment'; return; }
-      await submitAct('vote', { proposal: f.dataset.prop, value, ...(comment ? { comment } : {}) }, f.dataset.prop, out);
+      if (value > 0 && f.querySelector('.vcand') && !candidate) { out.className = 'vout small err'; out.textContent = 'a yes names who: pick the candidate'; return; }
+      await submitAct('vote', { proposal: f.dataset.prop, value, ...(value > 0 && candidate ? { candidate } : {}), ...(comment ? { comment } : {}) }, f.dataset.prop, out);
     };
   }
 
@@ -4351,17 +4393,51 @@ function renderGovernance(st, props) {
   const toMe = notes.filter(n => n.to === S.me.id).reverse(), fromMe = notes.filter(n => n.from === S.me.id).reverse();
   const noteRow = (n, mine) => `<div class="offnote"><span class="oico">${mine ? '📤' : '📥'}</span><div><div class="small">${mine ? `to <b>${esc(n.to_name)}</b>` : `from <b>${esc(n.from_name)}</b>`} <span class="chip">${ROLE[n.officer]?.icon || (n.officer === 'genesis_officer' ? '🌱' : '👮')} ${esc(String(n.officer).replace(/_/g, ' '))}</span>${n.about ? ` <span class="chip">🏷️ ${esc(n.about_name || n.about.slice(0, 12))}</span>` : ''} <span class="muted">${day(n.at)}</span></div><div>${esc(n.text)}</div></div>${mine ? '' : `<button class="ib" data-offreply="${esc(n.from)}" title="reply">↩️</button>`}</div>`;
   const recallOpen = props.filter(p => p.kind === 'officer_recall' && p.status === 'open' && p.body?.auto);
+  // every kind of elected officer (the built-in ones, then the members' own); an empty office: the ledger's open election
+  // for it in my region (user 2026-12-18: "when no officer is ellected start a vote"), with its candidates and a vote
+  const kinds = Array.isArray(st.officer_roles) && st.officer_roles.length ? st.officer_roles : [{ role: 'dispute_officer' }, { role: 'district_officer' }];
+  const VAC = S.me.rules.governance?.officers?.vacancy || {};
+  S.offKinds = kinds.map(k => k.role);   // the New proposal form's officer roles
+  const roleMeta = (k) => ROLE[k.role] || { icon: '👮', cls: 'cus', title: `${k.name || k.role.replace(/_/g, ' ')}s`, note: `${k.mandate || ''} — a kind the members made${k.region && k.region !== 'global' ? ` in ${regionName(k.region)}` : ''}; elected, recallable` };
+  const myReg = S.me.wallet?.region || 'global';
+  const vacOf = (role) => props.filter(p => p.kind === 'officer_election' && p.body?.vacancy && p.status === 'open' && p.body.role === role && (p.region === myReg || myReg === 'global'));
+  const lastVac = (role) => props.filter(p => p.kind === 'officer_election' && p.body?.vacancy && p.status !== 'open' && p.body.role === role && p.region === myReg).sort((a, b) => (a.closes_at < b.closes_at ? 1 : -1))[0] || null;
+  const vacCard = (p) => { const mine = (p.votes || []).find(v => v.who === S.me.id), t = candTally(p);
+    return `<div class="ovac"><span class="oico">🗳️</span><div><b>${esc(p.body.title)}</b> <span class="muted small">· ${(p.votes || []).length} vote${(p.votes || []).length === 1 ? '' : 's'} · closes ${day(p.closes_at)}</span>
+      <div class="small">${t.map(([c, n], i) => `<span class="ochip">${i === 0 && n > 0 ? '🥇' : '👤'} ${who(c)} <b class="mono">${n}</b></span>`).join(' ')}</div></div>
+      ${mine ? `<span class="ok small">✓ voted${mine.candidate ? ` for ${esc(nameOf(mine.candidate))}` : ''}</span>` : `<button class="small" data-goprop="${esc(p.id)}">🗳️ vote</button>`}</div>`; };
   $('#officers').innerHTML = `<div id="offForm" class="offform hidden"></div>`
     + (recallOpen.length ? `<div class="orecall">🗳️ ${recallOpen.map(p => `<a href="#governance" data-goprop="${esc(p.id)}">${esc(nameOf(p.body.person))}: ${esc(p.body.title)}</a>`).join(' · ')}</div>` : '')
     + (toMe.length ? `<div class="offsec inb">${head({ icon: '📥', cls: 'inb', title: 'Messages to me as an officer', note: 'activity members asked me to attend' }, toMe.length)}${toMe.map(n => noteRow(n, false)).join('')}</div>` : '')
     + (fromMe.length ? `<details class="small osent"><summary class="muted">📤 ${fromMe.length} message${fromMe.length === 1 ? '' : 's'} I sent to officers</summary>${fromMe.map(n => noteRow(n, true)).join('')}</details>` : '')
     + `<details class="small ohow"><summary class="muted">ℹ️ how feedback works</summary>1..5 ⭐ per term (again = changed), shown as % with a ${FB.prior_stars ?? 3}★ prior · at ${FB.min_raters ?? 3}+ ratings under ${FB.recall_below_pct ?? 50} % the ledger itself opens a ${FB.vote_days ?? 14}-day 🗳️ recall vote — if it passes, the region elects a new officer · genesis officers are not voted out: they go when the region elects its own.</details>`
     + group(ROLE.genesis, genesisOff.map(p => ({ person: p, region: 'global', genesis: true })), 'none')
-    + group(ROLE.dispute_officer, offList.filter(o => o.role === 'dispute_officer'), 'none elected — ＋ New proposal: officer_election, role dispute_officer')
-    + group(ROLE.district_officer, offList.filter(o => o.role === 'district_officer'), 'none elected — ＋ New proposal: officer_election, role district_officer')
+    + kinds.map(k => { const r = roleMeta(k), vac = vacOf(k.role);
+      return `<div class="offsec ${r.cls}">${head(r, offList.filter(o => o.role === k.role).length)}${vac.length ? vac.map(vacCard).join('') : ''}${offList.some(o => o.role === k.role) ? `<div class="ogrid">${offList.filter(o => o.role === k.role).map(o => card(o, r)).join('')}</div>` : vac.length ? '' : `<div class="oempty muted small">none elected${S.me.wallet?.region ? ` in ${esc(regionName(S.me.wallet.region))}` : ''} — ${lastVac(k.role) ? `the ledger's last election for it closed ${esc(String(lastVac(k.role).status).replace(/_/g, ' '))} (<a href="#governance" data-goprop="${esc(lastVac(k.role).id)}">${day(lastVac(k.role).closes_at)}</a>); the next one opens ${day(new Date(Date.parse(lastVac(k.role).closes_at) + (VAC.cooldown_days ?? 30) * 864e5).toISOString())}` : `the ledger opens an election by itself once a day (a region of ${VAC.min_members ?? 3}+ members)`}</div>`}</div>`; }).join('')
     + group(ROLE.militia, mand, 'none — ＋ New proposal: militia_mandate', m => `<div class="ocard mil${active(m) ? '' : ' off'}"><div class="otop"><span class="oav">🚩</span><div class="oname"><b>${esc(m.purpose || 'militia')}</b> <span class="flag ${active(m) ? 'red' : 'fresh'}">${active(m) ? '● active' : 'ended'}</span><div class="ometa"><span>📍 ${esc(regionName(m.region))}</span><span>🗓️ ${day(m.from)} → ${day(m.until)}</span></div></div></div></div>`)
-    + `<div class="offsec stk">${head(ROLE.station, stations.length)}${stations.length ? `<div class="ochips">${stations.map(x => `<span class="ochip">🏪 <b>${who(x.id)}</b> <span class="muted">📍 ${esc(regionName(x.region))}</span> <span class="mono" title="scans">🔍 ${x.acks || 0}</span></span>`).join('')}</div>` : '<div class="oempty muted small">no station yet</div>'}</div>`;
+    + `<div class="offsec stk">${head(ROLE.station, stations.length)}${stations.length ? `<div class="ochips">${stations.map(x => `<span class="ochip">🏪 <b>${who(x.id)}</b> <span class="muted">📍 ${esc(regionName(x.region))}</span> <span class="mono" title="scans">🔍 ${x.acks || 0}</span></span>`).join('')}</div>` : '<div class="oempty muted small">no station yet</div>'}</div>`
+    // a new kind of officer (user 2026-12-18: "at the bottom add an option to elect a new kind of officer")
+    + `<div class="offnew"><button type="button" class="small" data-offnewkind>🆕 elect a new kind of officer</button> <span class="muted small">its name, its mandate (what they attend to), the first one to hold it — the region votes on it</span></div>`;
 }
+// a new kind of officer: officer_election with new_role (its name → its role), its mandate and its first holder
+const roleSlugOf = (name) => { const s = String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40); return /_officer$/.test(s) ? s : `${s}_officer`; };
+onData('offnewkind', () => {
+  const reg = S.me.wallet?.region || 'global', T = S.me.rules.governance?.officers || {};
+  const people = (S.choices?.persons || []).filter(x => x.g === 'members');
+  offForm(`<div><b>🆕 a new kind of officer</b> <span class="muted small">— an election in ${esc(regionName(reg === 'global' ? '' : reg))}; passed, the kind exists from then on, and when nobody holds it the ledger opens its election by itself</span></div>
+    <div class="row"><label class="small">name <input class="nkname" size="26" maxlength="40" placeholder="e.g. Water warden"></label> <span class="muted small nkrole"></span></div>
+    <textarea class="nkmand" rows="2" cols="60" maxlength="500" placeholder="its mandate: what they attend to (and what not) — e.g. watch the wells and pipes of the district, call the repairs"></textarea>
+    <div class="row"><label class="small">the first to hold it <select class="nkwho"><option value="">— who —</option>${people.map(x => `<option value="${esc(x.v)}">${esc(x.l)}</option>`).join('')}</select></label>
+      <label class="small">term (days) <input class="nkdays" type="number" min="${T.term_min_days ?? 30}" max="${T.term_max_days ?? 365}" value="${T.term_days ?? 180}" style="width:5em"></label></div>`, (box, out) => {
+    const name = box.querySelector('.nkname').value.trim(), mandate = box.querySelector('.nkmand').value.trim(), person = box.querySelector('.nkwho').value, days = Number(box.querySelector('.nkdays').value);
+    const bad = name.length < 3 ? 'its name (3..40 characters)' : mandate.length < 10 ? 'its mandate (what they attend to)' : !person ? 'who holds it first' : '';
+    if (bad) { out.className = 'small err'; out.textContent = `write ${bad}`; return; }
+    const role = roleSlugOf(name);
+    return submitAct('proposal', { kind: 'officer_election', new_role: name, role, mandate, person, region: reg, title: `A new kind of officer: ${name} — ${nameOf(person)} first`, ...(days ? { days } : {}) }, undefined, out);
+  });
+  const nm = $('#offForm .nkname');
+  nm.oninput = () => { $('#offForm .nkrole').textContent = nm.value.trim().length >= 3 ? `role: ${roleSlugOf(nm.value)}` : ''; };
+});
 // ✉ a message to an officer about something that needs attending (optionally about a voucher of mine), ★ feedback on
 // their term (1..5 + a comment), a reply to whoever wrote to me as an officer: one small form above the officer lists
 function offForm(html, go) {

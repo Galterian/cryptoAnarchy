@@ -97,7 +97,7 @@ import { suitedObligations } from './obligations.mjs';
 import { draftOffer } from './offer-draft.mjs';
 import { draftSwap } from './swap-draft.mjs';
 import { draftProposal } from './proposal-draft.mjs';
-import { changeableRules, officerScore, capacityStats } from './economy.mjs';
+import { changeableRules, officerScore, officerRoles, capacityStats, capacityPlan } from './economy.mjs';
 import { plannedTree, normRecipe, availableIn } from './project-tree.mjs';
 import { hashgraphShare, pieceGraph, voucherBoxes, voucherActivity, eventVouchers } from './hashgraph-share.mjs';
 
@@ -187,6 +187,8 @@ export function views(node) {
           ratings: [...(S.officer_feedback?.get(t.id) || new Map())].map(([who, x]) => ({ who, name: shown(profiles.get(who)) || who.slice(0, 12), ...x })) })),
         officer_notes: (S.notes || []).filter(n => n.officer).slice(-300).map(n => ({ ...n, from_name: shown(profiles.get(n.from)) || n.from.slice(0, 12), to_name: shown(profiles.get(n.to)) || n.to.slice(0, 12), about_name: S.holdings.get(n.about)?.title || null })),
         officer_feedback_rules: S.rules.governance.officers?.feedback || null,
+        // every kind of elected officer: the built-in ones and the ones the members made (officer_election with new_role)
+        officer_roles: officerRoles(S),
         // disputes and their juries (exception-only officers: user 2026-12-16): open first, each juror's verdict
         disputes: [...(S.disputes?.values() || [])].sort((x, y) => ((x.status === 'open') === (y.status === 'open') ? (x.at < y.at ? 1 : -1) : x.status === 'open' ? -1 : 1)).slice(0, 100).map(d => {
           const nm = (id) => (id === 'ledger' ? 'the ledger' : shown(profiles.get(id)) || String(id).slice(0, 12));
@@ -217,7 +219,9 @@ export function views(node) {
     // the pool's provisioned Goods, Services, Industry (machines anyone may use) and obligations (user 2026-12-12)
     poolStock(q = {}) {
       const { S, me, pool, pools, c } = poolOf(q);
-      const r = poolStock(S, c, pool, me), g = (x) => ({ ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }) });
+      // next month's pool reserve (user 2026-12-18): what the pool holds × the item's priority ÷ the others' mean (capacityPlan)
+      const plans = capacityPlan(S), r = poolStock(S, c, pool, me), g = (x) => { const p = plans.get(`${x.repo}/${x.def}`), f = x.kind === 'obligation' ? 1 : p?.factor ?? 1;
+        return { ...x, group: c.group(c.resolve({ repo: x.repo, id: x.def }) || { repo: x.repo }), next_month: Math.round(x.units * f), plan_factor: f, plan_mean: p?.others_mean ?? null }; };
       return plain({ pool, pools, good: r.good.map(g), service: r.service.map(g), industry: r.industry.map(g), obligation: r.obligation.map(g) });
     },
     // ---- GSPs (user 2026-12-12): draft → preparation (its Radicle branch, a chat, open to people who meet requirements)
@@ -336,7 +340,9 @@ export function views(node) {
       const list = [...threads.values()].filter(t => t.last || t.gsp).sort((a, b) => b.unread - a.unread || (a.last < b.last ? 1 : -1));
       // Governance's own badge (user 2026-12-16: the triggered votes "visible as Governance notification (like the one for
       // New GSP)"): the votes the ledger opened by itself (a capacity shortage, an officer under 50 %) I have not voted on
-      const gov = [...S.proposals.values()].filter(p => p.status === 'open' && p.author === 'ledger' && !p.votes.has(me) && !(p.kind === 'officer_recall' && p.body?.person === me))
+      // (an election for an empty office: only my region's)
+      const myRegion = S.persons.get(me)?.region || profiles.get(me)?.region || null;
+      const gov = [...S.proposals.values()].filter(p => p.status === 'open' && p.author === 'ledger' && !p.votes.has(me) && !(p.kind === 'officer_recall' && p.body?.person === me) && !(p.body?.vacancy && p.region !== myRegion))
         .map(p => ({ id: p.id, kind: p.kind, title: p.body?.title || p.kind, target: p.target || null, side: p.kind === 'capacity_increase' ? (String(p.target).startsWith('def:infrastructure/') ? 'infrastructure' : 'industry') : 'officers', closes_at: p.closes_at }));
       return plain({ invites, threads: list, total: invites.length + list.reduce((a, t) => a + t.unread, 0), filter: f || null, governance: { votes: gov, total: gov.length } });
     },
@@ -359,7 +365,9 @@ export function views(node) {
       const pv = (t) => priorityView(S, t, me);
       const KIND = { promise: 'project' };
       // each item's capacity (units), used in the window, monthly reserve % (user 2026-12-16: sorted by them)
-      const caps = capacityStats(S), capOf = (repo, id) => { const x = caps.get(`${repo}/${id}`); return x ? { capacity: x.capacity, used: x.used, reserve_pct: x.reserve_pct } : {}; };
+      // and next month's capacity by its priority against the mean of the others' (user 2026-12-18)
+      const caps = capacityStats(S), plans = capacityPlan(S), capOf = (repo, id) => { const x = caps.get(`${repo}/${id}`), p = plans.get(`${repo}/${id}`);
+        return x ? { capacity: x.capacity, used: x.used, reserve_pct: x.reserve_pct, plan: p.plan, plan_factor: p.factor, plan_mean: p.others_mean } : {}; };
       const defItem = (d) => {
         const target = `def:${d.repo}/${d.id}`, g = d.defined?.gsp ? S.gsps?.get(d.defined.gsp) : null;
         return { target, repo: d.repo, id: d.id, name: d.name, kind: KIND[d.gsp] || kindOf(d), unit: d.unit, value: S.market.get(d.id)?.value ?? d.ref_value ?? null,

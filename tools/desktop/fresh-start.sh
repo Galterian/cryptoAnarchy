@@ -65,10 +65,11 @@ command -v git >/dev/null || { echo "git is missing: install it (apt install git
 command -v node >/dev/null || { echo "Node.js is missing: install Node 22 (https://nodejs.org or nvm)" >&2; exit 1; }
 NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 [ "$NODE_MAJOR" -ge 18 ] || { echo "Node $NODE_MAJOR is too old: Node ≥ 18 (22 recommended)" >&2; exit 1; }
+RAD_VERSION="${CA_RAD_VERSION:-1.10.3}"   # the version the network runs (wsl-install.sh, seed-provision.sh)
 if [ "$RADICLE" = 1 ] && ! command -v rad >/dev/null; then
-  a=$(ask "The Radicle CLI is missing. Install it now (curl -sSf https://radicle.xyz/install | sh)? [Y/n] " y)
+  a=$(ask "The Radicle CLI is missing. Install Radicle $RAD_VERSION now (radicle.dev/install)? [Y/n] " y)
   case "$a" in [nN]*) echo "install Radicle (https://radicle.xyz) and run this again" >&2; exit 1 ;; esac
-  curl -sSf https://radicle.xyz/install | sh
+  curl -sSfL https://radicle.dev/install | sh -s -- --version="$RAD_VERSION"
   export PATH="$HOME/.radicle/bin:$PATH"
 fi
 echo "git $(git --version | cut -d' ' -f3) · node $(node -v) · $([ "$RADICLE" = 1 ] && rad --version || echo 'no Radicle (--skip-radicle)')"

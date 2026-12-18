@@ -796,3 +796,13 @@ button.xbtn .b-ic { opacity: 1; }
 .dtog.on { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
 .dtog .ocount { background: var(--surface-2); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 700; }
 .provfold .prio { white-space: nowrap; }
+
+/* a Provisioned → Groups & directions jump: the row it lands on */
+@keyframes rowlit { from { background: #e0b44c55; } to { background: transparent; } }
+tr.rowlit > td { animation: rowlit 2.4s ease-out; }
+
+/* an empty office: the ledger's election in it; the members' own kinds of officer; the new-kind button */
+#officers .cus { --oc: #8fb8de; }
+.ovac { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--oc, var(--accent)); background: color-mix(in srgb, var(--oc, var(--accent)) 10%, transparent); border-radius: 6px; padding: 5px 9px; margin: 4px 0; }
+.ovac > div { flex: 1; } .ovac .ochip { margin-right: 4px; }
+.offnew { margin-top: 8px; padding-top: 6px; border-top: 1px dotted var(--line); }

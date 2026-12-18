@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, electedOfficers, isOfficer, officerScore, capacityStats, priorityView } from '../src/economy.mjs';
+import { foldLedger, electedOfficers, isOfficer, officerScore, officerRoles, capacityStats, capacityPlan, priorityView } from '../src/economy.mjs';
 import { makeEvent } from '../src/events.mjs';
 import { sha256Hex } from '../src/canonical.mjs';
 import { createCatalog } from '../src/catalog.mjs';
@@ -213,6 +213,46 @@ ok(officers?.mode === 'exception_only' && officers.jury_size === 3 && officers.q
   ok(S.rejected.some(r => /no such officer in office/.test(r.why)), 'a recalled term takes no more ratings');
 }
 
+// No officer elected: the ledger opens the election itself; a yes names who (user 2026-12-18: "when no officer is
+// ellected start a vote"). A new kind of officer: its name, its mandate, the first one to hold it ("elect a new kind of officer").
+{
+  const w = createWorld();
+  const ids = names.map(w.person);
+  const rules = rulesFor(ids.map(i => i.id), [ids[6].id]);
+  for (const n of names) w.emit(n, 'person_join', {}, { loc: SOF });
+  w.days(2);
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  let S = fold(w, rules);
+  const vac = (role) => [...S.proposals.values()].filter(p => p.kind === 'officer_election' && p.body.vacancy && p.body.role === role);
+  ok(vac('dispute_officer').length === 1 && vac('district_officer').length === 1, `no officer in BG-22: the ledger opened an election for each kind (${[...S.proposals.values()].map(p => p.body.title).join(' · ')})`);
+  const dv = vac('dispute_officer')[0];
+  ok(dv.author === 'ledger' && dv.region === 'BG-22' && dv.status === 'open' && dv.body.candidates.length === 3, 'by the ledger, in BG-22, three suggested candidates');
+  w.emit('ana', 'vote', { proposal: dv.id, value: 5 }, { other_parent: dv.id });
+  for (const n of ['ana', 'boris', 'cveta', 'emil']) w.emit(n, 'vote', { proposal: dv.id, value: 6, candidate: ids[3].id }, { other_parent: dv.id });
+  for (const n of ['filip', 'gergana']) w.emit(n, 'vote', { proposal: dv.id, value: 6, candidate: ids[4].id }, { other_parent: dv.id });
+  // a new kind of officer
+  const ww = w.emit('boris', 'proposal', { kind: 'officer_election', new_role: 'Water warden', role: 'water_warden_officer', mandate: 'watch the wells and the pipes of the district; call the repairs', person: ids[5].id, region: 'BG-22', vote_days: 1 }, { loc: SOF });
+  w.emit('boris', 'proposal', { kind: 'officer_election', new_role: 'Bee keeper', role: 'bees_officer', mandate: 'look after the hives', person: ids[5].id, region: 'BG-22' }, { loc: SOF });
+  w.emit('boris', 'proposal', { kind: 'officer_election', new_role: 'Bee keeper', role: 'bee_keeper_officer', mandate: 'hives', person: ids[5].id, region: 'BG-22' }, { loc: SOF });
+  w.emit('boris', 'proposal', { kind: 'officer_election', role: 'mayor_officer', person: ids[5].id, region: 'BG-22' }, { loc: SOF });
+  for (const n of names.filter(n => n !== 'boris')) w.emit(n, 'vote', { proposal: ww._h, value: 6 }, { other_parent: ww._h });
+  w.days(15);
+  w.emit('ana', 'wish', { def: G('good_eggs_dozen'), units: 1 });
+  w.emit('ana', 'gsp_note', { to: ids[5].id, officer: 'water_warden_officer', text: 'the well on the square is dry' }, { loc: SOF });
+  S = fold(w, rules);
+  ok(S.rejected.some(r => /names its candidate/.test(r.why)), 'a yes without a candidate is refused');
+  eq(S.proposals.get(dv.id).status, 'passed', 'the vacancy election passed');
+  ok(S.proposals.get(dv.id).elected === ids[3].id && electedOfficers(S, 'dispute_officer', 'BG-22', S.as_of).includes(ids[3].id), 'the most yes (dora, 4 against 2) is the dispute officer');
+  eq(vac('dispute_officer').length, 1, 'an officer elected: no new vacancy election');
+  ok(vac('district_officer').length === 1 && vac('district_officer')[0].status === 'not_enough_votes', 'the district one closed without votes: no next one within the cooldown');
+  ok(S.rejected.some(r => /its role is bee_keeper_officer/.test(r.why)) && S.rejected.some(r => /needs its mandate/.test(r.why)), 'a new kind: its role from its name, and a mandate');
+  ok(S.rejected.some(r => /officer_election needs role and person/.test(r.why)), 'an unknown role without new_role is refused');
+  const roles = officerRoles(S);
+  ok(roles.some(r => r.role === 'water_warden_officer' && r.name === 'Water warden' && /wells/.test(r.mandate)), `the new kind exists (${roles.map(r => r.role).join(', ')})`);
+  ok(electedOfficers(S, 'water_warden_officer', 'BG-22', S.as_of).includes(ids[5].id) && S.officers.find(o => o.role === 'water_warden_officer').mandate.includes('wells'), 'filip is the water warden, with its mandate');
+  ok(S.notes.some(n => n.officer === 'water_warden_officer' && n.to === ids[5].id), 'a message to the new kind of officer');
+}
+
 // Capacity (user 2026-12-16: "When a depletion is under 20% a shortage increasing capacity priority is triggered as vote"):
 // an Industry item used down to under 20 % of its monthly reserve gets a vote by the ledger; passed, it is P1.
 {
@@ -254,6 +294,14 @@ ok(officers?.mode === 'exception_only' && officers.jury_size === 3 && officers.q
   w.emit('filip', 'proposal', { kind: 'capacity_increase', title: 'more lathes' }, { loc: SOF });
   S = fold(w, rules);
   ok(S.rejected.some(r => /capacity_increase needs def/.test(r.why)), 'a member\'s capacity_increase names the item');
+  // next month's capacity (user 2026-12-18): × its priority ÷ the mean of the others' (the lathe's P1 counts as 5)
+  const plan = capacityPlan(S), pl = (k) => plan.get(k);
+  ok(pl('industry/ind_lathe_hour').factor === 1.25 && pl('industry/ind_lathe_hour').plan === 13, `the lathe (5 against the honey's 4): 10 × 1.25 → 13 (${JSON.stringify(pl('industry/ind_lathe_hour'))})`);
+  ok(pl('goods/good_honey_jar').factor === 0.8 && pl('goods/good_honey_jar').plan === 8, `the honey (4 against 5): 10 × 0.8 → 8 (${JSON.stringify(pl('goods/good_honey_jar'))})`);
+  ok(pl('goods/good_eggs_dozen').factor === 1 && pl('goods/good_eggs_dozen').plan === 10, 'the eggs (no priority): the same 10');
+  w.emit('dora', 'priority', { target: 'def:goods/good_honey_jar', value: 5 });
+  S = fold(w, rules);
+  ok(capacityPlan(S).get('goods/good_honey_jar').factor === 1 && capacityPlan(S).get('industry/ind_lathe_hour').plan === 10, 'all at 5: the capacity stays the same');
 }
 
 // The rules before 1.5.0 (no officers block): one officer resolves, as it was.

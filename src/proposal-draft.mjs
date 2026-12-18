@@ -11,7 +11,7 @@
 // facts and a text proposal from the strongest finding.
 //   draftProposal({ S, person, catalog, text?, cfg?, fetchImpl? })
 //     → { source: '8b'|'facts', facts, analysis: [string], draft: proposal body, why, risks, needs, questions, problems, ms, llm_error? }
-import { changeableRules, proposalProblem, personView, priorityView, capacityStats, capacityShortages } from './economy.mjs';
+import { changeableRules, proposalProblem, personView, priorityView, capacityStats, capacityShortages, capacityPlan } from './economy.mjs';
 import { askJson } from './llm.mjs';
 
 export const PROPOSAL_SCHEMA = {
@@ -84,8 +84,11 @@ export function marketFacts(S, person, { top = 8 } = {}) {
   const shortages = capacityShortages(S).slice(0, top).map(x => ({ id: x.id, repo: x.repo, name: x.name, kind: x.kind, capacity: x.capacity, used: x.used, reserve_pct: x.reserve_pct }));
   const lowest = [...capacityStats(S).values()].filter(x => x.used > 0 && (x.repo === 'industry' || x.repo === 'infrastructure')).sort((a, b) => a.reserve_pct - b.reserve_pct).slice(0, 5)
     .map(x => ({ id: x.id, name: x.name, capacity: x.capacity, used: x.used, reserve_pct: x.reserve_pct }));
+  // next month's pool reserve by priority (user 2026-12-18): × its priority ÷ the others' mean, the biggest moves first
+  const nextMonth = [...capacityPlan(S).entries()].filter(([, p]) => p.factor !== 1 && p.base > 0).sort((a, b) => Math.abs(b[1].plan - b[1].base) - Math.abs(a[1].plan - a[1].base)).slice(0, 8)
+    .map(([k, p]) => ({ id: k.slice(k.indexOf('/') + 1), name: nameOf.get(k) || k, now: p.base, next_month: p.plan, factor: p.factor }));
   return {
-    priorities, shortages, lowest_reserves: lowest,
+    priorities, shortages, lowest_reserves: lowest, next_month: nextMonth,
     as_of: asOf, region: me?.wallet?.region || S.persons.get(person)?.region || null,
     members: members.length, greedy: views.filter(v => v.greedy > 0).length, avg_trade: Math.round(views.reduce((a, v) => a + v.trade, 0) / Math.max(1, views.length)),
     avg_score: Math.round(views.reduce((a, v) => a + v.score, 0) / Math.max(1, views.length)),
@@ -111,6 +114,7 @@ export function factsText(f, rules) {
     `Infrastructure obligations: ${f.obligations.issued} hours issued, ${f.obligations.done} done${f.obligations.pct == null ? '' : ` (${f.obligations.pct} %)`}.`,
     `Infrastructure and Industry priorities (everyone's ▲, P1 first):\n${(f.priorities || []).map(p => `- ${p.marker} ${p.side} ${p.level} ${p.name}${p.id ? ` (${p.id})` : ''}: ${p.people} people${p.shortage ? ', SHORTAGE CALL passed' : ''}`).join('\n') || '- none'}`,
     `Capacity shortages (monthly reserve = left / (left + used in 30 days), the line is 20 %):\n${(f.shortages || []).map(x => `- ${x.id} (${x.name}, ${x.kind}): ${x.capacity} left, ${x.used} used, reserve ${x.reserve_pct} %`).join('\n') || '- none'}${f.lowest_reserves?.length ? `\nLowest Infrastructure / Industry reserves: ${f.lowest_reserves.map(x => `${x.id} ${x.reserve_pct} %`).join(', ')}` : ''}`,
+    `Next month's pool reserve by priority (this month's capacity × its priority ÷ the others' mean):\n${(f.next_month || []).map(x => `- ${x.id} (${x.name}): ${x.now} → ${x.next_month} (×${x.factor})`).join('\n') || '- all the same as this month'}`,
     `Open proposals: ${f.open_proposals.map(p => `${p.kind} “${p.title}”${p.path ? ` ${p.path}=${p.value}` : ''}`).join('; ') || 'none'}.`,
     `Changeable rules (path=value [bounds]): ${changeableRules(rules).map(r => `${r.path}=${r.value}${r.bounds ? ` [${r.bounds[0]}..${r.bounds[1]}]` : ''}`).join('; ')}.`,
   ].join('\n');

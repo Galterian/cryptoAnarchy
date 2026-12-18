@@ -337,7 +337,7 @@ function sweepTo(ctx, t) {
     ctx.ratings.at({ at: iso(next.at) });
     NOW = next.at;
     if (next.kind === 0) closeMonth(ctx, next.at);
-    else if (next.kind === 5) { expireVouchers(ctx, next.at); capacityWatch(ctx, next.at); S.clock.next_day = next.at + DAY; }
+    else if (next.kind === 5) { expireVouchers(ctx, next.at); capacityWatch(ctx, next.at); officerVacancy(ctx, next.at); S.clock.next_day = next.at + DAY; }
     else if (next.kind === 1) closeProposal(ctx, next.p, next.at);
     else if (next.kind === 2) defaultPromise(ctx, next.h, next.at);
     else if (next.kind === 4) deliveryTimer(ctx, next.d, next.at);
@@ -1284,7 +1284,14 @@ function applyEvent(ctx, e) {
       if (!Number.isInteger(b.value) || b.value < G.vote_min || b.value > G.vote_max) return `vote ${G.vote_min}..${G.vote_max}`;
       if (b.value < 0 && !String(b.comment || '').trim()) return 'a minus vote needs a comment';
       if (G.one_vote && p.votes.has(me)) return 'already voted (a vote is final)';
-      p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at });
+      // the ledger's election for an empty office: a yes names who (one of the suggested, or any member of the region)
+      let candidate = null;
+      if (p.body?.vacancy && b.value > 0) {
+        candidate = String(b.candidate || '');
+        if (!member(ctx, candidate)) return 'a yes on this election names its candidate (a member)';
+        if (R.pools.regional && p.region !== 'global' && regionOf(ctx, null, candidate) !== p.region) return `the candidate is a member of ${p.region}`;
+      }
+      p.votes.set(me, { value: b.value, power: ratings.votingPower(me), comment: String(b.comment || '').slice(0, 300), at: e.at, ...(candidate ? { candidate } : {}) });
       ratings.bump(me, 'governance', ratingConfig(R).governance.vote, `voted ${b.value > 0 ? '+' : ''}${b.value} on “${p.body?.title || p.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
       if (tg) gspTemplateVote(S, p, tg, e.at);
       return '';
@@ -2318,11 +2325,22 @@ function applyProposal(ctx, e) {
     const ph = ctx.S.holdings.get(b.holding);
     if (!ph || !Number.isInteger(b.units) || b.units < 1 || !(owner(ctx, b.to) || ctx.S.holdings.has(b.to))) return 'pool_spend needs holding, units and a member/group recipient';
   } else if ((b.kind === 'pool_spend' || b.kind === 'project_funding') && !(Number.isInteger(b.amount) && b.amount > 0 && (owner(ctx, b.to) || ctx.S.holdings.has(b.to)))) return 'pool_spend needs amount and a member/group recipient';
-  if (b.kind === 'officer_election' && !(['dispute_officer', 'district_officer'].includes(b.role) && ID_RE.test(b.person))) return 'officer_election needs role and person';
   const OR = officerRules(R);
+  if (b.kind === 'officer_election' && b.new_role !== undefined) {
+    // a new kind of officer (user 2026-12-18: "an option to elect a new kind of officer"): its name and mandate, and
+    // the first one to hold it; passed, the kind exists from then on (in the region, or everywhere for global)
+    if (!OR) return 'new kinds of officer come with the rules 1.5.0';
+    const nm = String(b.new_role || '').trim();
+    if (nm.length < 3 || nm.length > 40) return 'a new kind of officer needs a name (3..40 characters)';
+    if (b.role !== roleSlug(nm)) return `its role is ${roleSlug(nm)}`;
+    if (officerRole(S, b.role, 'global') || OFFICER_ROLES.includes(b.role) || b.role === 'genesis_officer') return `there is a ${b.role.replace(/_/g, ' ')} already`;
+    const md = String(b.mandate || '').trim();
+    if (md.length < 10) return 'a new kind of officer needs its mandate (what they attend to, 10..500 characters)';
+    if (!ID_RE.test(b.person)) return 'officer_election needs role and person';
+  } else if (b.kind === 'officer_election' && !(knownRole(S, b.role, b.region || regionOf(ctx, e)) && ID_RE.test(b.person))) return 'officer_election needs role and person';
   if (OR && b.kind === 'officer_election' && b.days !== undefined && !(Number.isInteger(b.days) && b.days >= (OR.term_min_days ?? 30) && b.days <= (OR.term_max_days ?? 365))) return `an officer's term is ${OR.term_min_days ?? 30}..${OR.term_max_days ?? 365} days`;
   if (b.kind === 'officer_recall') {
-    if (!(['dispute_officer', 'district_officer'].includes(b.role) && ID_RE.test(b.person))) return 'officer_recall needs role and person';
+    if (!(knownRole(S, b.role, b.region || regionOf(ctx, e)) && ID_RE.test(b.person))) return 'officer_recall needs role and person';
     if (!electedOfficers(S, b.role, b.region || regionOf(ctx, e), e.at).includes(b.person)) return 'officer_recall: not an officer of that role in the region now';
   }
   if (OR?.militia_by_district_officer && b.kind === 'militia_mandate') {
@@ -2397,9 +2415,13 @@ function closeProposal(ctx, p, at) {
     if (p.paid) ctx.ratings.bump(to, 'common_good', 2, `runs a common-pool project: “${b.title || b.kind.replace(/_/g, ' ')}”`, { proposal: p.id });
   } else if (b.kind === 'officer_election') {
     const OR = officerRules(R);
-    const mandate = String(b.mandate || '').trim().slice(0, 500) || OR?.mandates?.[b.role] || '';
-    S.officers.push({ role: b.role, person: b.person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || (OR ? OR.term_days ?? 180 : 365)) * DAY), proposal: p.id, ...(mandate ? { mandate } : {}) });
-    ctx.ratings.bump(b.person, 'governance', ratingConfig(R).governance.officer_elected, `elected ${b.role.replace(/_/g, ' ')}`, { proposal: p.id });
+    const person = b.vacancy ? vacancyWinner(p) : b.person;
+    if (!person) { p.status = 'no_candidate'; return; }
+    if (b.new_role !== undefined) (S.officer_roles || (S.officer_roles = new Map())).set(b.role, { role: b.role, name: String(b.new_role).trim(), mandate: String(b.mandate).trim().slice(0, 500), region: p.region, from: iso(at), proposal: p.id });
+    if (b.vacancy) p.elected = person;
+    const mandate = String(b.mandate || '').trim().slice(0, 500) || officerRole(S, b.role, p.region)?.mandate || OR?.mandates?.[b.role] || '';
+    S.officers.push({ role: b.role, person, region: p.region, from: iso(at), until: iso(at + (Number(b.days) || (OR ? OR.term_days ?? 180 : 365)) * DAY), proposal: p.id, ...(mandate ? { mandate } : {}) });
+    ctx.ratings.bump(person, 'governance', ratingConfig(R).governance.officer_elected, `elected ${b.role.replace(/_/g, ' ')}`, { proposal: p.id });
   } else if (b.kind === 'officer_recall') {
     // the region takes the office back: the term ends now
     for (const o of S.officers) if (o.role === b.role && o.person === b.person && (o.region === p.region || o.region === 'global') && o.from <= iso(at) && iso(at) <= o.until) { o.until = iso(at); o.recalled = p.id; }
@@ -2460,6 +2482,31 @@ export function capacityShortages(S, atMs = null) {
   return [...capacityStats(S, atMs, C.window_days).values()]
     .filter(x => capacityWatched(S, x) && x.used > 0 && x.capacity + x.used >= C.min_units && x.reserve_pct < C.reserve_below_pct)
     .sort((a, b) => a.reserve_pct - b.reserve_pct || b.used - a.used || (a.id < b.id ? -1 : 1));
+}
+/**
+ * Next month's capacity by priority (user 2026-12-18: "the next month to produce this with the capacity depending on the
+ * Priority and the middle arithmetic of other priorities (if all are 5 then the capacity will be the same)"):
+ * plan = this month's capacity (left + used in the window) × its priority ÷ the arithmetic mean of the other prioritised
+ * items' priorities on the same side (Infrastructure, or Industry with the goods, services and projects). No priority on
+ * it, or none on the others: × 1. A passed shortage vote (P1) counts as 5.
+ */
+export function capacityPlan(S, atMs = null) {
+  const caps = capacityStats(S, atMs), sideOf = (repo) => (repo === 'infrastructure' ? 'infrastructure' : 'industry');
+  const prio = new Map();
+  for (const k of caps.keys()) {
+    const v = priorityView(S, `def:${k}`);
+    if (v.shortage) prio.set(k, 5); else if (v.people) prio.set(k, v.avg);
+  }
+  const sum = new Map(), n = new Map();
+  for (const [k, p] of prio) { const s = sideOf(k.split('/')[0]); sum.set(s, (sum.get(s) || 0) + p); n.set(s, (n.get(s) || 0) + 1); }
+  const out = new Map();
+  for (const [k, x] of caps) {
+    const s = sideOf(x.repo), p = prio.get(k), others = (n.get(s) || 0) - (p != null ? 1 : 0);
+    const mean = others > 0 ? ((sum.get(s) || 0) - (p ?? 0)) / others : null;
+    const factor = p != null && mean ? Math.round((100 * p) / mean) / 100 : 1, base = x.capacity + x.used;
+    out.set(k, { base, priority: p ?? null, others_mean: mean == null ? null : Math.round(mean * 100) / 100, factor, plan: Math.round(base * factor) });
+  }
+  return out;
 }
 function capacityWatch(ctx, at) {
   const { S, R } = ctx, C = capacityRules(R);
@@ -2531,6 +2578,53 @@ function applyOfficerRate(ctx, e) {
   S.proposals.set(id, { id, author: 'ledger', kind: 'officer_recall', region: t.region, at: e.at, closes_at: iso(ms(e.at) + F.vote_days * DAY), votes: new Map(), status: 'open',
     body: { kind: 'officer_recall', auto: true, term: t.id, role: t.role, person: t.person, region: t.region, score: sc, title: `feedback ${sc.pct} % (${sc.n} ratings): recall this ${t.role.replace(/_/g, ' ')} and elect a new one?` } });
   return '';
+}
+/** The built-in kinds of elected officer; the regions add their own (officer_election with new_role). */
+const OFFICER_ROLES = ['dispute_officer', 'district_officer'];
+export const roleSlug = (name) => { const s = String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40); return /_officer$/.test(s) ? s : `${s}_officer`; };
+/** A kind of officer the members made (its name, mandate), known in its region or everywhere (global). */
+const officerRole = (S, role, region) => { const r = S.officer_roles?.get(role); return r && (r.region === 'global' || r.region === region || region === 'global') ? r : null; };
+const knownRole = (S, role, region) => OFFICER_ROLES.includes(role) || !!officerRole(S, role, region);
+/** Every kind of elected officer (the built-in ones, then the members'), with its mandate. */
+export function officerRoles(S) {
+  const M = S.rules.governance?.officers?.mandates || {};
+  return [...OFFICER_ROLES.map(role => ({ role, name: role.replace(/_/g, ' '), mandate: M[role] || '', region: 'global', builtin: true })), ...(S.officer_roles?.values() || [])];
+}
+/** A vacancy election's winner: the candidate with the most yes (by their values), ties to the one named first. */
+function vacancyWinner(p) {
+  const sum = new Map(), first = new Map();
+  for (const v of [...p.votes.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) if (v.value > 0 && v.candidate) { sum.set(v.candidate, (sum.get(v.candidate) || 0) + v.value); if (!first.has(v.candidate)) first.set(v.candidate, first.size); }
+  return [...sum].sort((a, b) => b[1] - a[1] || first.get(a[0]) - first.get(b[0]))[0]?.[0] || null;
+}
+// No officer of a kind elected in a region (user 2026-12-18: "when no officer is elected start a vote"): once a day the
+// ledger opens an election for it there — the region's best-rated members suggested as candidates, a yes names who —
+// for a region with min_members members; after one closes without an officer, cooldown_days before the next.
+const vacancyRules = (R) => { const O = officerRules(R); return O?.vacancy ? { min_members: 3, candidates: 3, vote_days: 14, cooldown_days: 30, max_open: 12, ...O.vacancy } : null; };
+function officerVacancy(ctx, at) {
+  const { S, R } = ctx, V = vacancyRules(R);
+  if (!V) return;
+  const now = iso(at), elections = [...S.proposals.values()].filter(p => p.kind === 'officer_election');
+  let open = elections.filter(p => p.status === 'open' && p.body.vacancy).length;
+  if (open >= V.max_open) return;
+  const byRegion = new Map();
+  for (const id of S.persons.keys()) if (member(ctx, id)) { const r = R.pools.regional ? regionOf(ctx, null, id) : 'global'; (byRegion.get(r) || byRegion.set(r, []).get(r)).push(id); }
+  for (const region of [...byRegion.keys()].sort()) {
+    const people = byRegion.get(region);
+    if (people.length < V.min_members) continue;
+    for (const r of officerRoles(S).filter(x => x.builtin || x.region === 'global' || x.region === region)) {
+      if (open >= V.max_open) return;
+      if (electedOfficers(S, r.role, region, now).length) continue;
+      if (elections.some(p => p.body.role === r.role && p.region === region && (p.status === 'open' || (p.body.vacancy && ms(p.closes_at) + V.cooldown_days * DAY > at)))) continue;
+      const candidates = [...people].sort((a, b) => ctx.ratings.score(b) - ctx.ratings.score(a) || (a < b ? -1 : 1)).slice(0, V.candidates);
+      const id = sha256Hex(`officer_election|vacancy|${r.role}|${region}|${now}`);
+      S.proposals.set(id, { id, author: 'ledger', kind: 'officer_election', region, at: now, closes_at: iso(at + V.vote_days * DAY), votes: new Map(), status: 'open',
+        body: { kind: 'officer_election', auto: true, vacancy: true, role: r.role, region, candidates, ...(r.mandate ? { mandate: r.mandate } : {}),
+          title: `No ${r.name} in ${region}: elect one`,
+          text: `${region} has no elected ${r.name}. Vote yes for the one you want (one of the suggested — the region's best rated — or any member of ${region}); the most yes wins if the vote passes.${r.mandate ? ` The mandate: ${r.mandate}` : ''}` } });
+      elections.push(S.proposals.get(id));
+      open++;
+    }
+  }
 }
 /** The officers of a role in a region at a moment (elected, not recalled, in their term). */
 export function electedOfficers(S, role, region, atIso) {

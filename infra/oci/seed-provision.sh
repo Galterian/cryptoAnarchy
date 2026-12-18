@@ -2,7 +2,7 @@
 # Runs ON a fresh Ubuntu 22.04/24.04 VM (OCI Ampere A1 or any amd64/arm64 box), as a sudo-capable user (OCI: ubuntu).
 # Turns it into an always-online cryptoAnarchy peer's Radicle seed (copied from chaosD6 infra/oci/seed-provision.sh, set
 # up like the live chaosD6 seed 92-5-138-121.sslip.io):
-#   - user `radicle`, rad + radicle-node (radicle.xyz/install) + radicle-httpd (files.radicle.xyz apt repo),
+#   - user `radicle`, rad + radicle-node (radicle.dev/install) + radicle-httpd (files.radicle.xyz apt repo),
 #     an unencrypted node identity (headless seed),
 #   - radicle-node on 0.0.0.0:<GOSSIP_PORT> and radicle-httpd on 127.0.0.1:<HTTP_PORT>, systemd, Restart=always,
 #   - the "private seed" policy (2026-11-18): peers dynamic (players' nodes may connect), seedingPolicy block
@@ -67,8 +67,9 @@ echo "host $HOST  alias $ALIAS  gossip $GOSSIP_PORT  httpd 127.0.0.1:$HTTP_PORT 
 
 say "user radicle + rad / radicle-node"
 id radicle >/dev/null 2>&1 || sudo useradd -m -s /bin/bash radicle
+RAD_VERSION="${CA_RAD_VERSION:-1.10.3}"   # the same Radicle as the desktops (wsl-install.sh)
 if [ ! -x "$RH/bin/rad" ] || [ ! -x "$RH/bin/radicle-node" ]; then
-  asrad bash -c 'curl -sSfL https://radicle.xyz/install | sh' | tail -3
+  asrad bash -c "curl -sSfL https://radicle.dev/install | sh -s -- --version=$RAD_VERSION" | tail -3
 fi
 asrad rad --version
 

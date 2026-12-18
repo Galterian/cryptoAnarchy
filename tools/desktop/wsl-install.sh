@@ -9,7 +9,7 @@
 #
 #   1. packages: git, curl, build tools, python3 (apt)
 #   2. Node 22 (nvm, in your home; nothing system-wide)
-#   3. Radicle: the CLI (radicle.xyz/install), your identity — `rad auth` asks you to make your own key the first
+#   3. Radicle: the CLI (radicle.dev/install), your identity — `rad auth` asks you to make your own key the first
 #      time (it stays in ~/.radicle, nobody else sees it) — and your node, connected to the OCI seed
 #   4. the eight repos, full clones (every namespace) in --dir; --no-radicle: plain git clones over https from the
 #      seed instead (read-only: you cannot push your branches from them)
@@ -28,6 +28,9 @@ DIR="$HOME/crypto-anarchy"; LLM=1; BIG=0; RADICLE=1; START=1; YES=0; FS=()
 SEED_NID="${CA_SEED_NID:-z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT}"
 SEED_ADDR="${CA_SEED_ADDR:-92-5-138-121.sslip.io:8776}"
 SEED_HTTP="${CA_SEED_HTTPD:-https://92-5-138-121.sslip.io}"
+# the Radicle the network runs: 1.10.3 = heartwood commit 7e1cb406, the same as the desktop rad / radicle-node, the
+# Windows build (the MSI) and the Android FFI (godot/android/radicle-node/build.sh RADICLE_TAG) — keep them together
+RAD_VERSION="${CA_RAD_VERSION:-1.10.3}"
 REPOS=(
   "cryptoAnarchy rad:ze2fzwVPpDQeHbooTowzhEQSYfVt"
   "cryptoAnarchy-Profiles rad:z2MHRZGtvjKb63fWWWNwUa3PMbr1Z"
@@ -55,6 +58,9 @@ done
 say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 [ "$(id -u)" != 0 ] || { echo "run this as your normal user, not root (sudo is asked for when needed)" >&2; exit 1; }
 grep -qi microsoft /proc/version 2>/dev/null || echo "(this is not WSL — it works on any Ubuntu / Debian too)"
+# WSL appends Windows' PATH (/mnt/c/…): a Windows node / npm there breaks nvm ("npm error … C:\Users\…\AppData\Roaming\npm")
+# — this script uses only the Linux ones
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd: -)"; export PATH
 
 # ---- 1. packages
 say "1/7 packages"
@@ -69,18 +75,25 @@ else echo "all there"; fi
 say "2/7 Node 22 (nvm)"
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 [ -s "$NVM_DIR/nvm.sh" ] || curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+# nvm is not written for `set -eu`: loaded and used without it
+set +eu
 # shellcheck disable=SC1091
 . "$NVM_DIR/nvm.sh"
 # a Node 22 already there is kept (and your default too); else the latest 22 becomes the default
 if nvm ls 22 >/dev/null 2>&1; then nvm use 22 >/dev/null; else nvm install 22 >/dev/null; fi
 [ -s "$NVM_DIR/alias/default" ] || nvm alias default 22 >/dev/null
+set -eu
+command -v node >/dev/null || { echo "!! Node 22 did not install (nvm): open a new terminal and run this again" >&2; exit 1; }
 echo "node $(node -v) · npm $(npm -v)"
 
 # ---- 3. Radicle
 export PATH="$HOME/.radicle/bin:$HOME/.local/bin:$PATH"
 if [ "$RADICLE" = 1 ]; then
   say "3/7 Radicle: the CLI, your identity, your node"
-  command -v rad >/dev/null || curl -sSf https://radicle.xyz/install | sh
+  if [ "$(rad --version 2>/dev/null | cut -d" " -f2)" != "$RAD_VERSION" ]; then
+    echo "installing Radicle $RAD_VERSION (the version the network runs)"
+    curl -sSfL https://radicle.dev/install | sh -s -- --version="$RAD_VERSION"
+  fi
   rad --version
   if ! rad self --nid >/dev/null 2>&1; then
     echo "no Radicle identity yet: rad auth makes your own (an alias and a passphrase; the key stays in ~/.radicle)"
