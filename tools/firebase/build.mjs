@@ -60,6 +60,7 @@ const page = (title, body) => `<!doctype html>
       <a href="/crypto-anarchy/architecture">Architecture</a>
       <a href="/crypto-anarchy/demo">Demo</a>
       <a href="/crypto-anarchy/app/">Demo app</a>
+      <a href="/crypto-anarchy/install">Install</a>
       <a href="${explorer(RIDS.cryptoAnarchy)}">Radicle Explorer</a>
     </nav>
   </header>
@@ -356,12 +357,74 @@ const css = `/* cryptoAnarchy pages: on top of the site's /style.css */
 }
 `;
 
+
+// the install instructions (user 2026-12-18: "a script that will clone and install everything on a new WSL ubuntu
+// instance + 1.7B … one script that will install a new OCI … and put an install instructions on the firebase"): the WSL
+// script itself is served as text (/crypto-anarchy/install/wsl-install.txt: curl … | bash), the OCI one runs from a clone
+const INSTALL_URL = 'https://dimensions-4e9ae.web.app/crypto-anarchy/install/wsl-install.txt';
+const wslScript = fs.readFileSync(path.join(ROOT, 'tools', 'desktop', 'wsl-install.sh'), 'utf8');
+const installPage = page('cryptoAnarchy — install', `    <h1 class="page-title">Install</h1>
+    <p class="page-sub">Your own cryptoAnarchy node: on Windows in WSL (with the 1.7B on your machine), or an always-online peer on an OCI VM
+      (the seed, the 1.7B and the 8B, the gate, the relay and the public demo). Phones: the Android app in the footer.</p>
+
+    <h2>A desktop: Windows (WSL Ubuntu), Linux or macOS</h2>
+    <ol>
+      <li>Windows only — in PowerShell as administrator: <code>wsl --install -d Ubuntu-24.04</code>, restart if asked, open <b>Ubuntu</b> and pick a user name.</li>
+      <li>In the Ubuntu terminal, as your normal user:
+        <pre><code>curl -fsSL ${INSTALL_URL} | bash</code></pre></li>
+      <li>It asks for your password once (the packages), makes your Radicle identity (<code>rad auth</code>: your own key,
+        it stays in <code>~/.radicle</code>), then your name and your region (Enter = Sofia, BG-22), and starts your node.</li>
+      <li>Open <a href="http://127.0.0.1:7457">http://127.0.0.1:7457</a> in Windows' browser.</li>
+    </ol>
+    <table class="ca-table">
+      <thead><tr><th>step</th><th>what it installs</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>git, curl, the build tools, python3 (apt)</td></tr>
+        <tr><td>2</td><td>Node 22 with nvm, in your home (a Node 22 you have is kept)</td></tr>
+        <tr><td>3</td><td>Radicle: the CLI, your identity, your node — connected to the seed <code>92-5-138-121.sslip.io:8776</code></td></tr>
+        <tr><td>4</td><td>the eight repos, full clones, in <code>~/crypto-anarchy</code></td></tr>
+        <tr><td>5</td><td>the optional modules (libp2p, Nostr, Gun) and the demo everybody plays</td></tr>
+        <tr><td>6</td><td>the <b>1.7B</b>: llama.cpp + Qwen3-1.7B (1.1 GB, sha256-pinned) as the user service <code>cryptoanarchy-llm</code> on 127.0.0.1:8095 — it starts with WSL</td></tr>
+        <tr><td>7</td><td>your place in the demo (you take over a free member of your region, or a new one with its whole history) and the node on 127.0.0.1:7457</td></tr>
+      </tbody>
+    </table>
+    <p>Options after <code>| bash -s --</code>: <code>--big</code> also the 8B on :8096 (5 GB; give WSL ≥ 12 GB of RAM) ·
+      <code>--no-llm</code> no local model (the app uses the OCI gate's) · <code>--no-radicle</code> plain read-only git clones ·
+      <code>--dir ~/elsewhere</code> · <code>--name "Ivan Petrov" --region BG-22 --yes</code> no questions · <code>--no-start</code>.
+      Run it again any time to update. <a href="/crypto-anarchy/install/wsl-install.txt">Read the script</a> first if you like.</p>
+    <p>Already have the repos? <code>bash ~/crypto-anarchy/cryptoAnarchy/tools/desktop/wsl-install.sh</code> does the same from the clone.</p>
+
+    <h2>An always-online peer: a new OCI VM</h2>
+    <ol>
+      <li>A VM with a public IP: Ubuntu 22.04 / 24.04, <b>A1.Flex 4 OCPU / 24 GB</b> (the 8B needs ≥ 20 GB), ingress open on 22, 80, 443, 8776 and 4001,
+        your ssh key on it. Or let terraform make it: fill <code>infra/oci/terraform/terraform.tfvars</code> and add <code>--terraform</code>.</li>
+      <li>From your desktop (the WSL install above), in <code>~/crypto-anarchy/cryptoAnarchy</code>:
+        <pre><code>bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code></pre>
+        Everything goes over ssh; <code>--dry-run</code> shows the plan first.</li>
+    </ol>
+    <table class="ca-table">
+      <thead><tr><th>on the VM</th><th>where</th></tr></thead>
+      <tbody>
+        <tr><td>Radicle seed + radicle-httpd, seeding the eight repos</td><td><code>&lt;ip-dashed&gt;.sslip.io:8776</code>, <code>https://&lt;host&gt;/api/v1</code></td></tr>
+        <tr><td>Caddy with Let's Encrypt, the firewall</td><td><code>https://&lt;ip-dashed&gt;.sslip.io</code></td></tr>
+        <tr><td>the <b>1.7B</b> (Qwen3-1.7B) and the <b>8B</b> (Qwen3-8B), llama.cpp</td><td>127.0.0.1:8095 / :8096, public as <code>/llm</code>, <code>/llm-big</code> through the gate</td></tr>
+        <tr><td>the LLM gate: cryptoAnarchy persons only (device signatures), the read API</td><td>:8099 — <code>/llm</code>, <code>/llm-big</code>, <code>/ca/api/…</code></td></tr>
+        <tr><td>the always-on peer: holds the HashGraph, the live tiers (libp2p :4001, Nostr, Gun)</td><td><code>cryptoanarchy-peer.service</code>, 127.0.0.1:7457</td></tr>
+        <tr><td>the Nostr fast relay (kind 29518)</td><td><code>wss://&lt;host&gt;/nostr</code></td></tr>
+        <tr><td>the public demo, read-only (nothing is signed there)</td><td><code>https://demo.&lt;ip-dashed&gt;.sslip.io</code></td></tr>
+      </tbody>
+    </table>
+    <p>At the end it prints the client settings: point a desktop or a phone to the new peer with <code>CA_OCI_HOST=&lt;host&gt;</code>.
+      Options: <code>--no-big</code> (a smaller VM: only the 1.7B), <code>--no-demo</code>, <code>--hostname</code>, <code>--upstream &lt;nid@host:port&gt;</code>.
+      The details: <a href="${explorer(RIDS.cryptoAnarchy)}">infra/oci/README.md</a> in the cryptoAnarchy repo.</p>`);
+
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'crypto-anarchy'), { recursive: true });
 // the demo HashGraph everybody plays (demo/ is not in the repo): a fresh desktop and the iOS build download it (tools/demo-fetch.sh)
 const demoFile = (() => { try { return fs.readFileSync(path.join(ROOT, 'demo', 'demo-events.json'), 'utf8'); } catch { return null; } })();
 if (demoFile) fs.mkdirSync(path.join(OUT, 'crypto-anarchy', 'demo'), { recursive: true });
-const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ios.html': iosPage, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
+fs.mkdirSync(path.join(OUT, 'crypto-anarchy', 'install'), { recursive: true });
+const files = { ...(demoFile ? { 'crypto-anarchy/demo/demo-events.json': demoFile } : {}), 'crypto-anarchy.html': landing, 'crypto-anarchy/rules.html': rulesPage, 'crypto-anarchy/architecture.html': arch, 'crypto-anarchy/ios.html': iosPage, 'crypto-anarchy/install.html': installPage, 'crypto-anarchy/install/wsl-install.txt': wslScript, ...(demoPage ? { 'crypto-anarchy/demo.html': demoPage } : {}), 'crypto-anarchy/ca.css': css };
 files['crypto-anarchy/ca.css'] += archCss;
 for (const [f, s] of Object.entries(files)) fs.writeFileSync(path.join(OUT, f), s);
 // the web app itself, read-only, on the demo ledger (user 2026-12-09: "see the demo-* users as readonly menus")

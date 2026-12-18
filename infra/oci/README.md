@@ -115,6 +115,8 @@ and has no default host.
 7. **Clients:** set the environment from [Client settings](#client-settings), and add
    `<nid>@<host>:8776` to `preferredSeeds` / `node.connect`.
 
+**One line (2026-12-18):** `bash infra/oci/install-oci.sh ubuntu@<ip> [--key …]` runs `new-seed.sh` with the 8 RIDs of `tools/publish/rids.json`. It installs the 1.7B **and** the 8B, and stops before installing anything if the VM has under 20 GB, unless you pass `--no-big`. Then `demo-setup.sh` serves the demo read-only at `https://demo.<ip-dashed>.sslip.io`. That copy has no `key_seed`, and Caddy refuses the write routes. Pass `--dry-run` to see the plan first.
+
 All in one go:
 ```sh
 infra/oci/new-seed.sh --host ubuntu@<ip> --rids "rad:… ×8" \
@@ -156,5 +158,7 @@ is rejected here. To switch to a fresh peer, set only `CA_OCI_HOST=<new host>`.
 | `llm-gate.mjs`, `llm-gate-setup.sh` | `infra/oci/llm-gate*.{mjs,sh}` | :8099; persons of cryptoAnarchy-Profiles only; own master key + separate `UPSTREAM_KEY_FILE`; `/ca` read API; `@cagate` |
 | `oci-auth.mjs` | `game/oci-auth.mjs` | own header `X-CA-Device`, own domain `cryptoanarchy-oci/1`; `CA_OCI_HOST` |
 | `bus-relay.mjs`, `bus-relay-deploy.sh` | `game/tools/oci/bus-relay*` | :7448, kind 29518 (`BUS_RELAY_KIND`), d-tags `cryptoanarchy:` only (`BUS_RELAY_D_PREFIXES`); curl probe instead of `bus-relay-probe.mjs` |
+| `install-oci.sh` | — (new) | one line: `new-seed.sh` with `rids.json`, both models, then `demo-setup.sh` |
+| `demo-setup.sh` | — (new) | `cryptoanarchy-demo.service`: read-only `ca serve --demo` on 127.0.0.1:7470, its own Caddy site `demo.<host>` |
 | `peer-setup.sh` | — (new) | Node 22 + headless `ca serve`; **untested** |
 | `terraform/{main,variables}.tf`, `cloud-init.yaml`, `deploy.sh`, `terraform.tfvars.example`, `.gitignore` | `infra/oci/*.tf`, `deploy.sh` | 4 OCPU / 24 GB, libp2p ingress, the raw :8080 ingress removed, minimal cloud-init |
