@@ -77,6 +77,27 @@ HOW
   TENANCY="$(sed -n 's/^tenancy *= *//p' "$CFG" | head -1)"
   [ -n "$REGION" ] || REGION="$(sed -n 's/^region *= *//p' "$CFG" | head -1)"
   [ -n "$REGION" ] || { echo "!! no region in ~/.oci/config: pass --region <your home region>" >&2; exit 2; }
+  # the API key, checked before terraform (its "401-NotAuthenticated, Failed to verify the HTTP(S) Signature" says
+  # nothing about why): a private key, its fingerprint the one in the config, and this machine's clock right
+  grep -q 'PRIVATE KEY' "$KF" || { echo "!! $KF is not a private key (the one from \"Download private key\", not the public one)" >&2; exit 2; }
+  FP_CFG="$(sed -n 's/^fingerprint *= *//p' "$CFG" | head -1 | tr -d ' ')"
+  FP_KEY="$(openssl rsa -pubout -outform DER -in "$KF" 2>/dev/null | openssl md5 -c | sed 's/^.*= *//')"
+  if [ -n "$FP_KEY" ] && [ "$FP_CFG" != "$FP_KEY" ]; then
+    echo "!! the fingerprint in ~/.oci/config ($FP_CFG) is not the one of $KF ($FP_KEY):" >&2
+    echo "   the config preview belongs to another key. In the console (My profile → API keys) find the key with" >&2
+    echo "   fingerprint $FP_KEY — or add this key again and paste ITS preview into ~/.oci/config" >&2
+    exit 2
+  fi
+  OCI_DATE="$(curl -sI -m 15 "https://identity.$REGION.oci.oraclecloud.com/" | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')"
+  if [ -n "$OCI_DATE" ]; then
+    SKEW=$(( $(date -u +%s) - $(date -u -d "$OCI_DATE" +%s) )); SKEW=${SKEW#-}
+    if [ "$SKEW" -gt 120 ]; then
+      echo "!! this machine's clock is ${SKEW}s off Oracle's (OCI refuses signatures more than ~5 min off). In WSL after a sleep:" >&2
+      echo "   sudo hwclock -s     (or in Windows PowerShell: wsl --shutdown, then open Ubuntu again)" >&2
+      exit 2
+    fi
+  fi
+  echo "API key: fingerprint $FP_KEY matches ~/.oci/config · clock ok · region $REGION"
   # the Terraform CLI
   if ! command -v terraform >/dev/null; then
     echo "installing the Terraform CLI (HashiCorp's apt repository; sudo)"
