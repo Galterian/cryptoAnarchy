@@ -4,7 +4,7 @@
 # Name and location (provides the choice, shows you the existing. Default is BG-22)").
 #
 #   bash fresh-start.sh [--dir ~/crypto-anarchy] [--name "Ivan Petrov"] [--region BG-22] [--home <dir>] [--port 7457]
-#                       [--no-serve] [--publish] [--yes] [--skip-radicle]
+#                       [--take @handle | --new] [--no-serve] [--publish] [--yes] [--skip-radicle]
 #
 #   1. checks git, Node ≥ 18 and the rad CLI (offers to install Radicle when it is missing)
 #   2. your Radicle identity (the first time `rad auth` asks you to make one: your own key, kept by Radicle) and the
@@ -46,6 +46,8 @@ while [ $# -gt 0 ]; do
     --dir) DIR="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --region) REGION="$2"; shift 2 ;;
+    --take) TAKE="$2"; shift 2 ;;       # a demo member to take over: @handle or id (ca onboard --people lists them)
+    --new) TAKE=new; shift ;;            # a new member, even where one is free
     --home) export CA_HOME="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --no-serve) SERVE=0; shift ;;
@@ -132,20 +134,48 @@ else
     else REGION=$(echo "$pickr" | tr '[:lower:]' '[:upper:]'); fi
   fi
 
+  # who you become (user 2026-12-19: "an option to reuse some of the demo users to take his place"): a demo member of the
+  # region you pick (their vouchers, trades, rings, packed deals — topped up to ≈ 5,000 gL), the first free one, or a new one
+  TAKE="${TAKE:-}"
+  if [ -z "$TAKE" ] && [ "$YES" != 1 ] && [ -n "$REGION" ]; then
+    PEOPLE=$(ca onboard --demo "$DEMO" --people --region "$REGION")
+    if [ "$(echo "$PEOPLE" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).length')" -gt 0 ]; then
+      echo "Demo members free to take over in $REGION (their vouchers and history become yours, topped up to ≈ 5,000 gL):"
+      echo "$PEOPLE" | node -e '
+        const r = JSON.parse(require("fs").readFileSync(0, "utf8")), gl = (m) => (m / 100).toLocaleString("en", { maximumFractionDigits: 0 });
+        r.forEach((p, i) => console.log(`  ${String(i + 1).padStart(2)}. ${p.name.padEnd(14)} @${p.handle.padEnd(12)} ${gl(p.value).padStart(7)} gL  ${String(p.vouchers).padStart(3)} vouchers  ${String(p.trades).padStart(3)} trades  ${p.rings} rings  ${p.packs} packed deals`));
+        console.log("   Enter = the first free one · n = a new member (your own history, made now)");'
+      t=$(ask "Who you become [1]: " "")
+      if [[ "$t" =~ ^[0-9]+$ ]]; then TAKE=$(echo "$PEOPLE" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((r[$t - 1] || {}).id || '')")
+      elif [[ "$t" =~ ^[nN] ]]; then TAKE=new; fi
+    fi
+  fi
+
   # ---- 5. the vouchers, trades and events
   say "5/6 making your place in the demo (signed events)"
   ARGS=(--demo "$DEMO" --name "$NAME"); [ -n "$REGION" ] && ARGS+=(--region "$REGION"); [ -n "$LOC" ] && ARGS+=(--loc "$LOC")
+  if [ "$TAKE" = new ]; then ARGS+=(--new); elif [ -n "$TAKE" ]; then ARGS+=(--take "$TAKE"); fi
   ca onboard "${ARGS[@]}" | node -e '
     const r = JSON.parse(require("fs").readFileSync(0, "utf8")), gl = (m) => (m / 100).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    if (r.mode === "claimed") console.log(`you have taken ${r.was}’s place (@${r.handle}, ${r.region}) with their vouchers, ratings and history: ≈ ${gl(r.value)} gL`);
+    if (r.mode === "claimed") console.log(`you have taken ${r.was}’s place (@${r.handle}, ${r.region}) with their vouchers, ratings and history: ≈ ${gl(r.value)} gL, ${r.rings} barter rings, ${r.packs} packed deals`);
     else console.log(`a new member @${r.handle} (${r.region}): ${r.vouchers} vouchers ≈ ${gl(r.value)} gL — ${Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(", ")}`);'
 fi
 
-# ---- 6. the node
+# ---- 6. the node — in DEMO MODE (the demo period: the shared demo HashGraph + my sandbox), and it says so
+SERVE_CMD="node bin/ca.mjs serve --demo demo/demo-events.json --port $PORT$([ "$PUBLISH" = 1 ] || echo ' --no-publish')"
+demo_banner() {
+  printf '\n\033[1;35m%s\033[0m\n' "  ┌─ DEMO MODE ─────────────────────────────────────────────────────────────────"
+  printf '\033[1;35m  │\033[0m %s\n' "cryptoAnarchy is in its demo period: your node plays the shared demo (40 people, 8 cities)" \
+    "and your place in it; what you sign is kept in your sandbox (demo/sandbox-events.json)." \
+    "" "the command (again any time, in $CA):" "  $SERVE_CMD" "" "then open http://127.0.0.1:$PORT — the header shows “demo · sandbox”"
+  printf '\033[1;35m%s\033[0m\n\n' "  └──────────────────────────────────────────────────────────────────────────────"
+}
 if [ "$SERVE" = 1 ]; then
   say "6/6 the node: http://127.0.0.1:$PORT"
+  demo_banner
   cd "$CA"
-  exec node bin/ca.mjs serve --demo "$DEMO" --port "$PORT" $([ "$PUBLISH" = 1 ] || echo --no-publish)
+  exec $SERVE_CMD
 else
-  say "6/6 done — start it with: cd $CA && node bin/ca.mjs serve --demo demo/demo-events.json --port $PORT --no-publish"
+  say "6/6 done"
+  demo_banner
 fi

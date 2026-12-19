@@ -16,9 +16,9 @@
 //   POST /api/demo/advance { days | to: 'next_month' }   demo: let time pass (month close → the monthly package)
 //   GET  /api/network            ledger branches / namespaces the peer reads, profile problems
 //   POST /api/act      { type, body, other_parent?, loc?, author? }   sign + append my next event
-//   POST /api/onboard  { name, region?, lat?, lon?, birth_year?, gender?, bio?, interests?, expertise? }  the first start (src/onboard.mjs),
+//   POST /api/onboard  { name, region?, take? (a demo member's id / @handle, or 'new'), lat?, lon?, birth_year?, gender?, bio?, interests?, expertise? }  the first start (src/onboard.mjs),
 //                      a job: demo → a member of my region taken over, or a new one with its whole history ≈ 5,000 gL; else my profile
-//   GET  /api/onboard  { needed, job: { running, steps, result, error }, regions }
+//   GET  /api/onboard  { needed, job: { running, steps, result, error }, regions, people (the demo members free to take over) }
 //   POST /api/profile  { handle, display_name, region, home, bio, offers_services, groups, birth_year, gender, interests, expertise }
 //   POST /api/offer-draft { holding, units?, text?, current?, expendable?, no_llm? }   the 1.7B picks what to ask for my voucher (or, with
 //     no holding and current.want, which of my vouchers to give for it); the units are made fair here
@@ -794,7 +794,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       const p = url.pathname;
       if (req.method === 'GET') {
         if (p === '/api/version') return send(200, await appVersion());
-        if (p === '/api/onboard') return send(200, plain({ needed: !!node.needsOnboard?.(), job: node.onboardJob?.() || null, regions: node.demo ? node.regions() : [] }));
+        if (p === '/api/onboard') return send(200, plain({ needed: !!node.needsOnboard?.(), job: node.onboardJob?.() || null, regions: node.demo ? node.regions() : [], people: node.demo && node.needsOnboard?.() ? node.people() : [] }));
         if (p === '/api/me') return send(200, V.me());
         if (p === '/api/state') return send(200, V.state());
         if (p.startsWith('/api/person/')) return send(200, V.person(decodeURIComponent(p.slice(12))));

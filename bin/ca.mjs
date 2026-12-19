@@ -29,7 +29,9 @@
 //   ca llm                                           where the 8B is and whether it answers
 //   ca onboard --demo <events.json> --name "…" [--region BG-22] [--loc lat,lon] [--born 1985] [--bio …]   the first start
 //            (src/onboard.mjs): a member of my region taken over, or a new one with its whole history ≈ 5,000 gL; this
-//            home plays it from then on. --regions: the demo's regions (members, free to take over, stations); --status
+//            home plays it from then on. --take <@handle|id>: that demo member (--people [--region BG-22] lists the ones
+//            free, with their vouchers, trades, rings, packed deals); --new: a new member even where one is free.
+//            --regions: the demo's regions (members, free to take over, stations); --status
 //   ca simulate [--persons 40] [--days 120] [--out file] [--me --me-handle galt]   a demo HashGraph for the viewer (--me: this node joins it)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -95,10 +97,11 @@ async function main() {
     case 'whoami': return console.log(node.identity.id);
     case 'onboard': {
       if (has('regions')) return out(node.demo ? node.regions() : []);
+      if (has('people')) return out(node.demo ? node.people(flag('region') || null) : []);
       const me = node.selfId?.() || node.identity.id, prof = node.state().profiles.get(me);
       if (has('status')) return out({ needed: node.needsOnboard(), id: me, name: prof?.display_name || prof?.handle || null, home: node.home });
       const loc = parseLoc(flag('loc'));
-      const r = await node.onboard({ name: flag('name'), region: flag('region'), ...(loc ? { lat: loc.lat, lon: loc.lon } : {}),
+      const r = await node.onboard({ name: flag('name'), region: flag('region'), ...(flag('take') ? { take: flag('take') } : has('new') ? { take: 'new' } : {}), ...(loc ? { lat: loc.lat, lon: loc.lon } : {}),
         ...(flag('born') ? { birth_year: Number(flag('born')) } : {}), ...(flag('bio') ? { bio: flag('bio') } : {}) }, { step: (t) => console.error(`  … ${t}`) });
       node.flush?.();
       return out(r);

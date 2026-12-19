@@ -24,7 +24,7 @@ import { eventHash } from '../src/events.mjs';
 import { createCatalog, loadCatalog } from '../src/catalog.mjs';
 import { createWorld } from './world.mjs';
 import os from 'node:os';
-import { openNode } from '../src/node.mjs';
+import { openNode, demoRules } from '../src/node.mjs';
 import { verifyEvent } from '../src/events.mjs';
 import { validatePlan, templatePlan, planProject } from '../src/project-plan.mjs';
 import { suggestions } from '../src/matcher.mjs';
@@ -1685,6 +1685,56 @@ for (const on of [true, false]) {
     && n2.state().profiles.get(r2.id)?.display_name === 'Carlos Ruiz' && r2.counts.registered >= 1 && r2.counts.wishes >= 1 && steps.at(-1) === 'done'
     && mine.some(e => e.type === 'gsp_register' && e.author === r2.id) && mine.some(e => e.type === 'wish'),
     `nobody in the region: a new member (${r2.handle}), vouched by ${r2.vouched}, ${r2.vouchers} vouchers ≈ ${Math.round(r2.value / 100)} gL, ${JSON.stringify(r2.counts)}, all valid, none from the played person`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// 46. Who I become (user 2026-12-19: "an option to reuse some of the demo users to take his place and to be able to get
+//     the generated vouchers for ~5,000.00 gL and recorded events of activity of trades, rings and packed deals"): the
+//     demo members free to take over are listed (not a station, not a played one), I pick one (take: @handle) or a new
+//     member even where one is free (take: 'new'); on the demo itself a new member and a taken-over one without any get
+//     a barter ring and a packed deal, all signed and valid
+{
+  const w = createWorld({ keySeed: 't46' }), NM = ['station', 'ana', 'boris', 'cveta', 'dimitar'];
+  const ids = NM.map(w.person), id = Object.fromEntries(NM.map((n, i) => [n, ids[i].id]));
+  const rules = JSON.parse(JSON.stringify(baseRules)), R46 = rules.versions.at(-1).data;
+  R46.start_pack.genesis = ids.map(x => x.id); R46.goods.attest_required = 0; R46.trade.settlement = 'barter';
+  for (const n of NM) w.emit(n, 'person_join', {}, { loc: SOF });
+  const stock = w.emit('station', 'gsp_register', { def: G('good_bread_loaf'), units: 5 }, { loc: SOF })._h;
+  w.emit('station', 'station_stock', { holding: stock, units: 5 }, { loc: SOF });
+  for (const [n, d, u] of [['boris', 'good_honey_jar', 20], ['cveta', 'good_bread_loaf', 40], ['dimitar', 'svc_haircut', 12]]) w.emit(n, 'gsp_register', { def: G(d), units: u }, { loc: SOF });
+  const profiles = NM.map((n, i) => newPerson(ids[i], { handle: n, display_name: n[0].toUpperCase() + n.slice(1), region: 'BG-22', home: { lat: SOF.lat + i * 0.001, lon: SOF.lon }, at: w.events[0].at }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-onb46-'));
+  const open = (home, sb) => { fs.mkdirSync(home, { recursive: true }); return openNode({ home, events: w.events, profiles, rules, keySeed: 't46', players: [id.ana], sandboxFile: path.join(dir, sb) }); };
+  const n1 = open(path.join(dir, 'a'), 'a.json'), list = n1.people();
+  ok(list.map(p => p.handle).sort().join() === 'boris,cveta,dimitar' && list.every(p => p.value >= 0 && 'trades' in p && 'rings' in p && 'packs' in p),
+    `the ones free to take over: not the station, not the played one (${list.map(p => p.handle).join(', ')}), each with its vouchers, trades, rings, packed deals`);
+  const r1 = await n1.onboard({ name: 'Picker', take: '@dimitar' });
+  ok(r1.mode === 'claimed' && r1.id === id.dimitar && n1.selfId() === id.dimitar, `I pick @dimitar (not the first free one, boris): ${r1.mode} ${r1.handle}`);
+  const n2 = open(path.join(dir, 'b'), 'b.json');
+  let why = '';
+  try { await n2.onboard({ name: 'X', take: '@station' }); } catch (e) { why = e.message; }
+  ok(/not a demo member free to take over/.test(why), `a station is not taken over (${why})`);
+  const r2 = await n2.onboard({ name: 'Fresh One', region: 'BG-22', take: 'new' });
+  ok(r2.mode === 'new' && r2.id !== id.boris && invariant(n2.state().S).drift === 0, `take: 'new' — a new member though boris is free (${r2.handle})`);
+  // on the demo everybody plays (not in the repo: tools/demo-fetch.sh): a ring and a packed deal, like the others have
+  const demoFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'demo', 'demo-events.json');
+  if (fs.existsSync(demoFile)) {
+    const d = JSON.parse(fs.readFileSync(demoFile, 'utf8'));
+    const dopen = (home, sb) => { fs.mkdirSync(home, { recursive: true }); return openNode({ home, events: d.events, profiles: d.profiles, rules: demoRules(d.rules, () => baseRules), keySeed: d.key_seed, players: d.players || (d.me ? [d.me] : []), sandboxFile: path.join(dir, sb) }); };
+    const n3 = dopen(path.join(dir, 'c'), 'c.json'), r3 = await n3.onboard({ name: 'Demo Newcomer', region: 'BG-22', take: 'new' }), S3 = n3.state().S;
+    const mine3 = n3.state().events.filter(e => e.author === r3.id);
+    const rings3 = [...S3.rings.values()].filter(r => r.status === 'done' && r.parties.includes(r3.id));
+    ok(r3.counts.rings >= 1 && r3.counts.packs >= 1 && rings3.length >= 2 && r3.counts.trades >= 1 && Math.abs(r3.value - 500_000) <= 500_000 * 0.05
+      && mine3.every(e => !S3.rejected.some(x => x.hash === e._hash)) && invariant(S3).drift === 0,
+      `the demo: a new member with trades, a barter ring and a packed deal, ≈ ${Math.round(r3.value / 100)} gL (${JSON.stringify(r3.counts)})`);
+    const n4 = dopen(path.join(dir, 'd'), 'd.json');
+    const bare = n4.people().find(p => !p.rings && !p.packs && p.value < 300_000);
+    if (bare) {
+      const r4 = await n4.onboard({ name: 'Demo Taker', take: bare.id }), S4 = n4.state().S;
+      ok(r4.mode === 'claimed' && r4.rings >= 1 && r4.packs >= 1 && r4.value >= 500_000 * 0.9 && invariant(S4).drift === 0,
+        `the demo: @${bare.handle} had no ring, no packed deal, ${Math.round(bare.value / 100)} gL — taken over: topped up to ≈ ${Math.round(r4.value / 100)} gL, ${r4.rings} ring, ${r4.packs} packed deal`);
+    }
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

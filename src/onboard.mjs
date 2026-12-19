@@ -10,10 +10,12 @@
 //   ob.regions()               the demo's regions: members, the ones free to take over, the stations
 //   ob.start(form) → job       runs onboard() in the background (the waiting widget polls ob.job())
 //   await ob.onboard(form, { step })
+//     demo, take:     the demo member I picked (form.take: id or @handle; people() lists them with their vouchers, trades,
+//                     rings, packed deals) — like a match; form.take = 'new': a new member even where one is free
 //     demo, a match:  the first member of my region (the demo's order) that is not a station, not played by a human and
 //                     not taken gets my name (a new signed profile); topped up to ≈ 5,000 gL if it holds less
 //     demo, none:     a new member: key from the demo seed, joins, two neighbours vouch, the monthly package, own
-//                     vouchers (goods attested by neighbours), wishes, trades both ways with ratings, a gift to the
+//                     vouchers (goods attested by neighbours), wishes, trades both ways with ratings, a barter ring and a packed deal, a gift to the
 //                     commons, priorities and votes, then gifts up to ≈ 5,000 gL — every one a signed sandbox event
 //     not the demo:   my profile (name, region, home)
 // The region comes from the place: the nearest person's home within 40 km (offline, no lookup service).
@@ -21,6 +23,7 @@ import crypto from 'node:crypto';
 import { identityFromSeed } from './identity.mjs';
 import { newPerson, updatePerson } from './profiles.mjs';
 import { packageOf, personView } from './economy.mjs';
+import { findRings, findPacks, ringBody, isRound } from './barter.mjs';
 
 export const ONBOARD_VALUE = 500_000;   // ≈ 5,000.00 gL (minor units)
 export const REGION_NAMES = { 'BG-01': 'Blagoevgrad', 'BG-02': 'Burgas', 'BG-03': 'Varna', 'BG-04': 'Veliko Tarnovo', 'BG-13': 'Pazardzhik', 'BG-16': 'Plovdiv', 'BG-18': 'Ruse', 'BG-22': 'Sofia', 'BG-24': 'Stara Zagora' };
@@ -66,6 +69,18 @@ export function makeOnboarding(n) {
     }
     return [...out.values()].sort((a, b) => b.members - a.members || (a.region < b.region ? -1 : 1));
   }
+  /** The demo members free to take over (user 2026-12-19: "an option to reuse some of the demo users to take his place"),
+   *  each with what comes with them: vouchers (≈ gL), trades, barter rings, packed deals, rating — a region's, or all */
+  function people(region = null) {
+    const { S, events, profiles } = n.state(), st = stationsOf(events);
+    const done = [...(S.rings?.values() || [])].filter(r => r.status === 'done');
+    return (n.fixedProfiles || []).filter(p => claimable(S, st, p) && (!region || p.region === region)).map(p => {
+      const v = personView(S, p.id), rs = done.filter(r => r.parties.includes(p.id));
+      return { id: p.id, handle: p.handle, name: profiles.get(p.id)?.display_name || p.display_name || p.handle, region: p.region || null, region_name: REGION_NAMES[p.region] || p.region || '',
+        value: v.wealth?.value || 0, vouchers: v.holdings.length, trades: [...S.trades.values()].filter(t => !t.ring && (t.buyer === p.id || t.seller === p.id)).length,
+        rings: rs.filter(r => isRound(r.legs)).length, packs: rs.filter(r => !isRound(r.legs)).length, score: Math.round(S.ratings.view(p.id).score) };
+    }).sort((a, b) => (a.region || '').localeCompare(b.region || '') || b.value - a.value);
+  }
 
   function form(f = {}) {
     const name = String(f.name || '').trim().replace(/\s+/g, ' ');
@@ -88,7 +103,8 @@ export function makeOnboarding(n) {
   }
 
   async function onboard(f, { step = () => {} } = {}) {
-    const { name, home, region, extra } = form(f);
+    const fm = form(f), { name, home, extra } = fm;
+    let region = fm.region;
     if (!n.demo) {
       step('signing your profile');
       const cur = n.myProfile();
@@ -96,8 +112,15 @@ export function makeOnboarding(n) {
     }
     ready();
     const { S, events } = n.state(), st = stationsOf(events);
-    const match = region && n.fixedProfiles.find(p => p.region === region && claimable(S, st, p));
+    // take: a demo member I picked (their id or @handle) · 'new': a new member · none: the first free one of my region
+    const take = String(f.take || '').trim().replace(/^@/, '');
+    let match = null;
+    if (take && take !== 'new') {
+      match = n.fixedProfiles.find(p => p.id === take || p.handle === take) || null;
+      if (!match || !claimable(S, st, match)) throw bad(`${take}: not a demo member free to take over (the list: ca onboard --people)`);
+    } else if (!take) match = (region && n.fixedProfiles.find(p => p.region === region && claimable(S, st, p))) || null;
     if (match) {
+      region = match.region || region;
       step(`taking over ${match.display_name}'s place in ${REGION_NAMES[region] || region}`);
       const cur = n.profiles().get(match.id);
       const p = updatePerson(cur, { display_name: name, ...extra }, n.demoIdentity(match.id));
@@ -105,11 +128,16 @@ export function makeOnboarding(n) {
       n.invalidate();
       await pause();
       const g = makeGiver(match.id, region, home);
+      // a barter ring and a packed deal, if their history has none yet (like the other participants) — after the top-up: something to give
+      const done = [...(n.state().S.rings?.values() || [])].filter(r => r.status === 'done' && r.parties.includes(match.id));
+      const had = { rings: done.filter(r => isRound(r.legs)).length, packs: done.filter(r => !isRound(r.legs)).length };
+      const dc = { ...had, wishes: 0 };
       const before = g.worth();
       if (before < ONBOARD_VALUE * 0.95) { step('topping up your vouchers to ≈ 5,000 gL'); await g.fill(); }
+      if (!had.rings || !had.packs) { step('a barter ring and a packed deal, with you in (what you hold now)'); await dealsFor(match.id, g, { counts: dc }); }
       n.takeClaim({ as: match.id, handle: match.handle, name, was: match.display_name, region, profile: p });
       step('done');
-      return { mode: 'claimed', id: match.id, handle: match.handle, was: match.display_name, region, value: g.worth(), topped_up: g.count };
+      return { mode: 'claimed', id: match.id, handle: match.handle, was: match.display_name, region, value: g.worth(), topped_up: g.count, rings: dc.rings, packs: dc.packs, new_rings: dc.rings - had.rings, new_packs: dc.packs - had.packs };
     }
     return newcomer(name, region, home, extra, step);
   }
@@ -179,6 +207,76 @@ export function makeOnboarding(n) {
     return g;
   }
 
+  // barter rings and packed deals, like the demo's people have (user 2026-12-19: "recorded events of activity of
+  // trades, rings and packed deals"): the matcher's fair ones with me in them, else balanced by hand from what people
+  // wish and hold — posted by me, signed by every party, the last signature swaps the vouchers
+  async function dealsFor(id, g, { mine = [], pkgDefs = new Set(), counts }) {
+    const sign = (who, type, body, o) => n.sign(who, type, body, o);
+    const tol = (Number(n.state().S.rules?.trade?.barter_tolerance_pct) || 15) / 100;
+    const signable = (pid) => pid === id || g.donors.includes(pid);
+    // post it (me), every party signs; the last signature swaps the vouchers
+    const close = (legs) => {
+      const ring = sign(id, 'ring', ringBody({ legs }));
+      if (!ring.applied) return false;
+      for (const party of [...new Set(legs.flatMap(l => [l.from, l.to]))]) sign(party, 'ring_sign', { ring: ring.event._hash }, { other_parent: ring.event._hash });
+      return n.state().S.rings?.get(ring.event._hash)?.status === 'done';
+    };
+    const fairOf = (vals) => (Math.max(...vals) - Math.min(...vals)) / Math.max(...vals) <= tol;
+    // units for each leg (≤ what is free) so every party gives about what it gets: the smallest total that fits
+    const balance = (legs) => {
+      let best = null;
+      const rec = (i, us) => {
+        if (i === legs.length) { const vals = us.map((u, k) => u * legs[k].v); if (fairOf(vals) && (!best || vals[0] < best.v)) best = { us: [...us], v: vals[0] }; return; }
+        for (let u = 1; u <= Math.min(legs[i].free, 12); u++) { us.push(u); rec(i + 1, us); us.pop(); }
+      };
+      rec(0, []);
+      return best && legs.map((l, k) => ({ from: l.from, to: l.to, holding: l.holding, units: best.us[k] }));
+    };
+    // the matcher's own first (fair, with me, every party one this node signs for)
+    const mineIn = (r) => r.fair && r.parties.includes(id) && r.parties.every(signable);
+    const found = findRings(n.state().S, { limit: 20, maxLen: 4, focus: id }).find(mineIn);
+    if (found && close(found.legs)) counts.rings++;
+    const wishesOf = (S, who) => new Set([...(S.wishes?.get(who)?.values() || [])].map(w => w.def));
+    // else a circle me → A → B → me: A wishes what I give, B wishes what A gives; I wish what B gives (a wish like any)
+    if (!counts.rings) {
+      // what I give: any voucher I hold free (my own first, then the package's)
+      const S = n.state().S, my = g.free([id]).sort((p, q) => pkgDefs.has(p.h.def.id) - pkgDefs.has(q.h.def.id));
+      let tries = 0;
+      outer: for (const x of my) for (const a of g.donors.slice(0, 40)) {
+        if (!wishesOf(S, a).has(x.h.def.id)) continue;
+        for (const y of g.free([a]).filter(y => y.h.def.id !== x.h.def.id)) for (const b of g.donors.slice(0, 40)) {
+          if (b === a || !wishesOf(S, b).has(y.h.def.id)) continue;
+          const z = g.free([b]).find(z => ![x.h.def.id, y.h.def.id].includes(z.h.def.id) && !pkgDefs.has(z.h.def.id) && g.val(z.h) > 0);
+          if (!z) continue;
+          const legs = balance([{ from: id, to: a, holding: x.h.id, free: x.units, v: g.val(x.h) }, { from: a, to: b, holding: y.h.id, free: y.units, v: g.val(y.h) }, { from: b, to: id, holding: z.h.id, free: z.units, v: g.val(z.h) }]);
+          if (!legs) continue;
+          if (!wishesOf(n.state().S, id).has(z.h.def.id) && sign(id, 'wish', { def: ref(z.h.def), units: legs[2].units }).applied) counts.wishes++;
+          if (close(legs)) { counts.rings++; break outer; }
+          if (++tries >= 8) break outer;
+        }
+      }
+    }
+    await pause();
+    // a packed deal (a barter with one person, signed by both): the matcher's, else mine with a neighbour, balanced —
+    // the one who wishes what I give first
+    const pack = findPacks(n.state().S, { limit: 20, focus: id }).find(mineIn);
+    if (pack && close(pack.legs)) counts.packs++;
+    if (!counts.packs) {
+      const S = n.state().S, my = g.free([id]);
+      const others = g.free().filter(t => !pkgDefs.has(t.h.def.id) && g.val(t.h) > 0);
+      let tries = 0;
+      outer: for (const x of my) {
+        const cands = others.filter(t => t.h.def.id !== x.h.def.id).sort((p, q) => wishesOf(S, q.owner).has(x.h.def.id) - wishesOf(S, p.owner).has(x.h.def.id));
+        for (const t of cands.slice(0, 6)) {
+          const legs = balance([{ from: id, to: t.owner, holding: x.h.id, free: x.units, v: g.val(x.h) }, { from: t.owner, to: id, holding: t.h.id, free: t.units, v: g.val(t.h) }]);
+          if (!legs) continue;
+          if (close(legs)) { counts.packs++; break outer; }
+          if (++tries >= 6) break outer;
+        }
+      }
+    }
+  }
+
   // No match: a new member with a whole history of its own
   async function newcomer(name, region, home, extra, step) {
     step('your key and your profile');
@@ -189,7 +287,7 @@ export function makeOnboarding(n) {
     n.sandboxProfiles.set(id, prof);
     n.invalidate();
     await pause();
-    const counts = { vouches: 0, package: 0, registered: 0, attests: 0, wishes: 0, trades: 0, ratings: 0, commons: 0, priorities: 0, votes: 0, gifts: 0 };
+    const counts = { vouches: 0, package: 0, registered: 0, attests: 0, wishes: 0, trades: 0, ratings: 0, rings: 0, packs: 0, commons: 0, priorities: 0, votes: 0, gifts: 0 };
     const sign = (who, type, body, o) => n.sign(who, type, body, o);
 
     step('joining: the neighbours vouch for you');
@@ -210,10 +308,13 @@ export function makeOnboarding(n) {
     const all = n.catalog().list().filter(d => ['good', 'service'].includes(d.gsp) && d.ref_value > 0 && d.ref_value <= 5000 && d.repo !== 'infrastructure'
       && !(Array.isArray(d.raw?.inputs) && d.raw.inputs.length) && !['project_effort', 'industry_effort'].includes(d.voucher || d.raw?.voucher) && d.raw?.schema !== 'ca.factory/1');
     const mine = [];
+    // what the others wish for first: then a ring or a packed deal can close with what I make
+    const wanted = new Set([...(n.state().S.wishes?.entries() || [])].filter(([who]) => who !== id).flatMap(([, m]) => [...m.values()].map(w => w.def)));
     for (const gsp of ['service', 'good']) {
       const list = all.filter(d => d.gsp === gsp && !pkgDefs.has(d.id));
       if (!list.length) continue;
-      const d = pick(list), units = Math.max(2, Math.min(12, Math.floor(30_000 / d.ref_value)));
+      const pref = list.filter(d => wanted.has(d.id));
+      const d = pick(pref.length ? pref : list), units = Math.max(2, Math.min(12, Math.floor(30_000 / d.ref_value)));
       const r = sign(id, 'gsp_register', { def: ref(d), units }, { loc: home ? { ...home, ...(region ? { region } : {}) } : undefined });
       if (!r.applied) continue;
       counts.registered++;
@@ -226,7 +327,10 @@ export function makeOnboarding(n) {
     await pause();
 
     step('your wishes');
-    for (const d of [...all].sort(() => crypto.randomInt(3) - 1).filter(d => !pkgDefs.has(d.id) && !mine.some(m => m.def.id === d.id)).slice(0, 3)) {
+    // what the neighbours hold free first (a ring or a packed deal can bring it), then anything
+    const held = new Set(g.free().map(x => x.h.def.id));
+    const wishable = [...all].sort(() => crypto.randomInt(3) - 1).filter(d => !pkgDefs.has(d.id) && !mine.some(m => m.def.id === d.id)).sort((a, b) => held.has(b.id) - held.has(a.id));
+    for (const d of wishable.slice(0, 3)) {
       if (sign(id, 'wish', { def: ref(d), units: int(1, 4) }).applied) counts.wishes++;
     }
     await pause();
@@ -267,6 +371,13 @@ export function makeOnboarding(n) {
         if (r.applied) { took++; counts.trades++; rate(r.event._hash, id, n.demoIdentity(o.seller) && !n.reserved.has(o.seller) ? o.seller : null); }
       }
     }
+    await pause();
+
+    // barter rings and packed deals, like the demo's people have (user 2026-12-19: "recorded events of activity of
+    // trades, rings and packed deals"): the matcher's fair ones with me in them, posted by me, signed by every party —
+    // the last signature swaps the vouchers; no packed deal found: my own with a neighbour (packWith, balanced)
+    step('barter rings and packed deals: with you in, the units balanced');
+    await dealsFor(id, g, { mine, pkgDefs, counts });
     await pause();
 
     step('the commons: a gift to the pool, your priorities, your votes');
@@ -310,5 +421,5 @@ export function makeOnboarding(n) {
     })();
     return jobView();
   }
-  return { needsOnboard, regions, regionAt, onboard, start, job: jobView };
+  return { needsOnboard, regions, people, regionAt, onboard, start, job: jobView };
 }

@@ -43,20 +43,37 @@ location. The one difference from a phone is that it serves 8B requests through 
 
 ## The first start (demo phase)
 
+**cryptoAnarchy runs in demo mode during the demo period.** Every node plays the shared demo, plus its own sandbox.
+The header shows **demo · sandbox**. Start it in the cryptoAnarchy root:
+
+```
+~/crypto-anarchy/cryptoAnarchy$ node bin/ca.mjs serve --demo demo/demo-events.json --port 7460
+```
+
+Then open http://127.0.0.1:7460.
+- `demo/demo-events.json` isn't in the repo: `bash tools/demo-fetch.sh` downloads it.
+- The installer (`tools/desktop/wsl-install.sh` → `fresh-start.sh`) starts the same command on its default port, 7457.
+  It adds `--no-publish`, so a new node keeps its sandbox local until you choose `--publish`. It prints this command in a
+  DEMO MODE box.
+- Every event and every deal in the demo period is a real one. They are kept, never removed.
+
 Every new install (the phone's APK, a fresh desktop) starts on the demo HashGraph (`demo/demo-events.json`: 40
 simulated people in eight Bulgarian cities, keys from the demo's seed) and its **sandbox** (`demo/sandbox-events.json`):
 acts are signed events kept there, on top of the demo.
 
 ```
- welcome dialog / ca onboard ── name (required), region (the list, or the location service), the rest optional
+ welcome dialog / ca onboard ── name (required), region (the list, or the location service), who I become, the rest optional
           │
           ▼  src/onboard.mjs (a job: the waiting widget follows GET /api/onboard)
-   a free member in my region? ── yes ──► their profile signed again with my name; topped up to ≈ 5,000 gL
-          │ no                              (not a station, not played by a human, not taken)
+   who I become: one I pick (take: @handle — the list shows each one's vouchers, trades, rings, packed deals),
+   else the first free member of my region ── ► their profile signed again with my name; topped up to ≈ 5,000 gL;
+          │ none free, or take: 'new'           a barter ring and a packed deal if they have none
+          │                                     (not a station, not played by a human, not taken)
           ▼
    a new member (key = sha256(seed:handle))
      person_join · 2 neighbours vouch · the monthly package · own vouchers (+ attests) · wishes ·
-     trades both ways (+ ratings) · a gift to the pool · priorities · votes · gifts up to ≈ 5,000 gL
+     trades both ways (+ ratings) · a barter ring · a packed deal · a gift to the pool · priorities · votes ·
+     gifts up to ≈ 5,000 gL
           │
           ▼
    <home>/demo-claim.json: this node plays that person from then on
@@ -83,6 +100,9 @@ node bin/ca.mjs sync                        # Radicle fetch + push my branches
 
 node bin/ca.mjs simulate --out demo/demo-events.json && node bin/ca.mjs serve --demo demo/demo-events.json
 node bin/ca.mjs onboard --demo demo/demo-events.json --name "Ivan Petrov" --region BG-22   # the first start, from a terminal
+node bin/ca.mjs onboard --demo demo/demo-events.json --people --region BG-22     # the demo members free to take over (vouchers, trades, rings, packed deals)
+node bin/ca.mjs onboard --demo demo/demo-events.json --name "Ivan Petrov" --take @stoyan   # become that one (topped up to ≈ 5,000 gL)
+node bin/ca.mjs onboard --demo demo/demo-events.json --name "Ivan Petrov" --region BG-22 --new   # a new member, even where one is free
 ```
 
 A fresh desktop (Linux, macOS, WSL): full clones of the eight repos, the Radicle node, your place in the demo, the node.

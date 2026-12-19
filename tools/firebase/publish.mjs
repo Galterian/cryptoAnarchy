@@ -81,9 +81,22 @@ const need = pop.uploadRequiredHashes || [];
 console.log(`upload ${need.length} of ${Object.keys(files).length}`);
 if (need.length) {
   const up = new Client({ urlPrefix: pop.uploadUrl, auth: true });
+  // a dropped connection (ETIMEDOUT, ECONNRESET …) or a 5xx: the same file again, up to 5 times, waiting longer each time
+  // (nothing is live before step 3; a rerun of this script uploads only what Hosting still lacks)
+  let n = 0;
   for (const h of need) {
-    const res = await up.request({ method: 'POST', path: `/${h}`, body: body[h], resolveOnHTTPError: true, responseType: 'stream' });
-    if (res.status !== 200) throw new Error(`upload ${h}: HTTP ${res.status}`);
+    for (let a = 1; ; a++) {
+      try {
+        const res = await up.request({ method: 'POST', path: `/${h}`, body: body[h], resolveOnHTTPError: true, responseType: 'stream' });
+        if (res.status === 200) break;
+        if (res.status < 500 || a >= 5) throw new Error(`upload ${h}: HTTP ${res.status}`);
+      } catch (e) {
+        if (a >= 5 || /HTTP [1-4]\d\d/.test(e.message)) throw e;
+        console.log(`  upload ${h.slice(0, 12)}…: ${e.original?.code || e.code || e.message} — again (${a}/5)`);
+      }
+      await new Promise(r => setTimeout(r, 2000 * a * a));
+    }
+    if (++n % 20 === 0) console.log(`  ${n}/${need.length}`);
   }
 }
 

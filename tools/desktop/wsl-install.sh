@@ -5,7 +5,7 @@
 #
 #   curl -fsSL https://dimensions-4e9ae.web.app/crypto-anarchy/install/wsl-install.txt | bash
 #   bash tools/desktop/wsl-install.sh [--dir ~/crypto-anarchy] [--no-llm] [--big] [--no-radicle] [--no-start] [--yes]
-#                                     [--name "Ivan Petrov"] [--region BG-22]
+#                                     [--name "Ivan Petrov"] [--region BG-22] [--take @handle | --new]
 #
 #   1. packages: git, curl, build tools, python3 (apt)
 #   2. Node 22 (nvm, in your home; nothing system-wide)
@@ -18,7 +18,8 @@
 #      in ~/.local/share/cryptoanarchy-llm, a user service `cryptoanarchy-llm` on 127.0.0.1:8095 (the app's local
 #      1.7B: src/llm.mjs looks there first); --big also the 8B on :8096 (5 GB download, needs ≥ 12 GB of RAM for WSL);
 #      --no-llm: none (the app then uses the OCI gate's)
-#   7. tools/desktop/fresh-start.sh: your name and region, your place in the demo, and the node on http://127.0.0.1:7457
+#   7. tools/desktop/fresh-start.sh: your name and region, your place in the demo, and the node in DEMO MODE on
+#      http://127.0.0.1:7457 (node bin/ca.mjs serve --demo demo/demo-events.json --port 7457 --no-publish)
 #      (--no-start: everything but this step)
 #
 # Idempotent: run it again to update (pulls the repos, re-checks the model's hash).
@@ -49,7 +50,8 @@ while [ $# -gt 0 ]; do
     --no-radicle) RADICLE=0 ;;
     --no-start) START=0 ;;
     --yes|-y) YES=1; FS+=(--yes) ;;
-    --name|--region|--home|--port) FS+=("$1" "$2"); shift ;;
+    --name|--region|--home|--port|--take) FS+=("$1" "$2"); shift ;;
+    --new) FS+=(--new) ;;
     -h|--help) sed -n '2,27p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "unknown argument $1 (--help)" >&2; exit 2 ;;
   esac
@@ -185,3 +187,4 @@ if [ "$START" = 1 ]; then
   exec bash "$CA/tools/desktop/fresh-start.sh" --dir "$DIR" --skip-radicle "${FS[@]}"
 fi
 say "7/7 done — your place in the demo and the node: bash $CA/tools/desktop/fresh-start.sh --dir $DIR --skip-radicle"
+echo "the node runs in DEMO MODE (the demo period): cd $CA && node bin/ca.mjs serve --demo demo/demo-events.json --port 7457 --no-publish"

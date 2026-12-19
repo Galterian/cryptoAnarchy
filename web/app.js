@@ -349,7 +349,7 @@ async function boot() {
 // src/onboard.mjs does it as a job on the node; the widget follows its steps (a reload in between finds it running).
 async function onboard() {
   const info = await api('onboard').catch(() => ({ regions: [] }));
-  const regs = info.regions || [];
+  const regs = info.regions || [], ppl = info.people || [];
   $('main').insertAdjacentHTML('beforeend', `<dialog id="onboardDialog" class="onbdlg"><div id="onbBody"></div></dialog>`);
   const d = $('#onboardDialog'), body = $('#onbBody');
   d.addEventListener('cancel', (ev) => ev.preventDefault());   // the name is needed: no Esc
@@ -358,10 +358,11 @@ async function onboard() {
   const regionOpt = (r) => `<option value="${esc(r.region)}">${esc(r.name)} (${esc(r.region)}) — ${r.members} members, ${r.free ? `${r.free} free to take over` : 'none free: a new member'}${r.stations.length ? ` · ${esc(r.stations.join(', '))}` : ''}</option>`;
   body.innerHTML = `<form id="onbForm" class="fields" autocomplete="off">
     <h3 class="wide">Welcome to cryptoAnarchy</h3>
-    <div class="wide muted small">${S.demo ? 'Demo phase: you take over a member of your region under your name (their vouchers, ratings and history, topped up to ≈ 5,000 gL); where none is free you start as a new member — the node makes your whole history: the monthly package, your own vouchers, wishes, trades, ratings, votes, ≈ 5,000 gL.' : 'Your profile, signed with your key: only the name is needed.'}</div>
+    <div class="wide muted small">${S.demo ? 'Demo phase: you take over a member of the demo under your name — the first free one of your region, or the one you pick below (their vouchers, ratings and history, topped up to ≈ 5,000 gL) — or you start as a new member: the node makes your whole history (the monthly package, your own vouchers, wishes, trades, a barter ring, a packed deal, ratings, votes, ≈ 5,000 gL).' : 'Your profile, signed with your key: only the name is needed.'}</div>
     <label class="wide">your name <input name="name" required maxlength="64" autocomplete="name"></label>
     <div class="wide row"><button type="button" id="onbLoc">Use my location</button> <span id="onbWhere" class="small muted"></span></div>
     ${regs.length ? `<label class="wide">region <select name="region"><option value="">from my location (else Sofia, BG-22)</option>${regs.map(regionOpt).join('')}<option value="other">another region (type it below)</option></select></label>` : ''}
+    ${ppl.length ? `<label class="wide">who you become <select name="take" id="onbTake"></select></label><div class="wide small muted" id="onbWho"></div>` : ''}
     <details class="wide"><summary class="muted small">more about me (optional)</summary><div class="fields">
       <label>region code <input name="region_code" placeholder="BG-22" size="7"></label>
       <label>born (year) <input name="birth_year" inputmode="numeric" size="5"></label>
@@ -370,6 +371,28 @@ async function onboard() {
     <div class="wide row"><button type="submit" id="onbGo">Start</button> <span id="onbOut" class="small"></span></div></form>`;
   const f = $('#onbForm'), where = $('#onbWhere'), out = $('#onbOut');
   let here = null;
+  // who you become (user 2026-12-19: "an option to reuse some of the demo users to take his place"): the first free
+  // member of the region, one I pick (their vouchers, trades, rings, packed deals — topped up to ≈ 5,000 gL), or a new one
+  const takeSel = $('#onbTake'), whoNote = $('#onbWho');
+  const fillTake = () => {
+    if (!takeSel) return;
+    const reg = (f.region_code?.value || '').trim().toUpperCase() || (f.region?.value && f.region.value !== 'other' ? f.region.value : '') || (here ? near(here) : '') || 'BG-22';
+    const cur = takeSel.value, mine = ppl.filter(p => p.region === reg), rest = ppl.filter(p => p.region !== reg);
+    const opt = (p) => `<option value="${esc(p.id)}">${esc(p.name)} (@${esc(p.handle)}) — ${glb(p.value)} · ${p.vouchers} vouchers · ${p.trades} trades · ${p.rings} rings · ${p.packs} packed deals</option>`;
+    takeSel.innerHTML = `<option value="">${mine.length ? `the first free member of ${esc(REGION[reg] || reg)} (automatic)` : `a new member in ${esc(REGION[reg] || reg)} (none free there)`}</option><option value="new">a new member — your own history, made now (≈ 5,000 gL)</option>`
+      + (mine.length ? `<optgroup label="take over in ${esc(REGION[reg] || reg)}">${mine.map(opt).join('')}</optgroup>` : '')
+      + (rest.length ? `<optgroup label="take over elsewhere">${rest.map(opt).join('')}</optgroup>` : '');
+    if ([...takeSel.options].some(o => o.value === cur)) takeSel.value = cur;
+    showWho();
+  };
+  const showWho = () => {
+    if (!whoNote) return;
+    const p = ppl.find(x => x.id === takeSel.value);
+    whoNote.textContent = p ? `you become ${p.name}'s place in ${p.region_name}: their vouchers, ratings (${p.score}) and history — topped up to ≈ 5,000 gL; a barter ring and a packed deal are made if they have none`
+      : takeSel.value === 'new' ? 'a new member: two neighbours vouch, the monthly package, your own vouchers, wishes, trades, a barter ring, a packed deal, votes — every one a signed event'
+      : 'the first free member of your region, else a new member';
+  };
+  if (takeSel) { takeSel.onchange = showWho; f.region?.addEventListener('change', fillTake); f.region_code?.addEventListener('input', fillTake); }
   // the region the node will find: the nearest person's (within 40 km)
   const near = (p) => { let best = null; for (const q of S.map?.persons || []) if (q.region && Number.isFinite(q.lat)) { const dd = Math.hypot(q.lat - p.lat, (q.lon - p.lon) * Math.cos(p.lat * Math.PI / 180)) * 111; if (dd <= 40 && (!best || dd < best.d)) best = { d: dd, region: q.region }; } return best?.region || null; };
   const locate = () => {
@@ -381,9 +404,11 @@ async function onboard() {
       where.className = 'small ok';
       where.textContent = r ? `📍 ${REGION[r] || r} (${r})` : `📍 ${here.lat.toFixed(2)}, ${here.lon.toFixed(2)} — no demo region near: pick one, or a new member`;
       if (r && f.region && !f.region.value) f.region.value = r;
+      fillTake();
     }, (e) => { where.className = 'small muted'; where.textContent = `location off (${e.code === 1 ? 'not allowed' : 'not found'}): pick your region`; }, { timeout: 15000, maximumAge: 600000 });
   };
   $('#onbLoc').onclick = locate;
+  fillTake();
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const v = Object.fromEntries(new FormData(f)), by = String(v.birth_year || '').trim() ? Number(v.birth_year) : undefined;
@@ -393,7 +418,7 @@ async function onboard() {
     if (by !== undefined && !Number.isInteger(by)) { out.className = 'small err'; out.textContent = 'born: a year, e.g. 1985'; return; }
     $('#onbGo').disabled = true; out.className = 'small muted'; out.textContent = 'starting…';
     try {
-      await post('onboard', { name: v.name.trim(), ...(region ? { region } : {}), ...(here && !region ? here : here ? { lat: here.lat, lon: here.lon } : {}),
+      await post('onboard', { name: v.name.trim(), ...(region ? { region } : {}), ...(v.take ? { take: v.take } : {}), ...(here && !region ? here : here ? { lat: here.lat, lon: here.lon } : {}),
         ...(by !== undefined ? { birth_year: by } : {}), ...(v.gender?.trim() ? { gender: v.gender.trim() } : {}), ...(v.bio?.trim() ? { bio: v.bio.trim() } : {}) });
       wait(v.name.trim());
     } catch (e) { $('#onbGo').disabled = false; out.className = 'small err'; out.textContent = e.message; }
@@ -411,8 +436,8 @@ async function onboard() {
         const r = j.result;
         if (j.error || !r) { $('#onbEnd').innerHTML = `<div class="err small">${esc(j.error || 'it stopped')}</div><div class="row"><button type="button" id="onbAgain">Back</button></div>`; $('#onbAgain').onclick = () => location.reload(); return; }
         const who = esc(name || S.names.get(r.id) || r.handle);
-        const msg = r.mode === 'claimed' ? `You are ${who} now: ${esc(r.was)}'s place in ${esc(REGION[r.region] || r.region)} (@${esc(r.handle)}) — their vouchers, ratings and history are yours ${glb(r.value)}.`
-          : r.mode === 'new' ? `Welcome, ${who}: a new member (@${esc(r.handle)}) — vouched for by ${r.vouched}, ${r.vouchers} vouchers ${glb(r.value)} (the monthly package ${glb(r.package_value)}), ${r.counts.trades} trades, ${r.counts.ratings} ratings, ${r.counts.votes} votes.`
+        const msg = r.mode === 'claimed' ? `You are ${who} now: ${esc(r.was)}'s place in ${esc(REGION[r.region] || r.region)} (@${esc(r.handle)}) — their vouchers, ratings and history are yours ${glb(r.value)}${r.new_rings || r.new_packs ? ` (+ ${[r.new_rings ? 'a barter ring' : '', r.new_packs ? 'a packed deal' : ''].filter(Boolean).join(' and ')})` : ''}.`
+          : r.mode === 'new' ? `Welcome, ${who}: a new member (@${esc(r.handle)}) — vouched for by ${r.vouched}, ${r.vouchers} vouchers ${glb(r.value)} (the monthly package ${glb(r.package_value)}), ${r.counts.trades} trades, ${r.counts.rings} barter ring${r.counts.rings === 1 ? '' : 's'}, ${r.counts.packs} packed deal${r.counts.packs === 1 ? '' : 's'}, ${r.counts.ratings} ratings, ${r.counts.votes} votes.`
           : 'Your profile is signed.';
         $('#onbEnd').innerHTML = `<div>${msg}</div><div class="row"><button type="button" id="onbDone">Continue</button></div>`;
         $('#onbDone').onclick = () => location.reload();
