@@ -416,7 +416,7 @@ const installPage = page('cryptoAnarchy — install', `    <h1 class="page-title
       <li>Click <b>Add</b>. The console shows a <b>Configuration file preview</b> (user, fingerprint, tenancy, region, key_file): copy it into
         <code>~/.oci/config</code> (<code>nano ~/.oci/config</code>, paste) and change its last line to <code>key_file=~/.oci/oci_api_key.pem</code>.</li>
     </ol>
-    <p class="muted">The key is yours: it stays in <code>~/.oci</code> on your machine; the script only reads the tenancy and the region from the config and hands the key to terraform.</p>
+    <p class="muted"><b>Everything is your own:</b> your Oracle account and its Always Free share, your API key (it stays in <code>~/.oci</code> on your machine; the script reads only the tenancy and the region from the config and hands the key to terraform), your VM and its ssh key (<code>infra/oci/terraform/keys/</code>, made on your machine, never in the repo), and the identities made on the VM itself (its Radicle seed key, its peer key). Nobody else's key is used, and yours is never shared: the repos keep none of it. The only thing in common is the data: your seed fetches the public cryptoAnarchy repos from the network (<code>--upstream none</code>: only by gossip).</p>
     <h3>3. The install script: <code>install-oci.sh</code></h3>
     <ol>
       <li>From your desktop (the WSL install above), in <code>~/crypto-anarchy/cryptoAnarchy</code>:

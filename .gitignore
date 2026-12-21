@@ -23,3 +23,6 @@ ios/Frameworks/
 ios/CryptoAnarchy.xcodeproj/
 ios/CryptoAnarchy/Info.plist
 ios/build/
+
+# a user's own OCI peer record (infra/oci/new-seed.sh writes it on their machine): never shared
+
