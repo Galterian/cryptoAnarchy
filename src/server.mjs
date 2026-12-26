@@ -822,6 +822,14 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/events') return send(200, V.events(q));
         if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all === '1' }));
         if (p === '/api/network') return send(200, V.network());
+        // the Resource Gateway (src/gateway.mjs): pairing requests waiting for me, my paired systems
+        if (p === '/api/gateway') {
+          const me = (node.demo && q.as) || node.selfId?.() || node.identity.id, S = node.state().S;
+          // rev: changes when one of my gateway resources or hand-overs does (the wallet refreshes then)
+          const rev = [...S.holdings.values()].filter(h => h.gw && (h.author === me || h.owners.has(me))).map(h => `${h.id.slice(0, 6)}${h.gw.state[0]}${h.owners.get(me) || 0}${S.market.get(h.def.id)?.value ?? ''}`).join('')
+            + [...(S.gw_handovers?.values() || [])].filter(x => x.to === me || x.issuer === me).map(x => x.status[0]).join('') + (S.gateways?.size || 0);
+          return send(200, plain({ port: node.gateway?.port || null, pending: node.gateway?.pending() || [], systems: [...(S.gateways?.values() || [])].filter(g => g.sponsor === me), rev }));
+        }
         if (p === '/api/llm') return send(200, await V.llm());
         if (p.startsWith('/api/swap/')) {
           const [hid, file] = p.slice(10).split('/').map(decodeURIComponent);
@@ -897,6 +905,8 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/pickup') return send(200, V.pickup(b));
         if (p === '/api/courier/scan') return send(200, V.courierScan(b));
         if (p === '/api/sync') return send(200, node.sync({ push: b.push !== false }));
+        if (p === '/api/gateway/approve') { if (!node.gateway) return send(404, { error: 'no gateway on this node (ca serve without --no-gateway)' }); return send(200, node.gateway.approve(String(b.system || ''))); }
+        if (p === '/api/gateway/deny') return send(200, node.gateway?.deny(String(b.system || '')) || { ok: false });
       }
       return send(404, { error: 'not found' });
     } catch (e) {

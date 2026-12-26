@@ -201,6 +201,12 @@ ${v.uri}`);
         console.log(`trace: ${node.trace.file}`);
       }
       startServer(node, { port });
+      // the Resource Gateway (src/gateway.mjs): programs on this device register their resources as my Goods — loopback,
+      // on the next port (7457 → 7458); --gateway-port N, --no-gateway: off
+      if (!has('no-gateway')) {
+        const { startGateway } = await import('../src/gateway.mjs');
+        node.gateway = startGateway(node, { port: Number(flag('gateway-port', process.env.CA_GATEWAY_PORT || port + 1)) });
+      }
       // my piece of the regional HashGraph on this drive, kept up to date (src/hashgraph-piece.mjs)
       // and fetched from Radicle: only the branches of its authors, single-branch at depth 1 (src/piece-sync.mjs);
       // --no-piece-sync: not fetched; --piece-only (a real node): read only those branches, not the full clone

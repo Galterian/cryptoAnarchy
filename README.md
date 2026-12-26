@@ -119,6 +119,25 @@ node tools/check-all.mjs                    # every oracle
 Zero dependencies (Node ≥ 18). The live tiers are optional: `npm install` the `optionalDependencies` for libp2p, Nostr and Gun.
 Godot client and the Android app: [godot/README.md](godot/README.md). The iOS app: [ios/README.md](ios/README.md) (built on a Mac: `bash tools/ios/build.sh --run`).
 
+## Resource Gateway (external systems register goods)
+
+Any program on the same device (a game, a workshop tool …) can register its resources as the person's tradeable goods.
+`ca serve` listens for it on loopback, on its port + 1 (7457 → 7458; `--gateway-port N`, `--no-gateway`).
+
+- **Client.** Copy [sdk/ca-gateway-client.mjs](sdk/ca-gateway-client.mjs) into the program. It has no dependencies.
+- **Key.** The system makes its own ed25519 key and signs every request with it (`cryptoanarchy-gateway/1`).
+- **Pairing.** The person approves the system once in the wallet (Wallet → Systems, a 6-digit code). That signs `gateway_key`.
+- **Registering.** Each registration is the person's own `gsp_register` event, carrying the system's signed request. It is one voucher per ref, unique per realm, at most 100 units a month.
+- **gL anchor.** The acquisition time (`anchor.hours` × the labour hour, plus any inputs) gives the value at once.
+- **Without an anchor**, the value forms by trades (src/valuation.mjs):
+  - It needs windows of 10 two-party barters against goods that already have a gL, with ≥ 5 counterparties and ≤ 2 trades per counterparty.
+  - Each window's median becomes the value.
+  - The value is stable after 2 windows in a row within ±10 %.
+  - A trade that disagrees with an anchor by more than 15 % only flags the anchor (disputed).
+- **Hand-over.** Whoever got it in a barter clicks "collect in <realm>" (redeem → owed). The issuer's system then delivers the payload, and the collector's system takes it in (inbox → received).
+- **chaosD6** is one such system. Its card / character toggles live in the character Edit (game/ca-bridge.mjs).
+- **Oracles:** `node tools/gateway-check.mjs`.
+
 ## Layout
 
 ```

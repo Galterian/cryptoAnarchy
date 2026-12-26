@@ -338,6 +338,7 @@ async function boot() {
   $('#myid').onclick = () => { if (location.hash !== '#wallet') location.hash = '#wallet'; const p = $('#profilePanel'); revealSec(p); p.open = true; setTimeout(() => p.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
   hgShareBadge();
   startGspPoll();
+  startGatewayPoll();
   setupSections();
   showTab();
   if (me.onboard && !STATIC) onboard();
@@ -1219,11 +1220,14 @@ async function drawWallet(id) {
   };
   const vg = vgroup(), byDef = (f) => (vg ? { group: (r) => vg(f(r)) } : {});
   $('#holdings').innerHTML = `<div class="scrollx">${table(B ? [
-    { h: 'voucher', f: h => `${expMark(h)}<a class="trace" data-tree="${esc(h.id)}" title="where it comes from: its inputs, owners, places and times">${esc(h.name || h.def)}</a> ×${h.units} ${glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>${gdLine(h.def)}`, s: h => (h.name || h.def).toLowerCase() },
-    { h: 'state', f: h => (h.obligation ? `<span class="flag yellow" title="comes with the monthly package; not transferable">owed · by ${day(h.deliver_by)}</span>` : h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
+    { h: 'voucher', f: h => `${expMark(h)}<a class="trace" data-tree="${esc(h.id)}" title="where it comes from: its inputs, owners, places and times">${esc(h.name || h.def)}</a> ×${h.units} ${h.gw && !h.value ? '<small class="gl">(no gL yet)</small>' : glb((h.value || 0) * h.units)} <span class="muted small">${esc(voucherKind(h))}</span>${h.gw ? gwBadge(h) : ''}${gdLine(h.def)}`, s: h => (h.name || h.def).toLowerCase() },
+    { h: 'state', f: h => (h.gw ? gwStateCell(h) : h.obligation ? `<span class="flag yellow" title="comes with the monthly package; not transferable">owed · by ${day(h.deliver_by)}</span>` : h.gsp === 'good' && !h.minted ? '<span class="flag yellow">awaiting attests</span>' : h.deliver_by ? `<span class="muted small">deliver by ${day(h.deliver_by)}</span>` : '<span class="flag fresh">ready</span>') },
     { h: 'where', f: h => (h.stocked_at?.length ? h.stocked_at.map(x => `${who(x.station)} ×${x.units}`).join(', ') : h.gsp === 'good' ? '<span class="muted small">with its holder</span>' : '—'), s: h => h.stocked_at?.length || 0 },
     { h: '', f: h => (h.obligation
       ? `<button class="small" data-done="${esc(h.id)}" title="I did these hours: the Infrastructure station (the site) confirms them — all, or the part done so far">done</button> <button class="small" data-otrade="${esc(h.id)}" title="barter these owed hours for other infrastructure work that suits me better (person to person)">trade</button>`
+      : h.gw ? `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> ${h.gw.issuer === w.id
+        ? `<button class="small" data-gwoff="${esc(h.id)}" title="back in ${esc(h.gw.system_name)}: the voucher burns and ${esc(h.gw.system_name)} unlocks it (turning the toggle off there does the same)">turn off</button>`
+        : `<button class="small" data-gwget="${esc(h.id)}" title="${esc(h.gw.system_name)} of its registrant hands it over to my own ${esc(h.gw.realm)}: the voucher burns, my system takes it in">collect in ${esc(h.gw.realm)}</button>`}`
       : `<button class="small" data-sell="${esc(h.id)}">offer</button> <button class="small" data-give="${esc(h.id)}">give</button> <button class="small" data-use="${esc(h.id)}" title="${h.gsp === 'good' ? 'eaten / used up, or picked up at a station' : 'received from its provider'}: burns it">use/burn</button>${h.gsp === 'good' && h.stocked_at?.length ? ` <button class="small" data-home="${esc(h.id)}" title="${isConsumable(h.def) ? 'take it at the Barter station: food is eaten — the voucher burns (asks first)' : 'take it home from the Barter station: my voucher burns and the station issues me its own (traceable)'}">take at station</button>` : ''}`)
       + (h.obligation ? '' : ` <button class="small expendable${isExpendable(h.id) ? ' on' : ''}" data-expendable="${esc(h.id)}" title="expendable: the station's 1.7B proposes it first when I only say what I want in a Shopping">⇄</button>`)
       + ` <button class="small" data-qr="${esc(h.id)}" title="a signed card of this voucher as a QR code, to share; and where it has been">QR</button>` },
@@ -1240,6 +1244,9 @@ async function drawWallet(id) {
   onData('qr', b => openQr(b.dataset.qr));
   onData('use', b => { const h = vouchers.find(x => x.id === b.dataset.use); prefill('redeem', { holding: b.dataset.use, units: 1, ...(h && h.gsp !== 'good' && h.author ? { provider: h.author } : {}) }); });
   onData('done', b => prefill('redeem', { holding: b.dataset.done, units: 1, station: 'any' }));
+  onData('gwoff', b => { const h = vouchers.find(x => x.id === b.dataset.gwoff); if (h && confirm(`Turn ${h.name} off?\n\nThe voucher burns and ${h.gw.system_name} unlocks it there again.`)) submitAct('burn', { holding: h.id, units: h.units }, undefined, $('#actResult')); });
+  onData('gwget', b => { const h = vouchers.find(x => x.id === b.dataset.gwget); if (h && confirm(`Collect ${h.name} ×${h.units} in your ${h.gw.realm}?\n\nThe voucher burns; ${h.gw.system_name} of its registrant hands it over, and your own ${h.gw.realm} takes it in (open it with cryptoAnarchy running).`)) submitAct('redeem', { holding: h.id, units: h.units }, undefined, $('#actResult')); });
+  drawGateway(w, id);
   onData('otrade', b => tradeObligation(vouchers.find(x => x.id === b.dataset.otrade)));
   // at the Barter station (user 2026-12-09): food taken there is eaten — the voucher burns, after a confirmation; a
   // durable good goes home and the station issues me its own voucher of it
@@ -1366,6 +1373,81 @@ async function drawWallet(id) {
     const s = sug[Number(b.dataset.sugc)], c = s.counter, d = S.catalog.find(d => d.id === s.wish);
     prefill('offer', { holding: c.holding, units: c.units, per: c.units, want: [{ def: d ? { repo: d.repo, id: d.id } : s.wish, units: c.per }], to: s.seller, days: 7 });
   });
+}
+
+// ---- the Resource Gateway (user 2026-12-26: "a Resource Gateway … external systems … register their resources" — a game,
+// a stock sheet, any program on this device; src/gateway.mjs). A system asks to pair → a dialog with its code (the system
+// shows the same one) → Approve signs gateway_key. Its resources show in My vouchers with its badge and how their gL forms
+// (the time it took to acquire them, or windows of 10 trades); the panel lists my systems and the hand-overs.
+const GW_STATUS = {
+  anchored: ['anchored', 'passed', 'its gL is the time it took to acquire it (its system says so), plus what went into it'],
+  discovering: ['no gL yet', 'yellow', 'its gL forms from trades: barter it with one person (an offer or a packed deal) against goods that have a gL — 10 trades make a window'],
+  provisional: ['provisional', 'open', 'its gL is the median of its last window of 10 trades; it varies until two windows in a row stay within the tolerance'],
+  stable: ['stable', 'fresh', 'its gL is stable: an ordinary good now (the monthly reprice, the matcher)'],
+};
+const gwBadge = (h) => `<div class="gwline small"><span class="gwbadge" title="registered by ${esc(h.gw.system_name)} (${esc(h.gw.realm)}) — its id there"><img class="lion-coin xs" src="favicon.svg" alt=""> ${esc(h.gw.system_name)}</span> <code class="muted">${esc(h.gw.ref)}</code></div>`;
+function gwStateCell(h) {
+  const v = h.gw.valuation || {}, [label, cls, tip] = GW_STATUS[v.status] || [v.status || '—', '', ''];
+  const more = v.status === 'anchored' ? (h.gw.anchor ? ` · ${h.gw.anchor.hours} h` : '')
+    : v.status === 'discovering' ? ` · ${v.trades_in_window}/${v.window_trades} trades`
+    : v.status === 'provisional' ? ` · window ${v.window}: ${v.trades_in_window}/${v.window_trades}${v.last?.change_pct != null ? ` (last ${v.last.change_pct > 0 ? '+' : ''}${v.last.change_pct} %)` : ''} · ${v.run}/${v.stable_windows} within ±${v.tolerance_pct} %` : '';
+  return `<span class="flag ${cls}" title="${esc(tip)}">${esc(label)}${esc(more)}</span>${v.disputed ? ` <span class="flag red" title="its last window's median is ${v.disputed.change_pct} % off its anchor">⚠ trades disagree</span>` : ''}${h.gw.state !== 'registered' ? ` <span class="muted small">${esc(h.gw.state.replace('_', ' '))}</span>` : ''}`;
+}
+async function drawGateway(w, id) {
+  const box = $('#gwBox'), mine = !id;
+  if (!box) return;
+  const g = mine ? (S.gateway || await api('gateway').catch(() => null)) : null;
+  const systems = w.gateways || [], hos = w.handovers || [], pend = g?.pending || [];
+  const items = (w.holdings || []).filter(h => h.gw && h.units > 0);
+  $('#gwSum').innerHTML = `${systems.filter(x => !x.revoked).length ? `<span class="chip">${systems.filter(x => !x.revoked).length} paired</span>` : ''}${pend.length ? ` <span class="chip ex">${pend.length} asking</span>` : ''}${items.length ? ` <span class="chip">${items.length} resources</span>` : ''}${hos.some(x => x.status === 'owed') ? ` <span class="chip ex">${hos.filter(x => x.status === 'owed').length} hand-overs owed</span>` : ''}`;
+  box.innerHTML = `${mine && pend.length ? `<h4>Asking to connect</h4>${pend.map(p => `<div class="row gwask"><b>${esc(p.name)}</b> <span class="muted small">${esc(p.realm)} · ${esc(p.system.slice(0, 14))}…</span> <span class="pill" title="the same code shows in the system: check they match">code ${esc(p.code)}</span> <button class="small" data-gwok="${esc(p.system)}">Approve</button> <button class="small" data-gwno="${esc(p.system)}">Deny</button></div>`).join('')}` : ''}
+    <h4>Paired systems</h4>${systems.length ? `<div class="scrollx">${table([
+      { h: 'system', f: x => `<img class="lion-coin xs" src="favicon.svg" alt=""> <b>${esc(x.name)}</b> <span class="muted small">${esc(x.realm)}</span>` },
+      { h: 'key', f: x => `<code class="small" title="${esc(x.system)}">${esc(x.system.slice(0, 14))}…</code>` },
+      { h: 'may', f: x => esc(x.scopes.join(', ')) },
+      { h: 'since', f: x => day(x.at) },
+      { h: 'this month', n: 1, f: x => x.months?.[String(S.state.as_of).slice(0, 7)] || 0 },
+      { h: '', f: x => (x.revoked ? `<span class="muted small">revoked ${day(x.revoked)}</span>` : mine ? `<button class="small" data-gwrevoke="${esc(x.system)}" title="it registers nothing more; what it registered stays">revoke</button>` : '') },
+    ], systems, '')}</div>` : `<div class="empty">no system paired — a program on this device connects at <code>http://127.0.0.1:${esc(String(g?.port || 7458))}/gw/api</code> (the client: <code>sdk/ca-gateway-client.mjs</code>)</div>`}
+    ${hos.length ? `<h4>Hand-overs</h4><div class="scrollx">${table([
+      { h: 'when', f: x => day(x.at) },
+      { h: 'resource', f: x => `${esc(x.name)} ×${x.units} <span class="muted small">${esc(x.realm)}</span>` },
+      { h: 'from → to', f: x => `${who(x.issuer)} → ${who(x.to)}` },
+      { h: 'status', f: x => `<span class="flag ${x.status === 'owed' ? 'yellow' : x.status === 'delivered' ? 'open' : 'passed'}" title="${x.status === 'owed' ? `${esc(x.system_name)} of ${esc(S.names.get(x.issuer) || 'its registrant')} hands it over when it next runs with cryptoAnarchy` : x.status === 'delivered' ? `waiting for ${esc(S.names.get(x.to) || 'the redeemer')}'s ${esc(x.realm)} to take it in` : 'taken in'}">${esc(x.status)}</span>` },
+    ], [...hos].reverse(), '')}</div>` : ''}`;
+  onData('gwok', async b => { b.disabled = true; const r = await post('gateway/approve', { system: b.dataset.gwok }).catch(e => ({ error: e.message })); if (r.error) toast(esc(r.error), 'err'); else { toast('paired — the system may register its resources now'); S.gateway = null; refresh(); } });
+  onData('gwno', async b => { await post('gateway/deny', { system: b.dataset.gwno }).catch(() => {}); S.gateway = null; refresh(); });
+  onData('gwrevoke', b => { if (confirm('Revoke this system? It registers nothing more; what it registered stays yours.')) submitAct('gateway_key', { system: b.dataset.gwrevoke, revoke: true }, undefined, $('#actResult')); });
+}
+// a system asking to pair opens a dialog at once (wherever I am); new gateway resources and hand-overs refresh the wallet
+const gwAsked = new Set();
+let gwRev = null;
+function gwPairDialog(p) {
+  let d = $('#gwDialog');
+  if (!d) { $('main').insertAdjacentHTML('beforeend', '<dialog id="gwDialog" class="actdlg"><div id="gwDlgBody"></div></dialog>'); d = $('#gwDialog'); }
+  $('#gwDlgBody').innerHTML = `<h3><img class="lion-coin" src="favicon.svg" alt=""> ${esc(p.name)} wants to connect</h3>
+    <p class="small">A program on this device (<b>${esc(p.realm)}</b>, key <code>${esc(p.system.slice(0, 18))}…</code>) asks to register its resources as your tradeable Goods. Approve it only if it shows the same code:</p>
+    <p class="gwcode">${esc(p.code)}</p>
+    <p class="small muted">It may: ${esc(p.scopes.join(', '))}. Each resource it registers becomes a voucher in your wallet; you can revoke it any time (Wallet → Systems).</p>
+    <div class="row"><button type="button" id="gwDlgOk">Approve &amp; sign</button> <button type="button" id="gwDlgNo" class="small">Deny</button> <button type="button" id="gwDlgLater" class="small">Later</button> <span id="gwDlgOut" class="small"></span></div>`;
+  $('#gwDlgOk').onclick = async () => { $('#gwDlgOut').textContent = 'signing…'; const r = await post('gateway/approve', { system: p.system }).catch(e => ({ error: e.message })); if (r.error) { $('#gwDlgOut').className = 'small err'; $('#gwDlgOut').textContent = r.error; return; } d.close(); toast(`${esc(p.name)} paired — its resources can be registered now`); refresh(); };
+  $('#gwDlgNo').onclick = async () => { await post('gateway/deny', { system: p.system }).catch(() => {}); d.close(); };
+  $('#gwDlgLater').onclick = () => d.close();
+  if (!d.open) d.showModal();
+}
+function startGatewayPoll() {
+  if (STATIC) return;
+  const tick = async () => {
+    if (document.hidden) return;
+    const g = await api(`gateway${S.demo && S.actAs ? `?as=${encodeURIComponent(S.actAs)}` : ''}`).catch(() => null);
+    if (!g) return;
+    S.gateway = g;
+    for (const p of g.pending || []) if (!gwAsked.has(p.system)) { gwAsked.add(p.system); gwPairDialog(p); }
+    if (gwRev !== null && g.rev !== gwRev) refresh();
+    gwRev = g.rev;
+  };
+  setInterval(tick, 4000);
+  tick();
 }
 
 // ---- the monthly package (user 2026-12-09: "I should see my monthly remuneration package from the global pool, when
@@ -1569,7 +1651,9 @@ function drawProfile() {
 // form in the other settlement.
 const optgroups = (items, groupOf, opt) => { const by = new Map(); for (const x of items) { const g = groupOf(x); if (!by.has(g)) by.set(g, []); by.get(g).push(x); }
   return [...by.keys()].sort().map(g => `<optgroup label="${esc(g)}">${by.get(g).sort((a, b) => strip(opt(a)).localeCompare(strip(opt(b)))).map(opt).join('')}</optgroup>`).join(''); };
-const defOptions = () => optgroups(S.catalog, d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} (≈ ${nf.format(d.ref_value / 100)} gL)</option>`);
+// a gateway good (Resource Gateway) shows its market value, or that its gL is still forming — not the placeholder ref_value
+const defGl = (d) => { const v = /^good_gw_/.test(d.id) ? valueOf(d.id) : d.ref_value; return v > 0 ? `≈ ${nf.format(v / 100)} gL` : 'no gL yet'; };
+const defOptions = () => optgroups(S.catalog, d => d.group || 'Other', d => `<option value="${esc(d.repo)}/${esc(d.id)}">${esc(d.name)} (${defGl(d)})</option>`);
 // my vouchers; in the read-only demo the viewed wallet stands in, so the forms show something real
 // The station I am at (user 2026-12-09: "barter in a Station where I am currently"): the nearest station (whoever acks
 // swaps, GET /api/state stations) to the device's position, else to my home. 'here' in a station field means it.
@@ -1586,7 +1670,7 @@ if (navigator.geolocation) navigator.geolocation.getCurrentPosition(p => { S.her
 // free units of my voucher: what I hold minus what my open, unexpired offers promise (the ledger's reserved())
 const freeUnits = (h, w = actWallet()) => h.units - (w.offers || []).filter(o => o.open && o.holding === h.id && (!S.state?.as_of || o.expires_at >= S.state.as_of)).reduce((a, o) => a + o.units_left, 0);
 const actWallet = () => (S.demo && S.viewWallet ? S.viewWallet : S.me.wallet);
-const myHoldingOptions = () => optgroups((actWallet().holdings || []).filter(h => h.units > 0), h => groupOfDef(h.def), h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL) · ${esc(h.id.slice(0, 8))}</option>`);
+const myHoldingOptions = () => optgroups((actWallet().holdings || []).filter(h => h.units > 0), h => groupOfDef(h.def), h => `<option value="${esc(h.id)}">${esc(h.name || h.def)} ×${h.units} (${h.gw && !h.value ? 'no gL yet' : `≈ ${nf.format(((h.value || 0) * h.units) / 100)} gL`}) · ${esc(h.id.slice(0, 8))}</option>`);
 // what the forms pick from (GET /api/choices), refreshed with the wallet; a 'pick:<list>' field shows it as a dropdown
 // filtered by typing — ids and hashes are never typed (user 2026-12-09)
 const STATION_PICKS = [{ v: 'here', l: 'here — the station I am at', g: 'where I am' }, { v: 'any', l: 'any station', g: 'where I am' }];
@@ -3215,12 +3299,14 @@ function drawForMine(m, { takeV, isGift, lacks }) {
   const unit = (h) => h.value || valueOf(h.def) || 0;
   const mineV = (actWallet().holdings || []).map(h => ({ ...h, units: Math.max(0, freeUnits(h)) })).filter(h => h.units > 0 && !h.obligation && h.gsp !== 'promise' && (h.gsp !== 'good' || h.minted) && unit(h) > 0);
   const forMe = (o) => o.seller !== me && (!o.to || o.to === me) && o.units_left > 0;
-  const gets = (o) => `${esc(o.title || defName(o.def))} ×${o.per || 1} ${glb(takeV(o) * (o.per || 1))} <span class="muted small">from ${esc(o.seller_name)}</span>`;
+  const gets = (o) => `${esc(o.title || defName(o.def))} ×${o.per || 1} ${takeV(o) > 0 ? glb(takeV(o) * (o.per || 1)) : '<small class="gl">(no gL yet)</small>'} <span class="muted small">from ${esc(o.seller_name)}${o.to === me ? ' — <b>to me</b>' : ''}</span>`;
   const wished = new Set([...(m.wishes || []).filter(w => w.who === me).map(w => w.def), ...(actWallet().wishes || []).map(w => w.def)]);
   const exp = expendableSet(), expDefs = new Set(mineV.filter(h => exp.has(h.id)).map(h => h.def));
   const isWish = (o) => wished.has(o.def), paysExp = (o) => (o.want || []).some(x => expDefs.has(x.def));
   const tags = (wish, xp) => `${wish ? '<span class="flag fresh">my wish</span> ' : ''}${xp ? '<span class="flag xp">my expendable</span> ' : ''}`;
-  const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => (isWish(b) - isWish(a)) || (paysExp(b) - paysExp(a)) || takeV(b) - takeV(a));
+  // an offer made to me by name comes first (it may have no gL yet: a gateway resource — it would sort out of sight)
+  const toMe = (o) => (o.to === me ? 1 : 0);
+  const takeNow = m.offers.filter(o => forMe(o) && !isGift(o) && o.want && !lacks(o)).sort((a, b) => (toMe(b) - toMe(a)) || (isWish(b) - isWish(a)) || (paysExp(b) - paysExp(a)) || takeV(b) - takeV(a));
   const counter = (o) => {
     const k = o.per || 1, V = takeV(o) * k;
     let best = null;

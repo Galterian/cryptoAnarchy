@@ -17,10 +17,12 @@
 //            are minted, so start packs, expiry and pool money are idle; membership still needs vouches.
 //   'lions'  — the paper's money layer: start packs, lots with serials, expiry, pools, speculation fee (§1–§6).
 import { verifyEvent, eventHash, compareEvents, GROUP_RE } from './events.mjs';
-import { sha256Hex, hashOf } from './canonical.mjs';
+import { sha256Hex, hashOf, canonicalJson } from './canonical.mjs';
 import { normaliseDef, groupOf } from './catalog.mjs';
-import { defineProblem } from './gsp-define.mjs';
-import { ID_RE } from './identity.mjs';
+import { defineProblem, normDefine } from './gsp-define.mjs';
+import { ID_RE, verifyRecord } from './identity.mjs';
+import { GW_DOMAIN, GW_SCOPES, GW_PAYLOAD_MAX, REALM_RE, gwDefId, registerProblem, requestProblem } from './gateway-request.mjs';
+import { gwRules, anchorValue, newValuation, addAnchor, observe, unpriced, forming, referenced, valuationView } from './valuation.mjs';
 import { createRatings } from './ratings.mjs';
 import { normRecipe } from './project-tree.mjs';
 import { GSP_KINDS, DIRECTION_RE, GSP_ID, NEXT_PHASE, isIn, openProblem, templateReady } from './gsp.mjs';
@@ -390,7 +392,8 @@ function keepsClock(S, id) {
   return (W.by.get(id) ?? 0) >= voucherRules(S.rules).keep_clock_rich * W.mean;
 }
 export function expiresAt(S, h, o) {
-  if (!barter(S.rules) || h.obligation || h.revoked || h.gsp === 'promise' || h.def.voucher === 'infrastructure_participation' || isPool(o)) return null;
+  // a gateway resource never expires: it stands for something its system keeps locked until it is handed over
+  if (!barter(S.rules) || h.obligation || h.revoked || h.gw || h.gsp === 'promise' || h.def.voucher === 'infrastructure_participation' || isPool(o)) return null;
   const V = voucherRules(S.rules);
   return sinceOf(h, o) + (lastingDef(S.rules, h.def) ? V.lasting : h.lifespan === 'long' ? V.long : V.short) * DAY;
 }
@@ -485,7 +488,7 @@ function closeMonth(ctx, at) {
   const month = monthKey(at - 1);
   for (const m of S.market.values()) {
     const old = m.value;
-    if (m.month.units > 0) {
+    if (m.month.units > 0 && !forming(gwVal(S, m.id))) {   // a gateway resource's value still forming: its trade windows set it
       const avg = m.month.total / m.month.units;
       m.value = Math.max(1, Math.round(old + R.reprice.weight * (avg - old)));
     }
@@ -960,8 +963,11 @@ function applyEvent(ctx, e) {
       if (target && !target.start_paid && target.vouchers.size >= R.start_pack.vouches_required) payStartPack(ctx, target, at, e._hash);
       return '';
     }
+    case 'gateway_key': return applyGatewayKey(ctx, e);
+    case 'gw_handover': return applyHandover(ctx, e);
     case 'gsp_register': {
       if (!owner(ctx, me)) return 'author is not a member';
+      if (b.gateway !== undefined) return applyGwRegister(ctx, e);   // an external system's resource (Resource Gateway)
       const h = newHolding(ctx, e, b);
       if (typeof h === 'string') return h;
       S.holdings.set(h.id, h);
@@ -1032,6 +1038,7 @@ function applyEvent(ctx, e) {
         if (b.to) return 'a ring offer is open to anyone';
         if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
         if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
+        if (unpriced(gwVal(S, h.def.id))) return `ring: ${h.title} has no gL yet — barter it with one person (an offer or a packed deal)`;
       }
       const days = Number.isFinite(b.days) && b.days > 0 ? b.days : R.offers.default_days;
       // barter: price is only the reference value in gL (default: the market value), never paid
@@ -1175,6 +1182,8 @@ function applyEvent(ctx, e) {
       if (h.obligation) return 'an obligation is burned by doing the work (redeem with station), not thrown away';
       moveUnits(h, me, null, b.units);
       clampStock(S, h);
+      // a gateway resource burned whole (its person turned it off in its system, or a holder threw it away): its ref is free
+      if (h.gw && !outstanding(h)) gwRelease(S, h, me === h.author ? 'unregistered' : 'burned', e.at);
       if (h.gsp === 'good' && h.minted && barter(ctx.R)) {
         S.totals.goods_burned += marketOf(ctx, h.def).value * b.units;   // measured only
         if (h.lifespan === 'long') ratings.bump(me, 'common_good', -0.5, 'destroyed a long-lifespan Good');
@@ -1359,6 +1368,200 @@ function defaultPromise(ctx, h, at) {
   S.notices.push({ to: h.author, kind: 'promise_defaulted', holding: h.id, at: iso(at) });
 }
 
+// ---- the Resource Gateway (src/gateway-request.mjs, src/valuation.mjs, src/gateway.mjs) ---------------------------
+// An external system — a game, a stock sheet, any program on the person's own device — registers its resources as Goods
+// of that person (user 2026-12-26: "a Resource Gateway … for external systems to connect to the cryptoAnarchy in order
+// to exchange their resources and give them some value … as generic as possible"). The system signs each request with
+// its own key (GW_DOMAIN); the person pairs that key once (gateway_key) and signs the events that carry the requests, so
+// every peer checks both signatures and nobody signs for anyone. The vouchers are the person's, the system is their
+// issuer: who redeems one is handed the resource by the system (gw_handover delivered, then received by their system).
+// Its gL: the acquisition time the system gives (the anchor), else formed by trades (valuation.mjs).
+const gwOf = (S, system) => { const g = S.gateways?.get(system); return g && !g.revoked ? g : null; };
+const gwVal = (S, defId) => S.gw_values?.get(defId) || null;
+const gwRefKey = (realm, ref) => `${realm}|${ref}`;
+function gwRelease(S, h, state, at) {
+  h.gw.state = state; h.gw.ended_at = at;
+  const k = gwRefKey(h.gw.realm, h.gw.ref);
+  if (S.gw_refs?.get(k) === h.id) S.gw_refs.delete(k);
+}
+
+function applyGatewayKey(ctx, e) {
+  const { S } = ctx, b = e.body, me = e.author;
+  if (!member(ctx, me)) return 'only a member pairs a system';
+  if (!ID_RE.test(String(b.system)) || b.system === me) return 'gateway_key: system is the system key’s id (z6Mk…)';
+  const g = S.gateways?.get(b.system);
+  if (b.revoke !== undefined) {
+    if (b.revoke !== true) return 'gateway_key: revoke: true';
+    if (!g || g.revoked) return 'gateway_key: this system is not paired';
+    if (g.sponsor !== me) return 'gateway_key: only who paired it revokes it';
+    g.revoked = e.at; g.revoked_event = e._hash;
+    return '';
+  }
+  if (g && !g.revoked && g.sponsor !== me) return 'gateway_key: this system is paired with someone else';
+  if (!REALM_RE.test(String(b.realm || ''))) return 'gateway_key: realm a-z0-9, 2..20, a letter first (the kind of system, e.g. chaosd6)';
+  const name = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (name.length < 2) return 'gateway_key: the system’s name';
+  const scopes = b.scopes === undefined ? [...GW_SCOPES] : b.scopes;
+  if (!Array.isArray(scopes) || !scopes.length || scopes.some(s => !GW_SCOPES.includes(s))) return `gateway_key: scopes of ${GW_SCOPES.join(', ')}`;
+  const cap = b.cap_units === undefined ? null : b.cap_units;
+  if (cap !== null && (!Number.isInteger(cap) || cap < 1 || cap > 100000)) return 'gateway_key: cap_units 1 … 100000 a month';
+  (S.gateways || (S.gateways = new Map())).set(b.system, { system: b.system, name, realm: b.realm, sponsor: me, scopes: [...new Set(scopes)], cap_units: cap,
+    at: e.at, event: e._hash, revoked: null, months: g && !g.revoked ? g.months : {} });
+  return '';
+}
+
+// gsp_register { def: { repo: 'goods', id: good_gw_<realm>_<def_key> }, units, gateway: { req } }: the definition is made
+// by the first registration of its def_key (normDefine's normal form, ref_value = the anchor, else 1 while no gL),
+// every later one shares it. No attests: the system's signature and its person stand for it.
+function applyGwRegister(ctx, e) {
+  const { S, R, catalog } = ctx, b = e.body, me = e.author, at = ms(e.at), G = gwRules(R);
+  if (!ID_RE.test(me)) return 'gateway: a person registers (not a group)';
+  const req = b.gateway?.req, bad = registerProblem(req);
+  if (bad) return `gateway: ${bad}`;
+  const g = gwOf(S, req.system);
+  if (!g) return 'gateway: this system is not paired (gateway_key)';
+  if (g.sponsor !== me) return 'gateway: the system is paired with someone else';
+  if (g.realm !== req.realm) return `gateway: the system was paired as ${g.realm}`;
+  if (!g.scopes.includes('register')) return 'gateway: the system may not register (its scopes)';
+  if (!verifyRecord(GW_DOMAIN, req, req.system)) return 'gateway: bad signature of the system';
+  // (no clock check here: a demo runs on its own clock; only the person's node makes the event, and a ref is one voucher)
+  const key = gwRefKey(req.realm, req.ref), held = S.gw_refs?.get(key);
+  if (held) return `gateway: ${req.ref} is registered already (${S.holdings.get(held)?.title || held.slice(0, 12)})`;
+  const month = monthKey(at), cap = g.cap_units ?? G.intake_cap_units;
+  if ((g.months[month] || 0) + req.units > cap) return `gateway: ${g.name} registers at most ${cap} units a month (${g.months[month] || 0} so far in ${month})`;
+  const id = gwDefId(req.realm, req.def_key);
+  if (!b.def || b.def.repo !== 'goods' || b.def.id !== id || b.units !== req.units) return `gateway: def must be { repo: 'goods', id: '${id}' } and units ${req.units}`;
+  let anchor = null;
+  if (req.anchor !== undefined) {
+    const gl = (d) => {
+      const x = catalog.resolve(typeof d === 'string' ? { repo: d.split('/')[0], id: d.split('/').pop() } : d);
+      return x && referenced(gwVal(S, x.id)) ? (S.market.get(x.id)?.value ?? x.ref_value) : null;
+    };
+    anchor = anchorValue(req.anchor, gl, G.hour_value);
+    if (anchor.why) return `gateway: ${anchor.why}`;
+  }
+  let def = S.new_defs?.get(`goods/${id}`) || null;
+  if (def && !def.raw?.gateway) return `gateway: ${id} is defined already, not by a gateway`;
+  if (!def && catalog.resolve({ repo: 'goods', id })) return `gateway: ${id} is in the catalog already`;
+  if (!def) {
+    const { define, problems } = normDefine({ gsp: 'good', id, name: req.def_name || req.name, category: req.category || req.kind, unit: req.unit || 'piece', ref_value: anchor?.value || 1,
+      lifespan: 'long', text: req.text || '', ...(anchor ? { labour_hours: anchor.hours } : {}) }, { gsp: 'good', catalog, by: me });
+    if (!define) return `gateway: ${problems[0]}`;
+    define.source = { collection: 'gateway', realm: req.realm, by: me };
+    define.gateway = { realm: req.realm, key: req.def_key, kind: req.kind };
+    def = normaliseDef(define, 'goods', hashOf(define));
+    def.defined = { by: me, at: e.at, event: e._hash };
+    (S.new_defs || (S.new_defs = new Map())).set(`goods/${id}`, def);
+  }
+  const vals = S.gw_values || (S.gw_values = new Map());
+  const v = vals.get(id) || vals.set(id, newValuation(null)).get(id);
+  addAnchor(v, anchor);
+  if (!v.sponsors.includes(me)) v.sponsors.push(me);
+  const h = newHolding(ctx, e, { def: { repo: 'goods', id }, units: req.units, title: req.name });
+  if (typeof h === 'string') return `gateway: ${h}`;
+  h.lifespan = 'long';
+  h.gw = { system: req.system, system_name: g.name, realm: req.realm, ref: req.ref, kind: req.kind, name: String(req.name).trim().slice(0, 120), state: 'registered', at: e.at,
+    anchor: anchor ? { hours: anchor.hours, value: anchor.value, inputs: anchor.inputs, evidence: String(req.anchor.evidence || '').slice(0, 200) } : null };
+  S.holdings.set(h.id, h);
+  const m = marketOf(ctx, def);
+  if (v.status !== 'stable') m.value = v.value;   // the anchors' median, 0 while it has no gL, a window's median
+  mintGood(ctx, h, at);
+  (S.gw_refs || (S.gw_refs = new Map())).set(key, h.id);
+  g.months[month] = (g.months[month] || 0) + req.units;
+  return '';
+}
+
+// One two-party trade, its legs { from, to, def, units, value }: a side that gives only one gateway definition whose gL
+// is still forming (or anchored: the dispute check), for referenced goods only, is measured by what it got per unit.
+function gwTradeObserved(ctx, e, legs) {
+  const { S, R } = ctx, G = gwRules(R);
+  const parties = [...new Set(legs.map(l => l.from))];
+  if (parties.length !== 2) return;
+  for (const p of parties) {
+    const mine = legs.filter(l => l.from === p), theirs = legs.filter(l => l.from !== p);
+    const d = mine[0].def, v = gwVal(S, d);
+    if (!v || v.status === 'stable' || mine.some(l => l.def !== d) || !theirs.length || theirs.some(l => !referenced(gwVal(S, l.def)))) continue;
+    const units = mine.reduce((a, l) => a + l.units, 0), got = theirs.reduce((a, l) => a + l.value, 0);
+    const r = observe(v, { value: got / units, counterparty: theirs[0].from, at: e.at, trade: e._hash }, G);
+    if (!r.window) continue;
+    const m = S.market.get(d);
+    if (m && v.status !== 'anchored') m.value = v.value;
+    const name = S.new_defs?.get(`goods/${d}`)?.name || d, w = r.window;
+    for (const s of v.sponsors) S.notices.push({ to: s, kind: w.stable ? 'gl_stable' : w.disputed ? 'gl_anchor_disputed' : 'gl_window', def: d, amount: w.median, at: e.at,
+      text: `${name}: trade window ${w.n} — median ${glText(w.median)} gL${w.change_pct !== null ? ` (${w.change_pct > 0 ? '+' : ''}${w.change_pct} %)` : ''}${w.stable ? ' · stable now' : w.disputed ? ' · the trades disagree with its anchor' : v.status === 'provisional' ? ' · provisional' : ''}` });
+  }
+}
+
+// redeem a gateway resource (not its registrant: they turn it off in their system): burned like any redeem, and owed —
+// its system hands the resource over to the redeemer's own system (gw_handover)
+function redeemGw(ctx, e, h) {
+  const { S } = ctx, b = e.body;
+  if (b.station !== undefined || b.provider !== undefined) return `gateway: ${h.gw.system_name} hands it over itself — redeem it without a station or provider`;
+  if (e.author === h.author) return `gateway: you registered it — turn it off in ${h.gw.system_name} (it burns) to have it back there`;
+  const why = runRedeem(ctx, e, null);
+  if (why) return why;
+  const r = S.redemptions.at(-1);
+  r.how = `handed over by ${h.gw.system_name}`;
+  (S.gw_handovers || (S.gw_handovers = new Map())).set(e._hash, { id: e._hash, holding: h.id, def: h.def.id, name: h.title, units: b.units, to: e.author, issuer: h.author,
+    system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, status: 'owed', at: e.at, history: [{ status: 'owed', at: e.at, event: e._hash }] });
+  if (!outstanding(h)) h.gw.state = 'redeemed';
+  return '';
+}
+
+// gw_handover { handover, status, gateway: { req } }: delivered — the issuer's system gives the resource (req.payload,
+// what the other system needs to take it in); received — the redeemer's system took it in
+function applyHandover(ctx, e) {
+  const { S, ratings } = ctx, b = e.body, me = e.author;
+  const ho = S.gw_handovers?.get(b.handover);
+  if (!ho) return 'gw_handover: no such hand-over';
+  const req = b.gateway?.req, bad = requestProblem(req);
+  if (bad) return `gw_handover: ${bad}`;
+  const g = gwOf(S, req.system);
+  if (!g || g.sponsor !== me) return 'gw_handover: the system is not paired with you';
+  if (!verifyRecord(GW_DOMAIN, req, req.system)) return 'gw_handover: bad signature of the system';
+  if (req.handover !== ho.id) return 'gw_handover: the request names another hand-over';
+  if (g.realm !== ho.realm) return `gw_handover: a ${ho.realm} resource, not a ${g.realm} one`;
+  if (b.status === 'delivered') {
+    if (me !== ho.issuer || req.system !== ho.system || req.op !== 'deliver') return 'gw_handover: only the system that issued it delivers it';
+    if (!g.scopes.includes('deliver')) return 'gw_handover: the system may not deliver (its scopes)';
+    if (ho.status !== 'owed') return `gw_handover: it is ${ho.status}`;
+    if (!req.payload || typeof req.payload !== 'object' || Array.isArray(req.payload) || canonicalJson(req.payload).length > GW_PAYLOAD_MAX) return 'gw_handover: payload, an object of ≤ 12 kB';
+    ho.status = 'delivered'; ho.payload = req.payload; ho.delivered_at = e.at; ho.history.push({ status: 'delivered', at: e.at, event: e._hash });
+    ratings.bump(me, 'promise', 1, `handed over ${ho.name} ×${ho.units} (${g.name})`);
+    const h = S.holdings.get(ho.holding);
+    if (h && !outstanding(h) && ![...S.gw_handovers.values()].some(x => x.holding === h.id && x.status === 'owed')) gwRelease(S, h, 'handed_over', e.at);
+    return '';
+  }
+  if (b.status === 'received') {
+    if (me !== ho.to || req.op !== 'received') return 'gw_handover: only the system of who redeemed it takes it in';
+    if (ho.status !== 'delivered') return `gw_handover: it is ${ho.status}`;
+    ho.status = 'received'; ho.received_at = e.at; ho.received_by = req.system; ho.history.push({ status: 'received', at: e.at, event: e._hash });
+    return '';
+  }
+  return 'gw_handover: status delivered | received';
+}
+
+/** The wallet's view of a gateway voucher. */
+export function gwHoldingView(S, h) {
+  if (!h?.gw) return null;
+  return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author,
+    valuation: valuationView(gwVal(S, h.def.id), gwRules(S.rules)) };
+}
+/** What a system asks of its refs (src/gateway.mjs status): each ref's newest holding, who holds it, what is owed. */
+export function gwRefStatus(S, realm, refs, me) {
+  const out = {};
+  for (const ref of refs) {
+    const hs = [...S.holdings.values()].filter(h => h.gw?.realm === realm && h.gw.ref === ref && h.author === me);
+    const h = hs.at(-1);
+    if (!h) { out[ref] = { state: 'none' }; continue; }
+    const holders = [...h.owners].filter(([, u]) => u > 0).map(([o, u]) => ({ id: o, units: u }));
+    const hos = [...(S.gw_handovers?.values() || [])].filter(x => x.holding === h.id).map(({ payload, ...x }) => x);
+    out[ref] = { state: h.gw.state, holding: h.id, def: h.def.id, units: h.units, held_by_me: h.owners.get(me) || 0, holders, handovers: hos,
+      value: S.market.get(h.def.id)?.value ?? null, valuation: valuationView(gwVal(S, h.def.id), gwRules(S.rules)), anchor: h.gw.anchor };
+  }
+  return out;
+}
+
 // ---- barter (settlement 'barter') ------------------------------------------------------------------------------
 // The value of each side is MEASURED in gL (market values), never paid. A seller who asks clearly more than the
 // value they give is the barter form of §2 speculation: no fee (there is no money), the greedy Param is raised.
@@ -1418,19 +1621,22 @@ function acceptBarter(ctx, e, o, h, m, legs, units, { station = false } = {}) {
   for (const l of legs) moveUnits(l.h, me, o.seller, l.units);
   moveUnits(h, o.seller, me, units);
   const take = m.value * units, give = measure(ctx, legs);
+  // a gateway resource with no gL yet (src/valuation.mjs): nothing to be greedy or fair against — the trade measures it
+  const noGl = unpriced(gwVal(S, h.def.id)) || legs.some(l => unpriced(gwVal(S, l.h.def.id)));
   // the side the deal favours is greedy past its tolerance; the richer it is, the smaller (wealthShare); a well-rated
   // seller's is larger (providerFactor)
   const tolS = tolerances(S, o.seller).seller, tolB = tolerances(S, me).taker;
   const pctTxt = (x) => `±${Math.round(x * 1000) / 10} %`;
-  const greedy = legs.length > 0 && give > take * (1 + tolS);
-  const greedyBuyer = legs.length > 0 && take > give * (1 + tolB);
+  const greedy = !noGl && legs.length > 0 && give > take * (1 + tolS);
+  const greedyBuyer = !noGl && legs.length > 0 && take > give * (1 + tolB);
   if (greedy) { ratings.bump(o.seller, 'greedy', 0.5, `asked ${glText(give)} gL of vouchers for ${glText(take)} gL (your tolerance ${pctTxt(tolS)})`, { trade: e._hash }); S.totals.barter_greedy = (S.totals.barter_greedy || 0) + 1; }
-  if (legs.length && !greedy && !greedyBuyer && !station) fairBarter(ctx, o.seller, me, e, give, take);
+  if (legs.length && !noGl && !greedy && !greedyBuyer && !station) fairBarter(ctx, o.seller, me, e, give, take);
   if (greedyBuyer) { ratings.bump(me, 'greedy', 0.5, `took ${glText(take)} gL for ${glText(give)} gL of vouchers (your tolerance ${pctTxt(tolB)})`, { trade: e._hash }); S.totals.barter_greedy = (S.totals.barter_greedy || 0) + 1; }
   if (legs.length) {
     // both sides are measured by the trade: the bought voucher at what was given, each given voucher at its share
     m.month.units += units; m.month.total += give;
     for (const l of legs) { const lm = marketOf(ctx, l.h.def); lm.month.units += l.units; lm.month.total += Math.round(take * (lm.value * l.units) / Math.max(1, give)); }
+    gwTradeObserved(ctx, e, [{ from: o.seller, to: me, def: h.def.id, units, value: take }, ...legs.map(l => ({ from: me, to: o.seller, def: l.h.def.id, units: l.units, value: marketOf(ctx, l.h.def).value * l.units }))]);
   } else {
     const kind = h.gsp === 'service' ? 'service_gift' : 'gift';
     ratings.bump(o.seller, 'social', valuePoints(R, take, kind), `gave away ${h.title} ×${units} (≈ ${glText(take)} gL)`);
@@ -1471,6 +1677,7 @@ function wishGot(S, who, def, units, at) {
 function applySwap(ctx, e) {
   const { S, R } = ctx;
   const b = e.body;
+  for (const g of Array.isArray(b.give) ? b.give : []) { const gh = S.holdings.get(g?.holding); if (gh && unpriced(gwVal(S, gh.def.id))) return `swap: ${gh.title} has no gL yet — barter it with one person (an offer or a packed deal)`; }
   if (b.station === undefined) return runSwap(ctx, e, ms(e.at), null);
   if (typeof b.station !== 'string' || !(b.station === 'any' || /^z6Mk[1-9A-HJ-NP-Za-km-z]{40,50}$/.test(b.station))) return "swap: station is a person id or 'any'";
   if (b.station === e.author) return 'swap: a station acks someone else\'s swap';
@@ -1720,6 +1927,7 @@ function applyRedeem(ctx, e) {
   if (!h || h.revoked) return 'no such holding';
   if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, e.author) - reserved(S, h.id, e.author) < b.units) return 'not enough free units';
   if (h.gsp === 'good' && !h.minted) return 'a new Good is redeemed only after it is attested';
+  if (h.gw) return redeemGw(ctx, e, h);   // a gateway resource: its system hands it over
   if (h.obligation && (b.station === undefined || b.provider !== undefined)) return 'an obligation is burned when someone at the site confirms the work: redeem with station (an id or any)';
   if (b.station === undefined) return runRedeem(ctx, e, null);
   if (h.gsp !== 'good' && !h.obligation) return 'only Goods are picked up at a station (a service is redeemed with its provider)';
@@ -1957,6 +2165,9 @@ function applyRing(ctx, e) {
     if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
     out.push({ from: l.from, to: l.to, holding: h.id, def: h.def.id, units: l.units, value: marketOf(ctx, h.def).value * l.units });
   }
+  // no gL yet: only between two people, who see what they swap (a packed deal) — never measured into a ring of more
+  { const ps = new Set(out.map(l => l.from)), np = out.find(l => unpriced(gwVal(S, l.def)));
+    if (np && ps.size > 2) return `ring: ${S.holdings.get(np.holding).title} has no gL yet — barter it with one person (an offer or a packed deal)`; }
   if (infraForInfra(R) && new Set(legs.map(l => isInfraWork(S.holdings.get(l.holding).def))).size > 1) return `ring: ${INFRA_ONLY}`;
   const givers = new Set(out.map(l => l.from)), takers = new Set(out.map(l => l.to));
   if (givers.size > max) return `a ring has at most ${max} parties`;
@@ -1988,6 +2199,7 @@ function signRing(ctx, e) {
   for (const l of r.legs) moveUnits(S.holdings.get(l.holding), l.from, l.to, l.units);
   for (const l of r.legs) { const m = S.market.get(l.def); if (m) { m.month.units += l.units; m.month.total += l.value; } }
   r.status = 'done'; r.done_at = e.at;
+  if (r.parties.length === 2) gwTradeObserved(ctx, { ...e, _hash: r.id }, r.legs);   // a packed deal measures a gateway resource
   // its Goods via its station: each giver drops them there, the station confirms, the receiver takes them home (QR)
   if (r.station) oweDeliveries(ctx, { ...e, _hash: r.id, type: 'ring' }, r.legs.map(l => ({ h: S.holdings.get(l.holding), units: l.units, from: l.from, to: l.to })), ms(e.at), { via: 'station', station: r.station });
   { const bal = new Map(r.balance.map(x => [x.party, x])); for (const l of r.legs) { const A = bal.get(l.from), B = bal.get(l.to); fairBarter(ctx, l.from, l.to, { ...e, _hash: r.id }, A.gives + B.gives, A.gets + B.gets); } }
@@ -2805,7 +3017,10 @@ export function personView(S, id) {
     id, joined_at: p?.joined_at || null, region: p?.region || null, start_paid: p?.start_paid || null, left: p?.left || null,
     vouchers: p ? [...p.vouchers] : [], balance: lots.reduce((a, l) => a + l.amount, 0),
     lots: lots.map(l => ({ serial: l.serial, amount: l.amount, since: l.since, flagged_at: l.flagged_at, parent: l.parent })),
-    holdings: [...S.holdings.values()].filter(h => h.owners.has(id)).map(h => ({ id: h.id, def: h.def.id, name: h.title, gsp: h.gsp, units: h.owners.get(id), value: S.market.get(h.def.id)?.value, minted: h.minted, deliver_by: h.deliver_by || h.due_by || null, author: h.author, stocked_at: stationsOf(S, h.id), ...(h.obligation ? { obligation: true, month: h.month } : {}) })),
+    holdings: [...S.holdings.values()].filter(h => h.owners.has(id)).map(h => ({ id: h.id, def: h.def.id, name: h.title, gsp: h.gsp, units: h.owners.get(id), value: S.market.get(h.def.id)?.value, minted: h.minted, deliver_by: h.deliver_by || h.due_by || null, author: h.author, stocked_at: stationsOf(S, h.id), ...(h.obligation ? { obligation: true, month: h.month } : {}), ...(h.gw ? { gw: gwHoldingView(S, h) } : {}) })),
+    // gateway resources redeemed by me (handed over to my system) or owed by mine (user 2026-12-26)
+    handovers: [...(S.gw_handovers?.values() || [])].filter(x => x.to === id || x.issuer === id).slice(-50).map(({ payload, ...x }) => ({ ...x, has_payload: !!payload })),
+    gateways: [...(S.gateways?.values() || [])].filter(g => g.sponsor === id).map(({ months, ...g }) => ({ ...g, months: { ...months } })),
     package: packageView(S, id),
     wishes: [...(S.wishes.get(id)?.values() || [])].map(w => ({ ...w })), wishes_got: [...(S.wishes_got.get(id)?.values() || [])].map(w => ({ ...w })),
     redemptions: (S.redemptions || []).filter(r => r.by === id || r.provider === id).slice(-50),

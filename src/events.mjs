@@ -59,6 +59,8 @@ export const EVENT_TYPES = {
   vote: ['proposal', 'value'],           // −6..+6, weighted by voting power
   dispute: ['about', 'claim'],           // open a dispute about an event (resolved by elected dispute officers)
   resolve: ['dispute', 'verdict'],       // a dispute officer's verdict
+  gateway_key: ['system'],               // pair an external system's key (Resource Gateway): name, realm, scopes; revoke: true unpairs it
+  gw_handover: ['handover', 'status'],   // a redeemed gateway resource: delivered (its issuer's system) | received (the redeemer's system)
   person_leave: [],                      // delete the user (debts are charged back to direct sellers)
 };
 

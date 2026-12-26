@@ -386,7 +386,10 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     const mine = cur.events.filter(e => e.author === who).sort((a, b) => a.seq - b.seq);
     const me = (cache?.profiles || profiles().profiles).get(who) || null;
     const where = loc || (me?.home ? { lat: me.home.lat, lon: me.home.lon, ...(me.region ? { region: me.region } : {}) } : undefined);
-    const at = new Date(Math.max(Date.now(), ...cur.events.map(e => Date.parse(e.at)))).toISOString();
+    // the time act will give it: after the newest event (the demo clock: + 1 min, as sandboxSign) — never a tie with the
+    // event it answers (a hand-over right after the redeem would fold before it)
+    const last = Math.max(0, ...cur.events.map(e => Date.parse(e.at)));
+    const at = new Date(fixedEvents ? last + 60_000 : Math.max(Date.now(), last + 1)).toISOString();
     const event = makeEvent({ type, body, author: who, signerIdentity: signer, prev: mine.length ? strip(mine.at(-1)) : null, other_parent, loc: where, at });
     const seen = new Set(cur.events.map(e => e._hash));
     const all = [...cur.events.map(strip), ...extra.filter(e => !seen.has(eventHash(e))), event];
