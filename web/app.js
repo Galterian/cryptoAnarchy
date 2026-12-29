@@ -1402,8 +1402,8 @@ async function drawGateway(w, id) {
   if (!box) return;
   const g = mine ? (S.gateway || await api('gateway').catch(() => null)) : null;
   const systems = w.gateways || [], hos = w.handovers || [], pend = g?.pending || [];
-  const items = (w.holdings || []).filter(h => h.gw && h.units > 0);
-  $('#gwSum').innerHTML = `${systems.filter(x => !x.revoked).length ? `<span class="chip">${systems.filter(x => !x.revoked).length} paired</span>` : ''}${pend.length ? ` <span class="chip ex">${pend.length} asking</span>` : ''}${items.length ? ` <span class="chip">${items.length} resources</span>` : ''}${hos.some(x => x.status === 'owed') ? ` <span class="chip ex">${hos.filter(x => x.status === 'owed').length} hand-overs owed</span>` : ''}`;
+  const items = (w.holdings || []).filter(h => h.gw && h.units > 0), ecos = mine ? (g?.ecosystems || []) : [];
+  $('#gwSum').innerHTML = `${systems.filter(x => !x.revoked).length ? `<span class="chip">${systems.filter(x => !x.revoked).length} paired</span>` : ''}${pend.length ? ` <span class="chip ex">${pend.length} asking</span>` : ''}${items.length ? ` <span class="chip">${items.length} resources</span>` : ''}${ecos.map(e => ` <span class="chip" title="${e.bound ? `${esc(e.realm)} resources trade only among them` : 'they run it too'}">${esc(e.realm)}: ${e.members.length} ${e.members.length === 1 ? 'person' : 'people'}</span>`).join('')}${hos.some(x => x.status === 'owed') ? ` <span class="chip ex">${hos.filter(x => x.status === 'owed').length} hand-overs owed</span>` : ''}`;
   box.innerHTML = `${mine && pend.length ? `<h4>Asking to connect</h4>${pend.map(p => `<div class="row gwask"><b>${esc(p.name)}</b> <span class="muted small">${esc(p.realm)} · ${esc(p.system.slice(0, 14))}…</span> <span class="pill" title="the same code shows in the system: check they match">code ${esc(p.code)}</span> <button class="small" data-gwok="${esc(p.system)}">Approve</button> <button class="small" data-gwno="${esc(p.system)}">Deny</button></div>`).join('')}` : ''}
     <h4>Paired systems</h4>${systems.length ? `<div class="scrollx">${table([
       { h: 'system', f: x => `<img class="lion-coin xs" src="favicon.svg" alt=""> <b>${esc(x.name)}</b> <span class="muted small">${esc(x.realm)}</span>` },
@@ -1413,6 +1413,17 @@ async function drawGateway(w, id) {
       { h: 'this month', n: 1, f: x => x.months?.[String(S.state.as_of).slice(0, 7)] || 0 },
       { h: '', f: x => (x.revoked ? `<span class="muted small">revoked ${day(x.revoked)}</span>` : mine ? `<button class="small" data-gwrevoke="${esc(x.system)}" title="it registers nothing more; what it registered stays">revoke</button>` : '') },
     ], systems, '')}</div>` : `<div class="empty">no system paired — a program on this device connects at <code>http://127.0.0.1:${esc(String(g?.port || 7458))}/gw/api</code> (the client: <code>sdk/ca-gateway-client.mjs</code>)</div>`}
+    ${ecos.length ? `<h4>Ecosystems</h4>${ecos.map(e => `<p class="small">${e.bound
+      ? `<b>${esc(e.realm)}</b> resources trade only among the people below — each paired a ${esc(e.realm)} system in their wallet. They go person to person (an offer, a gift, a ring of them), never into a pool, a station swap or a promise; someone outside ${esc(e.realm)} cannot take them.`
+      : `<b>${esc(e.realm)}</b>: ${e.from ? `from ${day(e.from)} its resources trade only among the people below (each paired a ${esc(e.realm)} system)` : 'the people below run it too'}${e.bound_resources ? ` · ${e.bound_resources} of its resources are bound to them already (their system asked so)` : ''}.`}
+      <span class="muted">${e.members.length} ${e.members.length === 1 ? 'person' : 'people'} · ${e.resources} resource${e.resources === 1 ? '' : 's'}</span></p>
+      <div class="scrollx">${table([
+        { h: 'person', f: m => `${who(m.id)}${m.me ? ' <span class="pill">me</span>' : ''}` },
+        { h: 'their systems', f: m => (m.systems.length ? esc(m.systems.join(', ')) : '<span class="muted small">none paired — holds only</span>') },
+        { h: 'since', f: m => (m.since ? day(m.since) : '—') },
+        { h: 'registered', n: 1, f: m => m.registered },
+        { h: 'holds', n: 1, f: m => m.held },
+      ], e.members, '')}</div>`).join('')}` : ''}
     ${hos.length ? `<h4>Hand-overs</h4><div class="scrollx">${table([
       { h: 'when', f: x => day(x.at) },
       { h: 'resource', f: x => `${esc(x.name)} ×${x.units} <span class="muted small">${esc(x.realm)}</span>` },
@@ -2182,8 +2193,25 @@ function drawFields(type) {
   if (type === 'pickup') wireStocked();
   if (type === 'swap') wantHelpers();
   wirePicks($('#actFields'));
+  realmHint();
   const ga = $('#actFields [name=giveaway]');
   if (ga) ga.onchange = () => $('#actFields [data-rows=want]').classList.toggle('dim', ga.checked);
+}
+
+// A voucher of an ecosystem that keeps its resources to its own people (gw holders 'realm'): say who may take it
+// (user 2026-12-30: "only the users that are part of the same external ecosystem may trade those GSP")
+function realmHint() {
+  const sel = $('#actFields select[name=holding]');
+  if (!sel) return;
+  const show = () => {
+    $('#actFields .realmhint')?.remove();
+    const h = (actWallet().holdings || []).find(x => x.id === sel.value);
+    if (h?.gw?.holders !== 'realm') return;
+    const e = (S.gateway?.ecosystems || []).find(x => x.realm === h.gw.realm), others = (e?.members || []).filter(m => !m.me);
+    $('#actFields').insertAdjacentHTML('beforeend', `<p class="wide small realmhint">🔒 <b>${esc(h.gw.realm)} only</b>: it goes only to someone who paired a ${esc(h.gw.realm)} system — ${others.length ? others.map(m => who(m.id)).join(', ') : 'nobody else yet'} (Wallet → Systems). No pool, station swap or promise.</p>`);
+  };
+  sel.addEventListener('change', show);
+  show();
 }
 
 function readFields(spec) {

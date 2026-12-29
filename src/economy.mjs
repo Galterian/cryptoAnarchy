@@ -1582,6 +1582,37 @@ export function gwHoldingView(S, h) {
   return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author, holders: gwBound(S, h) ? 'realm' : null,
     valuation: valuationView(gwVal(S, h.def.id), gwRules(S.rules)) };
 }
+/** The ecosystems I am part of (user 2026-12-30: "only the users that are part of the same external ecosystem may trade
+ *  those GSP … there should be info about the other people that are participating in the same ecosystem"): each realm of
+ *  a system I paired or of a resource I hold → { realm, bound (its rule in force now), from, members: who paired a system
+ *  of it, with their systems, the resources they registered and the ones they hold now }. */
+export function gwEcosystems(S, me) {
+  const Gw = S?.rules?.gateway, now = NOW ?? (S.as_of ? ms(S.as_of) : Date.now());
+  const realms = new Set();
+  for (const g of S.gateways?.values() || []) if (!g.revoked && g.sponsor === me) realms.add(g.realm);
+  for (const h of S.holdings.values()) if (h.gw && !h.revoked && (h.owners.get(me) || 0) > 0) realms.add(h.gw.realm);
+  return [...realms].sort().map(realm => {
+    const by = new Map();
+    const of = (id) => by.get(id) || by.set(id, { id, me: id === me, systems: [], since: null, registered: 0, held: 0 }).get(id);
+    for (const g of S.gateways?.values() || []) {
+      if (g.revoked || g.realm !== realm) continue;
+      const m = of(g.sponsor);
+      m.systems.push(g.name);
+      if (!m.since || g.at < m.since) m.since = g.at;
+    }
+    of(me);
+    let resources = 0, bound = 0;
+    for (const h of S.holdings.values()) {
+      if (h.gw?.realm !== realm || h.revoked || h.gw.state === 'burned' || h.gw.state === 'unregistered') continue;
+      resources++; if (gwBound(S, h)) bound++;
+      if (by.has(h.author)) by.get(h.author).registered++;
+      for (const [o, u] of h.owners) if (u > 0 && by.has(o)) by.get(o).held++;
+    }
+    const members = [...by.values()].sort((x, y) => (y.me - x.me) || String(x.since).localeCompare(String(y.since)));
+    return { realm, bound: !!Gw && inForce(Gw, now) && Gw.holders_realm?.[realm] === true, from: Gw?.from || null,
+      resources, bound_resources: bound, members };
+  });
+}
 /** What a system asks of its refs (src/gateway.mjs status): each ref's newest holding, who holds it, what is owed. */
 export function gwRefStatus(S, realm, refs, me) {
   const out = {};

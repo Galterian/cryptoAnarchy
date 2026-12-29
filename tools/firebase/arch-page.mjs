@@ -141,6 +141,33 @@ export function archBody({ T, RIDS, explorer, esc, repoList }) {
   });
   piece += box(600, 40, 290, 144, 'purple', 'Kept as signed, verified events', 'refreshed every 10 minutes\nguaranteed by Radicle and by each person\nthe app shows how much of my region\'s\nHashGraph I hold', { fill: 0.12 });
 
+  // ---- 9. other ecosystems (user 2026-12-30: "the other eco systems option to be added as cryptoAnarchy assets"): the
+  // Resource Gateway — a program on the device registers its resources as my goods; their gL; the hand-over
+  const reg = [[10, 160, 'pink', 'External system', 'chaosD6, a game, a tool…\nits own ed25519 key'], [196, 170, 'orange', 'SDK request', 'ca-gateway-client.mjs\nsigns every request'],
+    [392, 170, 'teal', 'Gateway', 'loopback · node port + 1\nsignature · nonce · ±10 min'], [588, 150, 'purple', 'My event', 'gsp_register with\nthe system\'s signed\nrequest inside'], [764, 126, 'gold', 'Voucher', 'a good in my\nwallet, one per\nresource ref']];
+  let eco = '';
+  reg.forEach(([x, w, c, t, s], i) => {
+    eco += box(x, 20, w, 92, c, t, s, { fill: 0.18 });
+    if (i < reg.length - 1) eco += arrow(`M${x + w + 2} 66 L${reg[i + 1][0] - 2} 66`, reg[i + 1][2], { flow: true });
+  });
+  eco += box(392, 140, 170, 62, 'blue', 'Pair once', 'the wallet shows a code,\nI approve: gateway_key') + arrow('M477 138 L477 114', 'blue', { dash: true, both: true });
+  eco += box(588, 140, 150, 80, 'green', 'Anchor', 'acquisition time\n× the labour hour\n→ its gL at once', { fill: 0.18 });
+  eco += box(764, 140, 126, 80, 'gold', 'No anchor', '10 barters a window,\nits median the value,\nstable: 2 × ±10 %', { fill: 0.12, dash: true });
+  eco += arrow('M663 138 L800 114', 'green', { label: 'its gL', lx: 716, ly: 132, anchor: 'end' }) + arrow('M827 138 L840 114', 'gold');
+  eco += text(190, 150, 'any program on this device —\nchaosD6 is just one of them;\nthe goods stay the person\'s,\nthe system is their issuer', 'grey');
+  eco += text(450, 252, 'the hand-over: a resource changes hands for real', 'grey', { cls: 'lbl' });
+  const hand = [['blue', 'Barter', 'another person gets\nthe voucher'], ['pink', 'Collect', 'they redeem it:\nowed'], ['orange', 'Deliver', 'the issuer\'s system\nsends the payload'],
+    ['teal', 'Take in', 'their system:\ninbox → received'], ['green', 'In their system', 'e.g. the card in\ntheir chaosD6 archive']];
+  hand.forEach(([c, t, s], i) => {
+    const x = 10 + i * 178;
+    eco += box(x, 264, 160, 70, c, t, s, { fill: 0.18 }) + num(x + 4, 264, i + 1, c);
+    if (i < hand.length - 1) eco += arrow(`M${x + 162} 299 L${x + 176} 299`, hand[i + 1][0], { flow: true });
+  });
+  // only the ecosystem's own people trade its resources (user 2026-12-30: "only the users that are part of the same
+  // external ecosystem may trade those GSP from that external system")
+  eco += box(10, 352, 880, 56, 'purple', '🔒 Within the ecosystem only', 'a chaosD6 card goes only to someone who paired a chaosD6 system in their wallet — person to person, never into a pool, a station swap or a promise;\nthe wallet (Systems) lists the ecosystem\'s other people', { fill: 0.12, dash: true });
+  eco += arrow('M90 336 L90 350', 'purple', { dash: true });
+
   // ---- the cards
   const card = (c, icon, t, body, where = '') => `      <div class="layer" style="--c:${C[c]}"><h3>${icon} ${t}</h3><p>${body}</p>${where ? `<span class="where">${where}</span>` : ''}</div>`;
   const layers = [
@@ -151,7 +178,8 @@ export function archBody({ T, RIDS, explorer, esc, repoList }) {
     card('purple', '🗄️', 'Durable store', 'Radicle repos: the HashGraph (one branch per person), Profiles and five data repos of definitions. Each node signs and pushes its own branches to its own Radicle node, which announces them.', `<a href="${explorer(RIDS['cryptoAnarchy-HashGraph'])}">the HashGraph in the explorer</a>`),
     card('green', '📡', 'Live tiers', 'libp2p gossipsub between nodes, Nostr (kind 29518) through relays, GunDB as a cache: events arrive live before Radicle brings them, and each node\'s signed <b>Door</b> (its Radicle addresses, 1 h) lets peers find each other.', '<code>src/live.mjs</code>'),
     card('orange', '🤖', 'Matching', 'The matcher pairs offers and wishes and finds rings and packs. The 8B plans projects and proposals; the 1.7B drafts my offer and my station swap. They only propose: the node validates every proposal against the ledger and computes the units.', '<code>src/matcher.mjs</code> · <code>src/assistant.mjs</code>'),
-    card('blue', '📱', 'Clients', 'The web UI every node serves (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, the Android app and the iPhone app.', '<code>web/</code> · <code>godot/</code> · <code>ios/</code>'),
+    card('teal', '🔌', 'Resource Gateway', 'Other ecosystems add their resources as cryptoAnarchy goods: a program on the device (chaosD6 is one) signs with its own key, the person pairs it once, and each registration becomes the person\'s own signed event — a voucher of theirs, the system its issuer. Its gL is the acquisition time, or formed by trades; only people who run the same system may trade it, and whoever gets it in a barter has it handed over into their own system.', '<code>src/gateway.mjs</code> · <code>src/valuation.mjs</code> · <code>sdk/ca-gateway-client.mjs</code>'),
+    card('blue', '📱', 'Clients','The web UI every node serves (wallet, market, stations, rings, map, supply chains, projects, governance, stats), the Godot client, the Android app and the iPhone app.', '<code>web/</code> · <code>godot/</code> · <code>ios/</code>'),
   ].join('\n');
   const nodes = [
     card('blue', '🖥️', 'Desktop node', '<code>node bin/ca.mjs serve</code> — your key (<code>identity.pem</code>), your ledger branch and the web UI on 127.0.0.1:7457, next to the stock Radicle node. A fresh desktop in one go: <code>bash tools/desktop/fresh-start.sh</code>.'),
@@ -160,14 +188,15 @@ export function archBody({ T, RIDS, explorer, esc, repoList }) {
     card('orange', '☁️', 'Always-online peer (OCI)', 'Seeds the Radicle repos (radicle-httpd) and gateways the 8B and the 1.7B. It is just one more peer, with no authority over the state.'),
   ].join('\n');
   const nav = [['system', 'The system', 'blue'], ['layers', 'Layers', 'pink'], ['nodes', 'Nodes', 'green'], ['act', 'An act', 'purple'], ['barter', 'Barter', 'gold'], ['sync', 'Sync', 'teal'], ['first', 'First start', 'green'],
-    ['models', 'The models', 'orange'], ['piece', 'My piece', 'pink'], ['trace', 'Supply chains', 'teal'], ['repos', 'Repositories', 'grey']]
+    ['models', 'The models', 'orange'], ['piece', 'My piece', 'pink'], ['trace', 'Supply chains', 'teal'], ['eco', 'Other ecosystems', 'pink'], ['repos', 'Repositories', 'grey']]
     .map(([id, t, c]) => `<a href="#${id}" style="--c:${C[c]}">${t}</a>`).join('');
 
   return `${defs}
     <h1 class="page-title">Architecture</h1>
     <p class="page-sub">No server owns the economy. Every node keeps the events, verifies their signatures and folds them into the same state;
       the transports only carry events. Every device is a node of its own; the always-online node on OCI is one more peer: it seeds the repos
-      and hosts the gateways to the models.</p>
+      and hosts the gateways to the models. Other ecosystems — a game, a workshop tool — join through the Resource Gateway: their
+      resources become the person's tradeable goods, traded among the people of that ecosystem.</p>
     <nav class="arch-nav">${nav}</nav>
 
     <h2 class="page-title lvl2" id="system">The system</h2>
@@ -203,6 +232,9 @@ ${fig(900, 224, piece, 'The HashGraph is guaranteed by Radicle and by each perso
 
     <h2 class="page-title lvl2" id="trace">Supply chains</h2>
 ${fig(900, 300, sc, '<code>produce</code> uses up actual holdings, so every voucher has its provenance tree down to the raw materials. Bread ← flour ← wheat works the same way.', 'a supply chain: raw materials into parts into a solar charger')}
+
+    <h2 class="page-title lvl2" id="eco">Other ecosystems as cryptoAnarchy goods</h2>
+${fig(900, 418, eco, 'The Resource Gateway listens on the node\'s own device only. The system never acts for the person on its own: pairing is approved in the wallet, every registration is the person\'s signed event, and a resource without an anchor is traded only between two people until its gL is formed. An ecosystem keeps its resources to its own people: only someone who paired a system of the same realm (another chaosD6 player) can take one, and the wallet lists who they are. Collecting it moves the resource itself — the card leaves one chaosD6 profile and enters the other.', 'other ecosystems: an external system signs a request, the gateway checks it, the person\'s event makes a voucher; its gL from an anchor or from trades; the hand-over into the other person\'s system')}
 
     <h2 class="page-title lvl2" id="repos">Repositories</h2>
     <ul class="repo-list">

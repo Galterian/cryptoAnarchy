@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, gwRefStatus, rulesStamp, versionBelow, inForce, changeableRules } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, gwRefStatus, gwEcosystems, rulesStamp, versionBelow, inForce, changeableRules } from '../src/economy.mjs';
 import { supplyOf } from '../src/barter.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { verifyRecord } from '../src/identity.mjs';
@@ -240,6 +240,12 @@ const fire = { ref: 'chaosd6:card:pc_1:u1', def_key: 'effect_fireball', name: 'F
   const noNode = w.emit('cveta', 'accept', { offer: o._h, units: 1, give: [{ holding: beans.cveta, units: 700 }] }, { other_parent: o._h, loc: SOF });
   w.emit('dora', 'gateway_key', { system: doraSys.id, name: 'chaosD6 of dora', realm: 'chaosd6' });
   const yes = w.emit('dora', 'accept', { offer: o._h, units: 1, give: [{ holding: beans.dora, units: 700 }] }, { other_parent: o._h, loc: SOF });
+  // between two people of the ecosystem (user 2026-12-30: "I'll still be able to trade the chaosd6 resource for a chaosd6
+  // resource from another person … in that same ecosystem + for example some other GSP"): card for card + beans
+  const big = reg('boris', phone, { ref: 'chaosd6:card:pc_2:u2', def_key: 'skill_iron_will', name: 'Iron Will (skill card)', holders: 'realm' }, { anchor: { hours: 1 } });
+  const hers = reg('dora', doraSys, { ref: 'chaosd6:card:pd_1:u1', def_key: 'effect_fog', name: 'Fog (effect card)', holders: 'realm' }, { anchor: { hours: 0.5 } });
+  const o2 = w.emit('boris', 'offer', { holding: big._h, units: 1, want: [{ def: { repo: 'goods', id: gwDefId('chaosd6', 'effect_fog') }, units: 1 }, { def: { repo: 'goods', id: 'good_beans_g' }, units: 685 }], to: ids[3].id });
+  const both = w.emit('dora', 'accept', { offer: o2._h, units: 1, give: [{ holding: hers._h, units: 1 }, { holding: beans.dora, units: 685 }] }, { other_parent: o2._h, loc: SOF });
   const S = fold();
   const runs = 'only people who run chaosd6';
   ok(why(S, gift).includes(runs), `given to someone without a chaosD6 node: refused (${why(S, gift)})`);
@@ -250,6 +256,9 @@ const fire = { ref: 'chaosd6:card:pc_1:u1', def_key: 'effect_fireball', name: 'F
   ok(why(S, noNode).includes(runs), `cveta (no chaosD6 node) cannot take it (${why(S, noNode)})`);
   eq(why(S, yes), '', 'dora paired a chaosD6 system: she takes it');
   eq(S.holdings.get(bound._h).owners.get(ids[3].id), 1, 'it is dora’s now');
+  eq(why(S, hers), '', `dora registers her own chaosD6 card (${why(S, hers)})`);
+  eq(why(S, both), '', `card for card + beans between two chaosD6 people: accepted (${why(S, both)})`);
+  ok(S.holdings.get(big._h).owners.get(ids[3].id) === 1 && S.holdings.get(hers._h).owners.get(ids[1].id) === 1, 'each has the other’s card now');
   eq(personView(S, ids[3].id).holdings.find(x => x.id === bound._h)?.gw?.holders, 'realm', 'the wallet shows it is for chaosD6 people only');
   ok(!supplyOf(S).get(ids[3].id)?.has(gwDefId('chaosd6', 'skill_battle_trance')) || [...S.holdings.values()].some(h => h.id !== bound._h && h.owners.get(ids[3].id) && h.def.id === gwDefId('chaosd6', 'skill_battle_trance')), 'the matcher leaves it out');
   ok(registerProblem(signRequest(phone, 'chaosd6', 'register', { ref: 'chaosd6:card:x:y', kind: 'card', def_key: 'skill_x', name: 'Xx', units: 1, holders: 'anyone' })), 'holders other than realm is refused');
@@ -275,6 +284,17 @@ const fire = { ref: 'chaosd6:card:pc_1:u1', def_key: 'effect_fireball', name: 'F
   const pv = personView(on, ids[1].id).holdings.find(x => x.id === plain._h);
   eq(pv?.gw?.holders, 'realm', 'the wallet shows the realm rule on it');
   eq(why(none, g1), '', 'rules without a gateway section (an older rules file): nothing bound, as before');
+  // the wallet's ecosystems (user 2026-12-30: "there should be info about the other people that are participating in the
+  // same ecosystem"): who paired a system of my realm, what they registered and hold
+  const eco = gwEcosystems(on, ids[1].id).find(e => e.realm === 'chaosd6');
+  ok(eco?.bound === true && eco.from === '2027-01-01T00:00:00.000Z', `boris's ecosystems: chaosd6, its rule in force (${JSON.stringify(eco && { bound: eco.bound, from: eco.from })})`);
+  const mem = new Map((eco?.members || []).map(m => [m.id, m]));
+  ok(mem.get(ids[1].id)?.me && mem.get(ids[1].id).registered >= 2 && mem.get(ids[1].id).systems.length >= 1, 'boris is in it (me), with his system and his registrations');
+  ok(mem.get(ids[3].id)?.held >= 1 && mem.get(ids[3].id).systems.includes('chaosD6 of dora'), 'dora is in it: her system, the card she holds');
+  ok(!mem.has(ids[2].id) && !mem.has(ids[4].id), 'cveta and emil run no chaosD6: not in it');
+  eq((eco?.members || [])[0]?.id, ids[1].id, 'me first');
+  eq(gwEcosystems(off, ids[1].id).find(e => e.realm === 'chaosd6')?.bound, false, 'no realm rule: the ecosystem is shown, not bound');
+  eq(gwEcosystems(on, ids[4].id).length, 0, 'emil (no system, no resource of it): no ecosystem');
   ok(changeableRules(on.rules).some(x => x.path === 'gateway.holders_realm.chaosd6' && x.value === true), 'a rule_change may set gateway.holders_realm.chaosd6');
   ok(inForce({ from: '2027-01-05T00:00:00.000Z' }, Date.parse('2027-01-05T00:00:00.000Z')) && !inForce({ from: '2027-01-05T00:00:00.000Z' }, Date.parse('2027-01-04T23:59:59.999Z')) && inForce({}, 0), 'inForce: from that moment on; no from: always');
   const st = rulesStamp(baseRules);

@@ -111,7 +111,7 @@ function stationsList(events, profiles) {
 import { llmConfig, llmHealth } from './llm.mjs';
 import { voucherQr, verifyCard, decodeSwap, swapQr, deliveryQr, verifyDelivery } from './voucher-card.mjs';
 import { verifyEvent, eventHash } from './events.mjs';
-import { versionBelow } from './economy.mjs';   // the rules: mine vs the network's (appVersion)
+import { versionBelow, gwEcosystems } from './economy.mjs';   // the rules: mine vs the network's (appVersion)
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -836,8 +836,9 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
           const me = (node.demo && q.as) || node.selfId?.() || node.identity.id, S = node.state().S;
           // rev: changes when one of my gateway resources or hand-overs does (the wallet refreshes then)
           const rev = [...S.holdings.values()].filter(h => h.gw && (h.author === me || h.owners.has(me))).map(h => `${h.id.slice(0, 6)}${h.gw.state[0]}${h.owners.get(me) || 0}${S.market.get(h.def.id)?.value ?? ''}`).join('')
-            + [...(S.gw_handovers?.values() || [])].filter(x => x.to === me || x.issuer === me).map(x => x.status[0]).join('') + (S.gateways?.size || 0);
-          return send(200, plain({ port: node.gateway?.port || null, pending: node.gateway?.pending() || [], systems: [...(S.gateways?.values() || [])].filter(g => g.sponsor === me), rev }));
+            + [...(S.gw_handovers?.values() || [])].filter(x => x.to === me || x.issuer === me).map(x => x.status[0]).join('') + [...(S.gateways?.values() || [])].filter(g => !g.revoked).length;
+          // ecosystems: who else runs a system of my realms (their resources trade only among them)
+          return send(200, plain({ port: node.gateway?.port || null, pending: node.gateway?.pending() || [], systems: [...(S.gateways?.values() || [])].filter(g => g.sponsor === me), ecosystems: gwEcosystems(S, me), rev }));
         }
         if (p === '/api/llm') return send(200, await V.llm());
         if (p.startsWith('/api/swap/')) {
