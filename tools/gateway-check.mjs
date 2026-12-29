@@ -225,6 +225,36 @@ const fire = { ref: 'chaosd6:card:pc_1:u1', def_key: 'effect_fireball', name: 'F
   eq(invariant(S).drift, 0, 'the invariant holds after hand-overs (drift 0)');
 }
 
+// a realm's own resource (register holders 'realm'; chaosD6 2026-12-29: "resource trade only with accounts that run a
+// chaosD6 node"): it moves only to people who paired a system of that realm
+{
+  const doraSys = sysKey('chaosd6-dora');
+  const bound = reg('boris', phone, { ref: 'chaosd6:card:pc_2:u1', def_key: 'skill_battle_trance', name: 'Battle Trance (skill card)', holders: 'realm' }, { anchor: { hours: 0.5 } });
+  const gift = w.emit('boris', 'give', { holding: bound._h, units: 1, to: ids[2].id });
+  const pool = w.emit('boris', 'give', { holding: bound._h, units: 1, to: 'pool:BG-22' });
+  const named = w.emit('boris', 'offer', { holding: bound._h, units: 1, want: [{ def: { repo: 'goods', id: 'good_beans_g' }, units: 700 }], to: ids[2].id });
+  const sw = w.emit('boris', 'swap', { give: [{ holding: bound._h, units: 1 }], want: [{ def: { repo: 'goods', id: 'good_beans_g' }, units: 700 }] });
+  const rg = w.emit('boris', 'ring', { legs: [{ from: ids[1].id, to: ids[2].id, holding: bound._h, units: 1 }, { from: ids[2].id, to: ids[1].id, holding: beans.cveta, units: 700 }] });
+  const o = w.emit('boris', 'offer', { holding: bound._h, units: 1, want: [{ def: { repo: 'goods', id: 'good_beans_g' }, units: 700 }] });
+  const noNode = w.emit('cveta', 'accept', { offer: o._h, units: 1, give: [{ holding: beans.cveta, units: 700 }] }, { other_parent: o._h, loc: SOF });
+  w.emit('dora', 'gateway_key', { system: doraSys.id, name: 'chaosD6 of dora', realm: 'chaosd6' });
+  const yes = w.emit('dora', 'accept', { offer: o._h, units: 1, give: [{ holding: beans.dora, units: 700 }] }, { other_parent: o._h, loc: SOF });
+  const S = fold();
+  const runs = 'only people who run chaosd6';
+  ok(why(S, gift).includes(runs), `given to someone without a chaosD6 node: refused (${why(S, gift)})`);
+  ok(why(S, pool).includes(runs), `into a pool: refused (${why(S, pool)})`);
+  ok(why(S, named).includes(runs), `an offer named to someone without one: refused (${why(S, named)})`);
+  ok(why(S, sw).includes('goes only to people who run') || why(S, sw).includes('no gL'), `a station swap of it: refused (${why(S, sw)})`);
+  ok(why(S, rg).includes(runs), `a ring to someone without one: refused (${why(S, rg)})`);
+  ok(why(S, noNode).includes(runs), `cveta (no chaosD6 node) cannot take it (${why(S, noNode)})`);
+  eq(why(S, yes), '', 'dora paired a chaosD6 system: she takes it');
+  eq(S.holdings.get(bound._h).owners.get(ids[3].id), 1, 'it is dora’s now');
+  eq(personView(S, ids[3].id).holdings.find(x => x.id === bound._h)?.gw?.holders, 'realm', 'the wallet shows it is for chaosD6 people only');
+  ok(!supplyOf(S).get(ids[3].id)?.has(gwDefId('chaosd6', 'skill_battle_trance')) || [...S.holdings.values()].some(h => h.id !== bound._h && h.owners.get(ids[3].id) && h.def.id === gwDefId('chaosd6', 'skill_battle_trance')), 'the matcher leaves it out');
+  ok(registerProblem(signRequest(phone, 'chaosd6', 'register', { ref: 'chaosd6:card:x:y', kind: 'card', def_key: 'skill_x', name: 'Xx', units: 1, holders: 'anyone' })), 'holders other than realm is refused');
+  eq(invariant(S).drift, 0, 'the invariant holds (drift 0)');
+}
+
 function expiresNever(S, h) { return personView(S, ids[0].id).expiring.every(x => x.holding !== h.id); }
 
 if (fails) { console.log(`${fails} of ${checks} gateway checks FAILED`); process.exit(1); }

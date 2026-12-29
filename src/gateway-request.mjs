@@ -3,8 +3,9 @@
 // (identity.mjs signRecord / verifyRecord: sign(domain + '\n' + canonicalJson(record without sig))):
 //   { v: 1, op, system: 'z6Mk…' (its key), realm: 'chaosd6' (the kind of system), at, nonce, …the op's fields, sig }
 //   pair       name, scopes?                     the person approves it once in their wallet → gateway_key
-//   register   ref, kind, def_key, name, units, text?, category?, unit?, def_name?, anchor?: { hours, inputs?, evidence? }
-//                                               → gsp_register { def, units, gateway: { req } }: a Good of that person
+//   register   ref, kind, def_key, name, units, text?, category?, unit?, def_name?, anchor?: { hours, inputs?, evidence? },
+//              holders?: 'realm'                → gsp_register { def, units, gateway: { req } }: a Good of that person
+//                                               (holders 'realm': only people who paired a system of this realm hold it)
 //   unregister ref                               → burn (while the person still holds all of it)
 //   status     refs[]                            what the ledger says of each (registered, traded, owed, handed over …)
 //   deliver    handover, payload                 the resource for whoever redeemed it → gw_handover delivered
@@ -52,5 +53,6 @@ export function registerProblem(req) {
   if (req.text !== undefined && (typeof req.text !== 'string' || req.text.length > 2000)) return 'text: ≤ 2000 characters';
   for (const k of ['category', 'unit', 'def_name']) if (req[k] !== undefined && (typeof req[k] !== 'string' || req[k].length > 80)) return `${k}: ≤ 80 characters`;
   if (req.anchor !== undefined && (!req.anchor || typeof req.anchor !== 'object')) return 'anchor: { hours, inputs?, evidence? }';
+  if (req.holders !== undefined && req.holders !== 'realm') return "holders: 'realm' (only people who paired a system of this realm hold it) or absent";
   return '';
 }

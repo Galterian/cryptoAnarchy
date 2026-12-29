@@ -1015,6 +1015,7 @@ function applyEvent(ctx, e) {
       if (h.obligation && !infraForInfra(R)) return 'an obligation is not transferable: do the work and have it confirmed (redeem with station)';
       if (h.obligation && b.want === undefined) return 'an obligation is never given away: barter it for other infrastructure work (want)';
       if (h.obligation && b.to !== undefined && isPool(b.to)) return 'an obligation goes person to person';
+      if (gwBound(h) && b.to !== undefined) { const no = gwHoldProblem(S, h, b.to); if (no) return no; }
       let want = null;
       if (b.want !== undefined) {
         if (!Array.isArray(b.want) || !b.want.length || b.want.length > 8) return 'want: 1..8 items';
@@ -1037,6 +1038,7 @@ function applyEvent(ctx, e) {
         if (per !== 1) return 'a ring offer has no bundles: it gives what the next one wants';
         if (b.to) return 'a ring offer is open to anyone';
         if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+        if (gwBound(h)) return `ring: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
         if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
         if (unpriced(gwVal(S, h.def.id))) return `ring: ${h.title} has no gL yet — barter it with one person (an offer or a packed deal)`;
       }
@@ -1084,6 +1086,7 @@ function applyEvent(ctx, e) {
           if (need > 0) return `barter: missing ${need} × ${wnt.def}`;
         }
       }
+      { const no = gwHoldProblem(S, h, me) || legs.map(l => gwHoldProblem(S, l.h, o.seller)).find(Boolean); if (no) return no; }   // a realm's own resource
       const m = marketOf(ctx, h.def);
       if (barter(R)) {
         // accepting is a swap (user 2026-12-08): online, the goods of both sides are delivered later
@@ -1149,6 +1152,7 @@ function applyEvent(ctx, e) {
       if (!Number.isInteger(b.units) || b.units < 1 || unitsOf(h, me) - reserved(S, h.id, me) < b.units) return 'not enough free units';
       if (h.gsp === 'good' && !h.minted) return 'a new Good is given only after it is attested';
       if (h.obligation) return 'an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+      { const no = gwHoldProblem(S, h, b.to); if (no) return no; }
       moveUnits(h, me, b.to, b.units);
       const value = marketOf(ctx, h.def).value * b.units;
       const kind = isPool(b.to) ? (isInfraEffort(h.def) ? 'infrastructure' : 'pool_gift') : h.gsp === 'service' ? 'service_gift' : 'gift';
@@ -1230,6 +1234,7 @@ function applyEvent(ctx, e) {
         for (const x of b.deliver) {
           const dh = S.holdings.get(x?.holding);
           if (!dh || dh.gsp === 'promise' || dh.obligation || dh.revoked) return 'promise_fulfil: deliver Goods or services that exist';
+          if (gwBound(dh)) return `promise_fulfil: ${dh.title} goes only to people who run ${dh.gw.realm}`;
           if (want && dh.def.id !== want) return `promise_fulfil: the project delivers ${want}, not ${dh.def.id}`;
           if (dh.gsp === 'good' && !dh.minted) return 'a new Good is given only after it is attested';
           if (!Number.isInteger(x.units) || x.units < 1) return 'promise_fulfil: bad units';
@@ -1332,7 +1337,7 @@ function applyEvent(ctx, e) {
         }
         d.amount = rest;
       }
-      if (barter(ctx.R)) for (const h of S.holdings.values()) { const n = unitsOf(h, me); if (n && !h.revoked) moveUnits(h, me, POOL(p.region), n); }   // vouchers left behind go to the pool
+      if (barter(ctx.R)) for (const h of S.holdings.values()) { const n = unitsOf(h, me); if (n && !h.revoked && !gwBound(h)) moveUnits(h, me, POOL(p.region), n); }   // (a realm's own resource stays: no pool holds it)   // vouchers left behind go to the pool
       pay(ctx, me, POOL(p.region), balanceOf(S, me), at, `${e._hash}:leave`);
       p.left = e.at; p.left_with = bal;
       for (const o of S.offers.values()) if (o.seller === me) o.open = false;
@@ -1377,6 +1382,15 @@ function defaultPromise(ctx, h, at) {
 // issuer: who redeems one is handed the resource by the system (gw_handover delivered, then received by their system).
 // Its gL: the acquisition time the system gives (the anchor), else formed by trades (valuation.mjs).
 const gwOf = (S, system) => { const g = S.gateways?.get(system); return g && !g.revoked ? g : null; };
+// A resource its system keeps for its own users (register holders 'realm'; chaosD6 2026-12-29: "resource trade only with
+// accounts that run a chaosD6 node"): it moves only to a person who paired a system of that realm — person to person
+// (offer / accept, give, a ring of such people), never into a pool, a station swap or a promise.
+const gwBound = (h) => h?.gw?.holders === 'realm';
+const gwHolds = (S, realm, who) => { for (const g of S.gateways?.values() || []) if (!g.revoked && g.sponsor === who && g.realm === realm) return true; return false; };
+function gwHoldProblem(S, h, to) {
+  if (!gwBound(h) || gwHolds(S, h.gw.realm, to)) return '';
+  return `${h.title}: only people who run ${h.gw.realm} (a ${h.gw.realm} system paired in their wallet) hold it`;
+}
 const gwVal = (S, defId) => S.gw_values?.get(defId) || null;
 const gwRefKey = (realm, ref) => `${realm}|${ref}`;
 function gwRelease(S, h, state, at) {
@@ -1460,7 +1474,7 @@ function applyGwRegister(ctx, e) {
   const h = newHolding(ctx, e, { def: { repo: 'goods', id }, units: req.units, title: req.name });
   if (typeof h === 'string') return `gateway: ${h}`;
   h.lifespan = 'long';
-  h.gw = { system: req.system, system_name: g.name, realm: req.realm, ref: req.ref, kind: req.kind, name: String(req.name).trim().slice(0, 120), state: 'registered', at: e.at,
+  h.gw = { system: req.system, system_name: g.name, realm: req.realm, ref: req.ref, kind: req.kind, name: String(req.name).trim().slice(0, 120), state: 'registered', at: e.at, ...(req.holders === 'realm' ? { holders: 'realm' } : {}),
     anchor: anchor ? { hours: anchor.hours, value: anchor.value, inputs: anchor.inputs, evidence: String(req.anchor.evidence || '').slice(0, 200) } : null };
   S.holdings.set(h.id, h);
   const m = marketOf(ctx, def);
@@ -1544,7 +1558,7 @@ function applyHandover(ctx, e) {
 /** The wallet's view of a gateway voucher. */
 export function gwHoldingView(S, h) {
   if (!h?.gw) return null;
-  return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author,
+  return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author, holders: h.gw.holders || null,
     valuation: valuationView(gwVal(S, h.def.id), gwRules(S.rules)) };
 }
 /** What a system asks of its refs (src/gateway.mjs status): each ref's newest holding, who holds it, what is owed. */
@@ -1739,6 +1753,7 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
     if (h.gsp === 'good' && !h.minted) return 'swap: a new Good must be attested first';
     if (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) return 'swap: promise is closed';
     if (h.obligation) return 'swap: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+    if (gwBound(h)) return `swap: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
     const l = left.find(x => x.h === h);
     if (l) l.units += g.units; else left.push({ h, units: g.units });
   }
@@ -2163,6 +2178,7 @@ function applyRing(ctx, e) {
     if (unitsOf(h, l.from) < l.units) return 'ring: a giver does not hold the units';
     if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
     if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
+    { const no = gwHoldProblem(S, h, l.to); if (no) return `ring: ${no}`; }
     out.push({ from: l.from, to: l.to, holding: h.id, def: h.def.id, units: l.units, value: marketOf(ctx, h.def).value * l.units });
   }
   // no gL yet: only between two people, who see what they swap (a packed deal) — never measured into a ring of more

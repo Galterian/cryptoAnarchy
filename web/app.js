@@ -1385,7 +1385,7 @@ const GW_STATUS = {
   provisional: ['provisional', 'open', 'its gL is the median of its last window of 10 trades; it varies until two windows in a row stay within the tolerance'],
   stable: ['stable', 'fresh', 'its gL is stable: an ordinary good now (the monthly reprice, the matcher)'],
 };
-const gwBadge = (h) => `<div class="gwline small"><span class="gwbadge" title="registered by ${esc(h.gw.system_name)} (${esc(h.gw.realm)}) — its id there"><img class="lion-coin xs" src="favicon.svg" alt=""> ${esc(h.gw.system_name)}</span> <code class="muted">${esc(h.gw.ref)}</code></div>`;
+const gwBadge = (h) => `<div class="gwline small"><span class="gwbadge" title="registered by ${esc(h.gw.system_name)} (${esc(h.gw.realm)}) — its id there"><img class="lion-coin xs" src="favicon.svg" alt=""> ${esc(h.gw.system_name)}</span> <code class="muted">${esc(h.gw.ref)}</code>${h.gw.holders === 'realm' ? ` <span class="flag" title="only people who run ${esc(h.gw.realm)} (a ${esc(h.gw.realm)} system paired in their wallet) can take it">${esc(h.gw.realm)} only</span>` : ''}</div>`;
 function gwStateCell(h) {
   const v = h.gw.valuation || {}, [label, cls, tip] = GW_STATUS[v.status] || [v.status || '—', '', ''];
   const more = v.status === 'anchored' ? (h.gw.anchor ? ` · ${h.gw.anchor.hours} h` : '')

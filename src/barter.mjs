@@ -23,7 +23,7 @@ export function supplyOf(S) {
   for (const o of S.offers.values()) if (o.open) reservedBy.set(`${o.holding}|${o.seller}`, (reservedBy.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
   const out = new Map();     // owner → Map(def → { holding, free, value })
   for (const h of S.holdings.values()) {
-    if (h.revoked || h.obligation || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) || forming(S.gw_values?.get(h.def.id))) continue;   // a gateway resource whose gL is still forming: offers and packed deals only
+    if (h.revoked || h.obligation || h.gw?.holders === 'realm' || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) || forming(S.gw_values?.get(h.def.id))) continue;   // a gateway resource whose gL is still forming: offers and packed deals only
     const value = S.market.get(h.def.id)?.value || h.def.ref_value || 1;
     for (const [o, u] of h.owners) {
       if (!ID.test(o) && !o.startsWith('group:')) continue;
