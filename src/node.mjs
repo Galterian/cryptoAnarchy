@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { loadOrCreateIdentity, identityFromSeed } from './identity.mjs';
 import { makeEvent, eventHash } from './events.mjs';
 import { liveValid } from './live.mjs';
-import { foldLedger, verifiedKeys, rememberVerified, shelfCan, foldMore } from './economy.mjs';
+import { foldLedger, verifiedKeys, rememberVerified, shelfCan, foldMore, rulesStamp } from './economy.mjs';
 import { makeOnboarding } from './onboard.mjs';
 import { readPieceRepo } from './piece-sync.mjs';
 import { loadCatalog } from './catalog.mjs';
@@ -60,6 +60,11 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const fileRules = () => JSON.parse(fs.readFileSync(rulesFile || path.join(root, 'cryptoAnarchy', 'rules', 'economy.json'), 'utf8'));
   const rules = fixedRules || fileRules();
   let cache = null, live = null, actor = null;
+  // the rules this node folds with, those on disk now (newer: restart to use them), and the stop: the network's rules
+  // (the published version.json) are newer than mine and in force — what I would sign, the others may refuse
+  let behind = null;
+  const rulesInfo = () => { let disk = null; if (!fixedRules) { try { disk = rulesStamp(fileRules()); } catch { /* unreadable: no restart hint */ } } return { loaded: rulesStamp(rules), disk, behind }; };
+  const setRulesBehind = (b) => { behind = b && typeof b.version === 'string' ? { version: b.version, from: b.from || null } : null; };
   const sandbox = [];
   const sandboxProfiles = new Map();   // demo: profiles edited in the sandbox (memory, like its events)
   // the sandbox kept on disk and published (src/demo-live.mjs): a restart loads it back; published = on Radicle
@@ -360,6 +365,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
 
   function act(type, body = {}, { other_parent, loc, author } = {}) {
     if (fixedEvents) return sandboxAct(type, body, { other_parent, loc });
+    if (behind && (!behind.from || Date.now() >= Date.parse(behind.from))) return { event: null, applied: false, why: `this app folds the ledger with rules ${rulesStamp(rules)?.version}, the network with ${behind.version} since ${String(behind.from || '').slice(0, 10) || 'now'} — update the app first (what it signs now, the others may refuse)` };
     ensureRepo(repos.hashgraph);
     const who = author || identity.id;
     const prev = lastEventOf(repos.hashgraph, who);
@@ -487,5 +493,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
   /** the branches of the GSPs I am in (the Radicle node fetches them: their carriers followed) */
   const gspBranches = () => { const me = selfId(); return [...(state().S.gsps?.values() || [])].filter(g => g.people.has(me)).map(g => gspBranch(g).name); };
-  return { identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, acceptDelivery, peerEvents, peerReceive, advance, onboard: ob.onboard, startOnboard: ob.start, onboardJob: ob.job, needsOnboard: ob.needsOnboard, regions: ob.regions, people: ob.people, claim: () => claim, flush: () => saveSandbox(), answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
+  return { rulesInfo, setRulesBehind, identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, acceptDelivery, peerEvents, peerReceive, advance, onboard: ob.onboard, startOnboard: ob.start, onboardJob: ob.job, needsOnboard: ob.needsOnboard, regions: ob.regions, people: ob.people, claim: () => claim, flush: () => saveSandbox(), answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
 }

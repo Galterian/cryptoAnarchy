@@ -111,6 +111,7 @@ function stationsList(events, profiles) {
 import { llmConfig, llmHealth } from './llm.mjs';
 import { voucherQr, verifyCard, decodeSwap, swapQr, deliveryQr, verifyDelivery } from './voucher-card.mjs';
 import { verifyEvent, eventHash } from './events.mjs';
+import { versionBelow } from './economy.mjs';   // the rules: mine vs the network's (appVersion)
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -761,7 +762,7 @@ async function body(req) {
 const UPDATE_URL = process.env.CA_UPDATE_URL || 'https://ca.92-5-138-121.sslip.io/apk/version.json';
 const updateUrl = (platform) => (platform === 'windows' ? UPDATE_URL.replace(/version\.json$/, 'version-windows.json') : UPDATE_URL);
 let latestSeen = { at: 0, v: null };
-async function appVersion() {
+async function appVersion(node) {
   const read = (f) => { try { return JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8')); } catch { return null; } };
   const build = read('../build.json'), pkg = read('../package.json');
   const mine = { name: build?.name || pkg?.version || null, code: build?.code ?? null, mode: build?.mode || null, app: !!build, platform: build?.platform || null };
@@ -771,11 +772,19 @@ async function appVersion() {
   }
   const latest = latestSeen.v && Number.isInteger(latestSeen.v.code) ? latestSeen.v : null;
   // the published version is the APK's: iOS is told nothing
-  return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, updateUrl(mine.platform)).href : null };
+  // the rules (2026-12-29): the network's (published with the app) newer than mine → behind (the node stops signing once
+  // they are in force); my rules file newer on disk than what this node loaded → restart it
+  const ri = node?.rulesInfo?.() || null, net = latestSeen.v?.rules;
+  const behind = ri?.loaded && net && typeof net.version === 'string' && versionBelow(ri.loaded.version, net.version) ? { version: net.version, from: net.from || null } : null;
+  node?.setRulesBehind?.(behind);
+  const rules = ri ? { ...ri.loaded, behind, restart: !!(ri.disk && versionBelow(ri.loaded?.version, ri.disk.version)), disk: ri.disk } : null;
+  return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, updateUrl(mine.platform)).href : null, rules };
 }
 
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {
   const V = views(node);
+  const rulesCheck = () => appVersion(node).catch(() => {});   // the network's rules vs mine (every 10 min at most: latestSeen)
+  rulesCheck(); setInterval(rulesCheck, 15 * 60_000).unref?.();
   const server = http.createServer(async (req, res) => {
     const traced = node.trace?.request(req, res);   // desktop: src/trace.mjs
     const url = new URL(req.url, 'http://x');
@@ -793,7 +802,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       const q = Object.fromEntries(url.searchParams);
       const p = url.pathname;
       if (req.method === 'GET') {
-        if (p === '/api/version') return send(200, await appVersion());
+        if (p === '/api/version') return send(200, await appVersion(node));
         if (p === '/api/onboard') return send(200, plain({ needed: !!node.needsOnboard?.(), job: node.onboardJob?.() || null, regions: node.demo ? node.regions() : [], people: node.demo && node.needsOnboard?.() ? node.people() : [] }));
         if (p === '/api/me') return send(200, V.me());
         if (p === '/api/state') return send(200, V.state());

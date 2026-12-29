@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { foldLedger, invariant, personView, gwRefStatus } from '../src/economy.mjs';
+import { foldLedger, invariant, personView, gwRefStatus, rulesStamp, versionBelow, inForce, changeableRules } from '../src/economy.mjs';
 import { supplyOf } from '../src/barter.mjs';
 import { createCatalog } from '../src/catalog.mjs';
 import { verifyRecord } from '../src/identity.mjs';
@@ -89,6 +89,7 @@ const rules = JSON.parse(JSON.stringify(baseRules)), R = rules.versions.at(-1).d
 const names = ['ana', 'boris', 'cveta', 'dora', 'emil', 'filip', 'gergana', 'hristo'];
 const ids = names.map(w.person);
 R.start_pack.genesis = ids.map(i => i.id); R.goods.attest_required = 1;
+R.gateway = { ...R.gateway, holders_realm: {}, from: '2027-01-01T00:00:00.000Z' };   // per-resource holders only (the realm rule: its block)
 const catalog = createCatalog();
 catalog.add('goods', { id: 'good_beans_g', name: 'Beans (g)', gsp: 'good', ref_value: 1, lifespan: 'long', unit: 'g' });
 catalog.add('goods', { id: 'good_eggs_dozen', name: 'Eggs', gsp: 'good', ref_value: 600, lifespan: 'short' });
@@ -253,6 +254,34 @@ const fire = { ref: 'chaosd6:card:pc_1:u1', def_key: 'effect_fireball', name: 'F
   ok(!supplyOf(S).get(ids[3].id)?.has(gwDefId('chaosd6', 'skill_battle_trance')) || [...S.holdings.values()].some(h => h.id !== bound._h && h.owners.get(ids[3].id) && h.def.id === gwDefId('chaosd6', 'skill_battle_trance')), 'the matcher leaves it out');
   ok(registerProblem(signRequest(phone, 'chaosd6', 'register', { ref: 'chaosd6:card:x:y', kind: 'card', def_key: 'skill_x', name: 'Xx', units: 1, holders: 'anyone' })), 'holders other than realm is refused');
   eq(invariant(S).drift, 0, 'the invariant holds (drift 0)');
+}
+
+// the realm rule (rules 1.6.0 gateway.holders_realm, in force from gateway.from — every node alike): a resource of that
+// realm registered WITHOUT holders is bound too
+{
+  const plain = reg('boris', phone, { ref: 'chaosd6:card:pc_3:u1', def_key: 'skill_battle_trance', name: 'Battle Trance (skill card)' }, { anchor: { hours: 0.5 } });
+  const g1 = w.emit('boris', 'give', { holding: plain._h, units: 1, to: ids[4].id });   // emil: no chaosD6 node
+  const foldWith = (gw) => { const rr = JSON.parse(JSON.stringify(rules)); rr.versions.at(-1).data.gateway = gw; return foldLedger(w.events, { rules: rr, catalog, asOf: w.now() }); };
+  const t = Date.parse(w.events.at(-1).at);
+  const off = foldWith({ holders_realm: {}, from: '2027-01-01T00:00:00.000Z' });
+  const on = foldWith({ holders_realm: { chaosd6: true }, from: '2027-01-01T00:00:00.000Z' });
+  const later = foldWith({ holders_realm: { chaosd6: true }, from: new Date(t + 60_000).toISOString() });
+  const exact = foldWith({ holders_realm: { chaosd6: true }, from: w.events.at(-1).at });
+  const none = foldWith(undefined);
+  eq(why(off, g1), '', 'no realm rule: an unmarked chaosD6 card goes to anyone');
+  ok(why(on, g1).includes('only people who run chaosd6'), `the realm rule binds a card registered without holders (${why(on, g1)})`);
+  eq(why(later, g1), '', 'before the rule’s from: still free (every node folds the history the same)');
+  ok(why(exact, g1).includes('only people who run chaosd6'), 'an event at the very from: the rule is in force');
+  const pv = personView(on, ids[1].id).holdings.find(x => x.id === plain._h);
+  eq(pv?.gw?.holders, 'realm', 'the wallet shows the realm rule on it');
+  eq(why(none, g1), '', 'rules without a gateway section (an older rules file): nothing bound, as before');
+  ok(changeableRules(on.rules).some(x => x.path === 'gateway.holders_realm.chaosd6' && x.value === true), 'a rule_change may set gateway.holders_realm.chaosd6');
+  ok(inForce({ from: '2027-01-05T00:00:00.000Z' }, Date.parse('2027-01-05T00:00:00.000Z')) && !inForce({ from: '2027-01-05T00:00:00.000Z' }, Date.parse('2027-01-04T23:59:59.999Z')) && inForce({}, 0), 'inForce: from that moment on; no from: always');
+  const st = rulesStamp(baseRules);
+  ok(st && !versionBelow(st.version, '1.6.0') && st.from === baseRules.versions.at(-1).data.gateway?.from, `rulesStamp: the newest canonical version and its from (${JSON.stringify(st)})`);
+  ok(versionBelow('1.5.0', '1.6.0') && !versionBelow('1.6.0', '1.6.0') && versionBelow('1.9.0', '1.10.0'), 'versionBelow');
+  eq(baseRules.versions.at(-1).data.gateway?.holders_realm?.chaosd6, true, 'rules 1.6.0: chaosD6 resources only for chaosD6 people');
+  eq(JSON.stringify(baseRules.versions.at(-2).data.gateway), undefined, 'rules 1.5.0 left as it was (appended, not edited)');
 }
 
 function expiresNever(S, h) { return personView(S, ids[0].id).expiring.every(x => x.holding !== h.id); }

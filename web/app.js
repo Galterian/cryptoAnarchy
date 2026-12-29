@@ -309,6 +309,10 @@ async function showVersion() {
     $('#appVersion')?.remove();
     $('header')?.insertAdjacentHTML('beforeend', `<span id="appVersion" class="muted small" title="${v.latest ? `latest published: v${esc(v.latest.name)} (${v.latest.code}), ${esc(String(v.latest.built_at || '').slice(0, 10))}` : 'no published version seen'}">${esc(tag)}</span>`);
     if (v.update) $('main').insertAdjacentHTML('afterbegin', `<div id="updateNote" class="ronote small">⬆ A new version is out: v${esc(v.latest.name)} (${v.latest.code}${v.latest.mode === 'release' ? '' : ', ' + esc(v.latest.mode)}) — you have v${esc(v.name)} (${v.code}). <a href="${esc(v.url)}" target="_blank" rel="noopener"><button type="button" class="small">Download the update</button></a>${v.latest.mode !== v.mode ? ' <span class="muted">(another build kind: uninstall this app first, your node home is kept only within the same signing key)</span>' : ''}</div>`);
+    // the rules (2026-12-29): behind the network's → update before they are in force; newer on disk → restart the node
+    const r = v.rules;
+    if (r?.behind) $('main').insertAdjacentHTML('afterbegin', `<div id="rulesNote" class="ronote small">⚠ The network's rules are v${esc(r.behind.version)}${r.behind.from ? ` from ${esc(String(r.behind.from).slice(0, 10))}` : ''}; this app has v${esc(r.version)}. Update it${r.behind.from && Date.now() < Date.parse(r.behind.from) ? ' before then' : ''} — ${r.behind.from && Date.now() < Date.parse(r.behind.from) ? 'after that' : 'until then'} it signs nothing (what it signed, the others might refuse).</div>`);
+    else if (r?.restart) $('main').insertAdjacentHTML('afterbegin', `<div id="rulesNote" class="ronote small">↻ Rules v${esc(r.disk.version)} are installed; this node still runs v${esc(r.version)}. Restart it to use them${r.disk.from ? ` (in force from ${esc(String(r.disk.from).slice(0, 10))})` : ''}.</div>`);
   } catch { /* an older node: no /api/version */ }
 }
 async function boot() {

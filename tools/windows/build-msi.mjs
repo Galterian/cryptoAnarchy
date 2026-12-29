@@ -20,6 +20,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rulesStamp } from '../../src/economy.mjs';   // the rules this build carries (version.json: an app behind them warns)
 
 const CA = fileURLToPath(new URL('../..', import.meta.url));                 // cryptoAnarchy/
 const ROOT = path.dirname(path.resolve(CA));                                 // crypto-anarchy/
@@ -199,5 +200,5 @@ if (r.status !== 0) { console.error(`[msi] wix build failed (${r.status})`); pro
 fs.copyFileSync(msi, path.join(OUT, file));
 const size = fs.statSync(path.join(OUT, file)).size;
 const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(OUT, file))).digest('hex');
-fs.writeFileSync(path.join(OUT, 'version.json'), JSON.stringify({ name: pkg.version, code, msi: msiVersion, mode: 'release', platform: 'windows', file, size, sha256, node: nodeV, demo: crypto.createHash('sha256').update(fs.readFileSync(path.join(ca, 'demo', 'demo-events.json'))).digest('hex') }, null, 1) + '\n');
+fs.writeFileSync(path.join(OUT, 'version.json'), JSON.stringify({ name: pkg.version, code, msi: msiVersion, mode: 'release', platform: 'windows', file, size, sha256, node: nodeV, rules: rulesStamp(JSON.parse(fs.readFileSync(path.join(ca, 'rules', 'economy.json'), 'utf8'))), demo: crypto.createHash('sha256').update(fs.readFileSync(path.join(ca, 'demo', 'demo-events.json'))).digest('hex') }, null, 1) + '\n');
 console.log(`[msi] ${path.join(OUT, file)} (${(size / 1048576).toFixed(1)} MB, sha256 ${sha256.slice(0, 16)}…)\n      next: bash tools/windows/publish-msi.sh (dry run), then --apply`);

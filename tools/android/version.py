@@ -58,6 +58,17 @@ def bump(mode, part=None):
     print(json.dumps(st))
 
 
+def rules_stamp():
+    """{version, from} of the rules this build carries (src/economy.mjs rulesStamp): the newest canonical version and the
+    latest `from` of its sections — an app behind them warns and stops signing once they are in force."""
+    r = load(os.path.join(ROOT, 'rules', 'economy.json'), {})
+    can = [v for v in r.get('versions', []) if v.get('status') == 'canonical']
+    if not can:
+        return None
+    froms = sorted(s['from'] for s in can[-1].get('data', {}).values() if isinstance(s, dict) and isinstance(s.get('from'), str))
+    return {'version': can[-1]['version'], 'from': froms[-1] if froms else None}
+
+
 def stamp(apk, mode):
     h = hashlib.sha256()
     with open(apk, 'rb') as f:
@@ -65,7 +76,7 @@ def stamp(apk, mode):
             h.update(chunk)
     st = load(STATE, {})
     out = {'code': st.get('code'), 'name': st.get('name'), 'mode': mode, 'file': os.path.basename(apk),
-           'size': os.path.getsize(apk), 'sha256': h.hexdigest(), 'built_at': st.get('built_at')}
+           'size': os.path.getsize(apk), 'sha256': h.hexdigest(), 'built_at': st.get('built_at'), 'rules': rules_stamp()}
     path = os.path.join(os.path.dirname(apk), 'version.json')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(out, f, indent=2)

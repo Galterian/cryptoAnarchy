@@ -43,6 +43,21 @@ let NOW = null;
 let FOLD = null;
 const barter = (R) => (R.trade?.settlement || 'lions') === 'barter';
 
+// A rules section with `from` (ISO time) is in force for the events and timers from then on — for every node alike, so
+// what a new rules version brings switches on at one moment of the ledger, not whenever each node is updated; the
+// history before it folds the same everywhere (2026-12-29). Without `from` a section is always in force.
+export const inForce = (sec, at) => !!sec && (typeof sec.from !== 'string' || !(at < Date.parse(sec.from)));
+/** { version, from }: the newest canonical rules version, and the latest `from` of its sections (null: none) — what a
+ * published version.json carries, so an app behind the network's rules can say so (src/server.mjs appVersion). */
+export function rulesStamp(rules) {
+  const v = rules?.versions?.filter(x => x.status === 'canonical').at(-1);
+  if (!v) return null;
+  const froms = Object.values(v.data || {}).map(s => s?.from).filter(f => typeof f === 'string' && !Number.isNaN(Date.parse(f))).sort();
+  return { version: v.version, from: froms.at(-1) || null };
+}
+/** a < b for 1.2.3 versions (missing parts are 0) */
+export const versionBelow = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+
 export function rulesData(rules) {
   if (rules?.versions) return rules.versions.filter(v => v.status === 'canonical').at(-1).data;
   return rules;
@@ -1015,7 +1030,7 @@ function applyEvent(ctx, e) {
       if (h.obligation && !infraForInfra(R)) return 'an obligation is not transferable: do the work and have it confirmed (redeem with station)';
       if (h.obligation && b.want === undefined) return 'an obligation is never given away: barter it for other infrastructure work (want)';
       if (h.obligation && b.to !== undefined && isPool(b.to)) return 'an obligation goes person to person';
-      if (gwBound(h) && b.to !== undefined) { const no = gwHoldProblem(S, h, b.to); if (no) return no; }
+      if (gwBound(S, h) && b.to !== undefined) { const no = gwHoldProblem(S, h, b.to); if (no) return no; }
       let want = null;
       if (b.want !== undefined) {
         if (!Array.isArray(b.want) || !b.want.length || b.want.length > 8) return 'want: 1..8 items';
@@ -1038,7 +1053,7 @@ function applyEvent(ctx, e) {
         if (per !== 1) return 'a ring offer has no bundles: it gives what the next one wants';
         if (b.to) return 'a ring offer is open to anyone';
         if (h.obligation) return 'ring: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
-        if (gwBound(h)) return `ring: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
+        if (gwBound(S, h)) return `ring: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
         if (h.gsp === 'good' && !h.minted) return 'ring: a new Good must be attested first';
         if (unpriced(gwVal(S, h.def.id))) return `ring: ${h.title} has no gL yet — barter it with one person (an offer or a packed deal)`;
       }
@@ -1234,7 +1249,7 @@ function applyEvent(ctx, e) {
         for (const x of b.deliver) {
           const dh = S.holdings.get(x?.holding);
           if (!dh || dh.gsp === 'promise' || dh.obligation || dh.revoked) return 'promise_fulfil: deliver Goods or services that exist';
-          if (gwBound(dh)) return `promise_fulfil: ${dh.title} goes only to people who run ${dh.gw.realm}`;
+          if (gwBound(S, dh)) return `promise_fulfil: ${dh.title} goes only to people who run ${dh.gw.realm}`;
           if (want && dh.def.id !== want) return `promise_fulfil: the project delivers ${want}, not ${dh.def.id}`;
           if (dh.gsp === 'good' && !dh.minted) return 'a new Good is given only after it is attested';
           if (!Number.isInteger(x.units) || x.units < 1) return 'promise_fulfil: bad units';
@@ -1337,7 +1352,7 @@ function applyEvent(ctx, e) {
         }
         d.amount = rest;
       }
-      if (barter(ctx.R)) for (const h of S.holdings.values()) { const n = unitsOf(h, me); if (n && !h.revoked && !gwBound(h)) moveUnits(h, me, POOL(p.region), n); }   // (a realm's own resource stays: no pool holds it)   // vouchers left behind go to the pool
+      if (barter(ctx.R)) for (const h of S.holdings.values()) { const n = unitsOf(h, me); if (n && !h.revoked && !gwBound(S, h)) moveUnits(h, me, POOL(p.region), n); }   // (a realm's own resource stays: no pool holds it)   // vouchers left behind go to the pool
       pay(ctx, me, POOL(p.region), balanceOf(S, me), at, `${e._hash}:leave`);
       p.left = e.at; p.left_with = bal;
       for (const o of S.offers.values()) if (o.seller === me) o.open = false;
@@ -1385,10 +1400,16 @@ const gwOf = (S, system) => { const g = S.gateways?.get(system); return g && !g.
 // A resource its system keeps for its own users (register holders 'realm'; chaosD6 2026-12-29: "resource trade only with
 // accounts that run a chaosD6 node"): it moves only to a person who paired a system of that realm — person to person
 // (offer / accept, give, a ring of such people), never into a pool, a station swap or a promise.
-const gwBound = (h) => h?.gw?.holders === 'realm';
+// The policy is a rule (rules gateway: holders_realm.<realm> true binds every resource of that realm, the ones registered
+// before too; a system may also ask it per resource, holders 'realm') and in force only from gateway.from (inForce).
+export function gwBound(S, h) {
+  const Gw = S?.rules?.gateway;
+  if (!h?.gw || !Gw || !inForce(Gw, NOW ?? (S.as_of ? ms(S.as_of) : Date.now()))) return false;
+  return h.gw.holders === 'realm' || Gw.holders_realm?.[h.gw.realm] === true;
+}
 const gwHolds = (S, realm, who) => { for (const g of S.gateways?.values() || []) if (!g.revoked && g.sponsor === who && g.realm === realm) return true; return false; };
 function gwHoldProblem(S, h, to) {
-  if (!gwBound(h) || gwHolds(S, h.gw.realm, to)) return '';
+  if (!gwBound(S, h) || gwHolds(S, h.gw.realm, to)) return '';
   return `${h.title}: only people who run ${h.gw.realm} (a ${h.gw.realm} system paired in their wallet) hold it`;
 }
 const gwVal = (S, defId) => S.gw_values?.get(defId) || null;
@@ -1558,7 +1579,7 @@ function applyHandover(ctx, e) {
 /** The wallet's view of a gateway voucher. */
 export function gwHoldingView(S, h) {
   if (!h?.gw) return null;
-  return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author, holders: h.gw.holders || null,
+  return { system: h.gw.system, system_name: h.gw.system_name, realm: h.gw.realm, ref: h.gw.ref, kind: h.gw.kind, state: h.gw.state, anchor: h.gw.anchor, issuer: h.author, holders: gwBound(S, h) ? 'realm' : null,
     valuation: valuationView(gwVal(S, h.def.id), gwRules(S.rules)) };
 }
 /** What a system asks of its refs (src/gateway.mjs status): each ref's newest holding, who holds it, what is owed. */
@@ -1753,7 +1774,7 @@ function runSwap(ctx, e, at, ack, { check = false } = {}) {
     if (h.gsp === 'good' && !h.minted) return 'swap: a new Good must be attested first';
     if (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) return 'swap: promise is closed';
     if (h.obligation) return 'swap: an obligation is not transferable: do the work and have it confirmed (redeem with station)';
-    if (gwBound(h)) return `swap: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
+    if (gwBound(S, h)) return `swap: ${h.title} goes only to people who run ${h.gw.realm} — offer it to one of them`;
     const l = left.find(x => x.h === h);
     if (l) l.units += g.units; else left.push({ h, units: g.units });
   }
@@ -2318,7 +2339,7 @@ const RULE_BOUNDS = { 'trade.delivery_days': [0.1, 30], 'trade.delivery_max_days
   'speculation.tolerance_pct': [0, 100], 'reprice.weight': [0, 1], 'pools.central_share_pct': [0, 100], 'expiry.yellow_days': [1, 3650], 'expiry.expire_days': [2, 3650], 'vouchers.expire_days_short': [1, 3650], 'vouchers.expire_days_long': [1, 3650], 'vouchers.expire_days_lasting': [1, 36500], 'vouchers.keep_clock_rich': [1, 100], 'wealth.halving': [0.1, 100], 'trade.provider_premium': [0, 5], 'wealth.greedy_from': [1, 100],
   'governance.voting_power.min': [0.1, 1], 'governance.voting_power.max': [1, 10], 'start_pack.vouches_required': [1, 20], 'goods.attest_required': [0, 20] };
 function ruleLeaf(R, p) {
-  if (typeof p !== 'string' || !/^[a-z_]+(\.[a-z_]+)+$/.test(p) || RULE_PROTECTED.some(x => p === x || p.startsWith(x + '.'))) return null;
+  if (typeof p !== 'string' || !/^[a-z_]+(\.[a-z0-9_]+)+$/.test(p) || RULE_PROTECTED.some(x => p === x || p.startsWith(x + '.'))) return null;
   const keys = p.split('.');
   let o = R;
   for (const k of keys.slice(0, -1)) { if (!o || typeof o !== 'object' || !Object.prototype.hasOwnProperty.call(o, k)) return null; o = o[k]; }

@@ -13,7 +13,7 @@
 // Scale (8 billion people): the graph is built per shard — a region, or the cells around `focus` — so each peer
 // searches its neighbourhood, and long-distance rings come from shards that overlap.
 import { km } from './matcher.mjs';
-import { reserved } from './economy.mjs';
+import { reserved, gwBound } from './economy.mjs';
 import { ID_RE as ID } from './identity.mjs';
 import { forming } from './valuation.mjs';
 
@@ -23,7 +23,7 @@ export function supplyOf(S) {
   for (const o of S.offers.values()) if (o.open) reservedBy.set(`${o.holding}|${o.seller}`, (reservedBy.get(`${o.holding}|${o.seller}`) || 0) + o.units_left);
   const out = new Map();     // owner → Map(def → { holding, free, value })
   for (const h of S.holdings.values()) {
-    if (h.revoked || h.obligation || h.gw?.holders === 'realm' || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) || forming(S.gw_values?.get(h.def.id))) continue;   // a gateway resource whose gL is still forming: offers and packed deals only
+    if (h.revoked || h.obligation || gwBound(S, h) || (h.gsp === 'good' && !h.minted) || (h.gsp === 'promise' && (h.fulfilled || h.defaulted)) || forming(S.gw_values?.get(h.def.id))) continue;   // a gateway resource whose gL is still forming: offers and packed deals only
     const value = S.market.get(h.def.id)?.value || h.def.ref_value || 1;
     for (const [o, u] of h.owners) {
       if (!ID.test(o) && !o.startsWith('group:')) continue;
