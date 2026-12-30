@@ -84,6 +84,26 @@ its own, or the desktop); a peer that syncs with a host (`--peer`) does not onbo
 sandbox, so two phones may take over the same person; the claims meet only where sandboxes are shared. Outside the
 demo the same dialog signs my profile. The stations are Sofia Station and Plovdiv Station.
 
+**Another desktop in the same demo** (a third node next to the host desktop and its phone). The node that hosts it:
+
+```
+bash tools/desktop/share-host.sh [--on 192.168.1.9]       # WSL only: Windows forwards the port (asks to allow it)
+node bin/ca.mjs serve --demo demo/demo-events.json --port 7460 --listen 0.0.0.0
+```
+
+The other desktop then joins, either with a fresh install or with an existing checkout:
+
+```
+curl -fsSL https://dimensions-4e9ae.web.app/crypto-anarchy/install/wsl-install.txt | bash -s -- --peer http://192.168.1.9:7460 --publish
+bash tools/desktop/fresh-start.sh --peer http://192.168.1.9:7460 [--as <handle>] [--publish]
+```
+
+- **Who it plays.** It lists the demo people the host has free and plays the one picked (`--as`). The host never signs for that person then.
+- **One sandbox.** All the nodes share the host's sandbox, so every node sees every offer and trade.
+- **Kept apart.** The peer's sandbox is `<home>/peer-sandbox-events.json`, and what that checkout signed on its own stays where it was.
+- **Publishing.** `--publish` pushes the shared sandbox to the demo-<name> branches in the peer's own Radicle namespace.
+- **Access.** Other machines reach only `/api/peer/…`: the API has no login, so the wallet and signing stay with each machine.
+
 ## Run
 
 ```

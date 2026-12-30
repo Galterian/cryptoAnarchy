@@ -12,7 +12,7 @@
 //   GET  /api/barter?for=&limit=&maxKm=   barter rings the matcher finds (for= a person: only rings with them)
 //   GET  /api/proposals          proposals with live tallies
 //   GET  /api/events?author=&limit=
-//   GET  /api/peer/events?from=   POST /api/peer/events { events }   demo peers: the shared sandbox (verified, no forks)
+//   GET  /api/peer/events?from=   GET /api/peer/people   POST /api/peer/events { events, player }   demo peers: the shared sandbox (verified, no forks)
 //   POST /api/demo/advance { days | to: 'next_month' }   demo: let time pass (month close → the monthly package)
 //   GET  /api/network            ledger branches / namespaces the peer reads, profile problems
 //   POST /api/act      { type, body, other_parent?, loc?, author? }   sign + append my next event
@@ -781,6 +781,8 @@ async function appVersion(node) {
   return { ...mine, latest, update: !!(mine.app && mine.platform !== 'ios' && latest && latest.code > (mine.code || 0)), url: latest ? new URL(latest.file, updateUrl(mine.platform)).href : null, rules };
 }
 
+/** Another machine (not loopback) may use only the demo peer sync: the API has no login (ca serve --listen). */
+export const remoteBlocked = (addr, pathname) => !/^(127\.|::1$|::ffff:127\.)/.test(String(addr || '')) && !String(pathname).startsWith('/api/peer/');
 export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, host = process.env.CA_HOST || '127.0.0.1' } = {}) {
   const V = views(node);
   const rulesCheck = () => appVersion(node).catch(() => {});   // the network's rules vs mine (every 10 min at most: latestSeen)
@@ -789,6 +791,9 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
     const traced = node.trace?.request(req, res);   // desktop: src/trace.mjs
     const url = new URL(req.url, 'http://x');
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+    // a host shared with other machines (ca serve --listen 0.0.0.0, a demo peer on another desktop: user 2026-12-30): the
+    // API has no login, so another machine reaches only the demo peer sync — the wallet, acts and signing stay this machine's
+    if (remoteBlocked(req.socket.remoteAddress, url.pathname)) return send(403, { error: 'from another machine only the demo peer sync (/api/peer/…) is open' });
     // { stream: true }: the 8B's answer as it is written — NDJSON lines { partial } (at most ~1.4/s), then { done } or { error }
     const streamed = async (b, fn) => {
       if (!b.stream) return send(200, await fn(null));
@@ -829,7 +834,10 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
         if (p === '/api/notifications') return send(200, V.notifications(q));
         if (p === '/api/project-templates') return send(200, plain(projectTemplates(node.state().S)));
         if (p === '/api/events') return send(200, V.events(q));
-        if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all === '1' }));
+        if (p === '/api/peer/events' && node.demo) return send(200, node.peerEvents(q.from, { all: q.all !== '0' }));
+        // a desktop joining as a peer (tools/desktop/fresh-start.sh --peer): whom it may play — not a station, not played
+        // by a human (mine, the demo's, another peer's), not taken over; and which demo this host plays
+        if (p === '/api/peer/people' && node.demo) return send(200, plain({ host: !!node.answers, people: node.answers ? node.people(q.region || null) : [], events: node.state().events.length }));
         if (p === '/api/network') return send(200, V.network());
         // the Resource Gateway (src/gateway.mjs): pairing requests waiting for me, my paired systems
         if (p === '/api/gateway') {
@@ -874,7 +882,7 @@ export function startServer(node, { port = Number(process.env.CA_PORT) || 7457, 
       if (req.method === 'POST') {
         const b = await body(req);
         if (b?.type) traced?.name(String(b.type).slice(0, 40));
-        if (p === '/api/peer/events' && node.demo) return send(200, node.peerReceive(b.events));
+        if (p === '/api/peer/events' && node.demo) return send(200, node.peerReceive(b.events, { player: b.player }));
         if (node.demo) node.actAs(b.as || null);   // demo sandbox: sign as the person being played (or this node)
         if (p === '/api/demo/advance' && node.demo) return send(200, node.advance(b));
         if (p === '/api/act' && String(b.type) === 'swap' && noStation(b.body)) return send(200, { applied: false, why: NO_STATION });

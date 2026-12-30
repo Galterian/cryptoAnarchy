@@ -4,7 +4,7 @@
 //   ca profile --handle ana --region BG-22 --home 42.69,23.32 [--bio …] [--name …] [--born 1985] [--gender …] [--interests a,b] [--expertise a,b]
 //   ca act <type> '<json body>' [--other <hash>] [--loc lat,lon,REGION] [--as group:slug]
 //   ca state | ca person [<id>] | ca market | ca proposals
-//   ca serve [--port 7457] [--demo <events.json> [--as <handle>] [--peer <url>] [--answers]] [--no-live]   API + web UI; live tiers libp2p/Nostr/Gun
+//   ca serve [--port 7457] [--demo <events.json> [--as <handle>] [--peer <url>] [--answers]] [--listen <addr>] [--no-live]   API + web UI; live tiers libp2p/Nostr/Gun
 //            my piece of the HashGraph is kept in the home and fetched from Radicle single-branch at depth 1 (--no-piece-sync: not);
 //            --piece-only: a real node reads only those branches (and its own), not the full clone
 //            with this device's own Radicle node running (RAD_HOME/bridge.json, the phone's CaRadicle plugin): my events go
@@ -200,7 +200,7 @@ ${v.uri}`);
         node.trace = globalThis.__caTrace = makeTrace({ file: path.join(node.home, 'serve-trace.log') });
         console.log(`trace: ${node.trace.file}`);
       }
-      startServer(node, { port });
+      startServer(node, { port, ...(flag('listen') ? { host: String(flag('listen')) } : {}) });   // --listen 0.0.0.0: demo peers on other machines (only /api/peer/ for them)
       // the Resource Gateway (src/gateway.mjs): programs on this device register their resources as my Goods — loopback,
       // on the next port (7457 → 7458); --gateway-port N, --no-gateway: off
       if (!has('no-gateway')) {
@@ -262,17 +262,17 @@ ${v.uri}`);
       // a restarted peer gets the whole shared sandbox again)
       const peer = demo && flag('peer') ? String(flag('peer')).replace(/\/+$/, '') : null;
       if (peer) {
-        let from = 0, sent = 0, up = null;
+        let from = 0, sent = 0, up = null, told = false;   // told: the host knows whom I play (it never signs for them)
         const tick = async () => {
           try {
             const mine = node.peerEvents(sent);
-            for (let i = 0; i < mine.events.length; i += 150) {
-              const r = await fetch(`${peer}/api/peer/events`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events: mine.events.slice(i, i + 150) }), signal: AbortSignal.timeout(20_000) });
+            for (let i = 0; i < Math.max(mine.events.length, told ? 0 : 1); i += 150) {
+              const r = await fetch(`${peer}/api/peer/events`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events: mine.events.slice(i, i + 150), player: node.selfId() }), signal: AbortSignal.timeout(20_000) });
               if (!r.ok) throw new Error(`http ${r.status}`);
             }
-            sent = mine.total;
+            sent = mine.total; told = true;
             const g = await (await fetch(`${peer}/api/peer/events?from=${from}`, { signal: AbortSignal.timeout(20_000) })).json();
-            if (g.total < from) { from = 0; sent = 0; }               // the peer restarted: share everything again
+            if (g.total < from) { from = 0; sent = 0; told = false; }               // the peer restarted: share everything again
             else { const r = node.peerReceive(g.events || []); from = g.total; if (r.refused.length) console.warn(`peer: refused ${r.refused.length} (${r.refused[0].why})`); }
             if (up !== true) console.log(`peer ${peer}: in sync`); up = true;
           } catch (e) { if (up !== false) console.warn(`peer ${peer}: not reachable (${e.cause?.code || e.message})`); up = false; }
@@ -280,11 +280,11 @@ ${v.uri}`);
         };
         tick();
       }
-      if (demo) console.log(`demo sandbox: ${node.publishState().sandbox} saved acts; ${node.publishState().on ? 'each act is committed + pushed to the demo-<name> branches (--no-publish: local only)' : 'not published (no rad remote here, or --no-publish)'}`);
+      if (demo) console.log(`demo sandbox: ${node.publishState().sandbox} saved acts; ${node.publishState().on ? 'each act is committed + pushed to the demo-<name> branches (start with --no-publish to keep them local)' : 'not published (no rad remote here, or --no-publish)'}`);
       if (demo) console.log(`demo: playing ${node.selfId()}${node.answers ? '; hosting the demo people (answers offers, acks the stations)' : ''}${peer ? `; peer ${peer}` : ''}`);
-      console.log(`cryptoAnarchy ${demo ? (node.canPlay ? '(demo sandbox: acts kept in memory until restart) ' : '(demo, read-only) ') : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
+      console.log(`cryptoAnarchy ${demo ? (node.canPlay ? '(demo sandbox: acts saved on top of the demo) ' : '(demo, read-only) ') : ''}on http://127.0.0.1:${port}  as ${node.identity.id}`);
       // the demo was made for another node's person: say so, else the wallet is silently empty (user 2026-12-09)
-      if (demoMe && demoMe !== node.identity.id && !flag('as')) console.warn(`!! this node (${node.identity.id}, home ${defaultHome()}) is not in the demo: the demo's own person is ${demoMe}. Start with CA_HOME=<the node home holding that identity.pem> to be them.`);
+      if (demoMe && demoMe !== node.identity.id && !flag('as') && node.selfId() === node.identity.id) console.warn(`!! this node (${node.identity.id}, home ${defaultHome()}) is not in the demo: the demo's own person is ${demoMe}. Start with CA_HOME=<the node home holding that identity.pem> to be them.`);
       return;
     }
     default:

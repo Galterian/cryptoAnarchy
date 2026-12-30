@@ -4,7 +4,7 @@
 //   const tr = makeTrace({ file, log });   tr.request(req, res, what)   tr.job(label, fn) → fn's result, timed
 import fs from 'node:fs';
 
-const SLOW_MS = 2_000, LAG_EVERY_MS = 500, LAG_REPORT_MS = 1_500, MAX_BYTES = 8 << 20;
+const SLOW_MS = 2_000, LAG_EVERY_MS = 500, LAG_REPORT_MS = 1_500, PAUSE_MS = 120_000, MAX_BYTES = 8 << 20;
 
 export function makeTrace({ file, log = console.log } = {}) {
   const inflight = new Map(), jobs = new Map();
@@ -18,14 +18,18 @@ export function makeTrace({ file, log = console.log } = {}) {
       fs.appendFileSync(file, `${stamp()} ${line}\n`);
     } catch { /* the trace never takes the node down */ }
   }
-  // the watchdog: a timer that fires late = the loop was busy that long
-  let expected = Date.now() + LAG_EVERY_MS;
+  // the watchdog: a timer that fires late = the loop was busy that long. A machine that slept (a laptop's lid, WSL
+  // paused with Windows) is not a busy loop: the monotonic clock stops, or the gap is far beyond any work with nothing
+  // running (user 2026-12-30: "event loop blocked 10200123 ms — requests: none; jobs: none") — said as a pause.
+  let expected = performance.now() + LAG_EVERY_MS, wall = Date.now();
   const watchdog = setInterval(() => {
-    const lag = Date.now() - expected;
-    expected = Date.now() + LAG_EVERY_MS;
+    const lag = performance.now() - expected, gap = Date.now() - wall - LAG_EVERY_MS;
+    expected = performance.now() + LAG_EVERY_MS; wall = Date.now();
+    const idle = !inflight.size && !jobs.size;
+    if (gap >= PAUSE_MS && (lag < LAG_REPORT_MS || idle)) { write(`the node was paused ${Math.round(gap / 60_000)} min (the machine slept?) — nothing was running`, true); return; }
     if (lag < LAG_REPORT_MS) return;
     const reqs = [...inflight.values()].map(r => `${r.what} (${Date.now() - r.t0} ms)`);
-    write(`!! event loop blocked ${lag} ms — requests: ${reqs.join(', ') || 'none'}; jobs: ${[...jobs.keys()].join(', ') || 'none'}`, true);
+    write(`!! event loop blocked ${Math.round(lag)} ms — requests: ${reqs.join(', ') || 'none'}; jobs: ${[...jobs.keys()].join(', ') || 'none'}`, true);
   }, LAG_EVERY_MS);
   watchdog.unref?.();
 

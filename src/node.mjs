@@ -68,7 +68,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const sandbox = [];
   const sandboxProfiles = new Map();   // demo: profiles edited in the sandbox (memory, like its events)
   // the sandbox kept on disk and published (src/demo-live.mjs): a restart loads it back; published = on Radicle
-  const published = new Set();
+  const published = new Set(), savedFromPeer = [];   // savedFromPeer: the events a peer sent (a restart keeps whom they play)
   if (fixedEvents && sandboxFile) {
     try {
       const saved = JSON.parse(fs.readFileSync(sandboxFile, 'utf8'));
@@ -84,6 +84,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
         const h = eventHash(e);
         tip.set(e.author, { seq: e.seq, hash: h });
         sandbox.push(e); if ((saved.published || []).includes(h)) published.add(h);
+        if ((saved.from_peer || []).includes(h)) savedFromPeer.push(e);
       }
       if (stale.length) {
         const keep = `${sandboxFile}.stale-${new Date().toISOString().slice(0, 10)}`;
@@ -93,7 +94,8 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
       for (const p of saved.profiles || []) sandboxProfiles.set(p.id, p);
     } catch { /* a fresh sandbox */ }
   }
-  const reserved = new Set(players), fromPeer = new Set();
+  const reserved = new Set(players), fromPeer = new Set(savedFromPeer.map(e => eventHash(e)));
+  if (answers) for (const e of savedFromPeer) if (e.author !== identity.id) reserved.add(e.author);
   // The onboarding's claim (user 2026-12-14): the demo person this node took over, or the new member made for it —
   // kept in the home (it outlives an APK update), with its signed profile
   const claimFile = path.join(home, 'demo-claim.json');
@@ -310,14 +312,17 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
     if (!r.applied) { sandbox.pop(); invalidate(); return { why: r.why }; }
     return { by, name: shown(P.get(by)) || by.slice(0, 12), event: r.event._hash };
   }
-  /** Demo peers: my sandbox events from index `from` (not the ones a peer sent me, unless all). */
+  /** Demo peers: my sandbox events from index `from` (not the ones a peer sent me, unless all — the host relays them: with
+   *  a phone and another desktop, each peer sees the other's offers; a peer drops its own echo by hash). */
   function peerEvents(from = 0, { all = false } = {}) {
     const f = Math.max(0, Math.min(Number(from) || 0, sandbox.length));
     return { total: sandbox.length, events: sandbox.slice(f).filter(e => all || !fromPeer.has(eventHash(e))) };
   }
-  /** Demo peers: signed events from a peer → my sandbox (signature checked, a fork refused); the host answers them. */
-  function peerReceive(events = []) {
+  /** Demo peers: signed events from a peer → my sandbox (signature checked, a fork refused); the host answers them.
+   *  player: the person that peer plays — a human now, so the host never signs for them again (it would fork their chain). */
+  function peerReceive(events = [], { player = null } = {}) {
     if (!fixedEvents) throw Object.assign(new Error('peer sync is for the demo sandbox'), { status: 400 });
+    if (typeof player === 'string' && /^z6Mk[1-9A-HJ-NP-Za-km-z]{40,50}$/.test(player) && player !== identity.id) reserved.add(player);
     const cur = state(), have = new Set(cur.events.map(e => e._hash)), seq = new Map(cur.events.map(e => [`${e.author}|${e.seq}`, e._hash]));
     let added = 0; const refused = [];
     const fresh = [];
@@ -328,6 +333,9 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
       const k = `${e.author}|${e.seq}`;
       if (seq.has(k) && seq.get(k) !== h) { refused.push({ hash: h, why: `fork of ${e.author.slice(0, 12)}… at seq ${e.seq}` }); continue; }
       sandbox.push(e); fromPeer.add(h); have.add(h); seq.set(k, h); fresh.push({ ...e, _hash: h }); added++;
+      // a peer signs only as the person it plays (it never answers for the demo people): that person is a human's now —
+      // also for a peer of an older build that does not say whom it plays
+      if (answers && e.author !== identity.id) reserved.add(e.author);
     }
     if (added) invalidate();
     let answered = 0;
@@ -461,7 +469,7 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   let lastOwners = null;
   function saveSandbox() {
     if (!sandboxFile) return;
-    try { fs.writeFileSync(sandboxFile, JSON.stringify({ events: sandbox.map(({ _hash, ...e }) => e), profiles: [...sandboxProfiles.values()], published: [...published] })); } catch (e) { console.warn(`sandbox: not saved (${e.message})`); }
+    try { fs.writeFileSync(sandboxFile, JSON.stringify({ events: sandbox.map(({ _hash, ...e }) => e), profiles: [...sandboxProfiles.values()], published: [...published], from_peer: [...fromPeer] })); } catch (e) { console.warn(`sandbox: not saved (${e.message})`); }
   }
   async function tick() {
     const sig = `${sandbox.length}:${sandbox.length ? eventHash(sandbox.at(-1)) : ''}:${sandboxProfiles.size}:${published.size}`;
@@ -493,5 +501,5 @@ export function openNode({ home = defaultHome(), root, rulesFile, events: fixedE
   const publishState = () => ({ on: !!publishDemo, sandbox: sandbox.length, published: sandbox.filter(e => published.has(eventHash(e))).length, running });
   /** the branches of the GSPs I am in (the Radicle node fetches them: their carriers followed) */
   const gspBranches = () => { const me = selfId(); return [...(state().S.gsps?.values() || [])].filter(g => g.people.has(me)).map(g => gspBranch(g).name); };
-  return { rulesInfo, setRulesBehind, identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, acceptDelivery, peerEvents, peerReceive, advance, onboard: ob.onboard, startOnboard: ob.start, onboardJob: ob.job, needsOnboard: ob.needsOnboard, regions: ob.regions, people: ob.people, claim: () => claim, flush: () => saveSandbox(), answers, players: [...reserved], canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
+  return { rulesInfo, setRulesBehind, identity, home, root, repos, rules, demo: !!fixedEvents, gspBranches, actAs, actor: () => actor, selfId, isSandbox, publishState, scanDone, acceptDelivery, peerEvents, peerReceive, advance, onboard: ob.onboard, startOnboard: ob.start, onboardJob: ob.job, needsOnboard: ob.needsOnboard, regions: ob.regions, people: ob.people, claim: () => claim, flush: () => saveSandbox(), answers, get players() { return [...reserved]; }, canPlay: !!keySeed, state, act, preview, ingest, invalidate, myProfile, saveMyProfile, sync, catalog, chat, signChat, attachLive: (l) => { live = l; }, live: () => live };
 }

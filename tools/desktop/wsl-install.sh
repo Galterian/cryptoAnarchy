@@ -5,7 +5,8 @@
 #
 #   curl -fsSL https://dimensions-4e9ae.web.app/crypto-anarchy/install/wsl-install.txt | bash
 #   bash tools/desktop/wsl-install.sh [--dir ~/crypto-anarchy] [--no-llm] [--big] [--no-radicle] [--no-start] [--yes]
-#                                     [--name "Ivan Petrov"] [--region BG-22] [--take @handle | --new]
+#                                     [--name "Ivan Petrov"] [--region BG-22] [--take @handle | --new] [--publish]
+#                                     [--peer http://<host>:7460 [--as <handle>]]   (join another desktop's demo: fresh-start.sh)
 #
 #   1. packages: git, curl, build tools, python3 (apt)
 #   2. Node 22 (nvm, in your home; nothing system-wide)
@@ -50,8 +51,8 @@ while [ $# -gt 0 ]; do
     --no-radicle) RADICLE=0 ;;
     --no-start) START=0 ;;
     --yes|-y) YES=1; FS+=(--yes) ;;
-    --name|--region|--home|--port|--take) FS+=("$1" "$2"); shift ;;
-    --new) FS+=(--new) ;;
+    --name|--region|--home|--port|--take|--peer|--as) FS+=("$1" "$2"); shift ;;
+    --new|--publish) FS+=("$1") ;;
     -h|--help) sed -n '2,27p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "unknown argument $1 (--help)" >&2; exit 2 ;;
   esac

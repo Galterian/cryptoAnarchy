@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { simulate } from './simulate.mjs';
 import { openNode } from '../src/node.mjs';
-import { startServer } from '../src/server.mjs';
+import { startServer, remoteBlocked } from '../src/server.mjs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { makeEvent } from '../src/events.mjs';
@@ -134,6 +134,58 @@ ok(adv.applied && after === before + 1 && (host.state().S.package_log || []).fil
   const b = openNode({ ...base, home: tmp('pub2'), as: 'phone', answers: false, sandboxFile: file });
   ok(b.state().events.length === base.events.length + 1 && b.state().S.wishes.get(pid)?.get('good_bread_loaf')?.units === 2 && !b.isSandbox(w.event._hash), 'a restart loads the saved sandbox back');
   ok(!!hh, 'the phone has goods');
+}
+// a host shared with other machines (ca serve --listen 0.0.0.0): the API has no login, so another machine reaches only
+// the peer sync
+ok(remoteBlocked('192.168.1.20', '/api/me') && remoteBlocked('::ffff:172.18.144.1', '/') && remoteBlocked('10.0.0.5', '/api/act')
+  && !remoteBlocked('192.168.1.20', '/api/peer/events') && !remoteBlocked('192.168.1.20', '/api/peer/people')
+  && !remoteBlocked('127.0.0.1', '/api/me') && !remoteBlocked('::1', '/api/act') && !remoteBlocked('::ffff:127.0.0.1', '/') && remoteBlocked('1270.0.0.1', '/api/me'),
+  'another machine: only /api/peer/…; this machine (loopback): everything');
+// a third node (user 2026-12-30: "BLACKPINK will be a 3rd node that may trade with this machine mobile and desktop?"): a
+// second desktop peers to the host playing another demo person — the host never signs for them, and relays each peer's
+// events to the other (the phone sees the desktop's accept)
+{
+  const S5 = phone.state().S, mineFree = (h) => (h.owners.get(phoneId) || 0) - [...S5.offers.values()].filter(o => o.open && o.holding === h.id).reduce((n, o) => n + o.units_left, 0);
+  let t = null, x = null, k = 1;
+  for (const h of [...S5.holdings.values()].filter(h => mineFree(h) >= 1 && !h.obligation && h.gsp === 'good' && h.minted && val(h.def.id) > 0)) {
+    x = sellers.find(y => y.id !== seller?.id && y.h.def.id !== h.def.id && (S5.holdings.get(y.h.id)?.owners.get(y.id) || 0) >= 1 && (() => { const n = Math.max(1, Math.round(val(y.h.def.id) / val(h.def.id))); return n <= mineFree(h) && Math.abs(n * val(h.def.id) - val(y.h.def.id)) <= 0.05 * Math.max(n * val(h.def.id), val(y.h.def.id)); })());
+    if (x) { t = h; k = Math.max(1, Math.round(val(x.h.def.id) / val(h.def.id))); break; }
+  }
+  ok(!!t && !!x, 'another demo person with a good the phone can barter for');
+  if (t && x) {
+    const X = x.id, desk = openNode({ ...base, home: tmp('desk2'), as: d.profiles.find(p => p.id === X).handle, answers: false });
+    const srv = await startServer(host, { port: 0, host: '127.0.0.1' });
+    if (!srv.listening) await new Promise(r => srv.once('listening', r));
+    const url = `http://127.0.0.1:${srv.address().port}/api/peer/events`;
+    const post = async (n, player) => (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events: n.peerEvents(0).events, player }) })).json();
+    const pull = async (n) => n.peerReceive((await (await fetch(`${url}?from=0`)).json()).events);
+    // who a joining desktop may play (fresh-start.sh --peer): before it announces itself X is free, after it no more
+    const free0 = (await (await fetch(url.replace('/events', '/people'))).json());
+    await post(desk, X); await pull(desk);
+    const free1 = (await (await fetch(url.replace('/events', '/people'))).json());
+    ok(free0.host && free0.people.some(p => p.id === X) && !free1.people.some(p => p.id === X) && !free1.people.some(p => p.id === phoneId), 'GET /api/peer/people: the host lists whom a new peer may play — not the phone’s, not a peer’s once it announced');
+    ok(host.players.includes(X), 'the host’s players include the second desktop’s person now');
+    const o = phone.act('offer', { holding: t.id, units: k, to: X, want: [{ def: { repo: x.h.def.repo, id: x.h.def.id }, units: 1 }] });
+    const r = await post(phone, phoneId);
+    ok(desk.selfId() === X && o.applied && r.answered === 0 && !host.state().events.some(e => e.type === 'accept' && e.body.offer === o.event._hash), `the host never answers for the person another peer plays (${o.why || r.answered})`);
+    await pull(desk);
+    ok(desk.state().S.offers.get(o.event._hash)?.open, 'the second desktop sees the phone’s offer through the host');
+    const acc = desk.act('accept', { offer: o.event._hash, units: k, give: [{ holding: x.h.id, units: 1 }] }, { other_parent: o.event._hash });
+    await post(desk, X); await pull(phone);
+    ok(acc.applied && phone.state().events.some(e => e._hash === acc.event._hash) && (phone.state().S.holdings.get(x.h.id)?.owners.get(phoneId) || 0) >= 1, `the second desktop takes it; the phone sees the trade done (${acc.why || 'ok'})`);
+    // a host restarted still knows whom its peers play (the sandbox file keeps which events came from a peer) — and a peer
+    // of an older build, that does not say whom it plays, is known by the events it sends
+    srv.close();
+    const sf = path.join(tmp('h2'), 'sandbox-events.json');
+    const h2 = openNode({ ...base, home: tmp('h2home'), sandboxFile: sf });
+    const Y = h2.people()[0]?.id, old = openNode({ ...base, home: tmp('old'), as: d.profiles.find(p => p.id === Y)?.handle, answers: false });
+    const w = old.act('wish', { def: { repo: 'goods', id: 'good_bread_loaf' }, units: 1 });
+    h2.peerReceive(old.peerEvents(0).events);   // no player said: an older build
+    const before = h2.players.includes(Y);
+    h2.flush();
+    const h3 = openNode({ ...base, home: tmp('h3home'), sandboxFile: sf });
+    ok(w.applied && old.selfId() === Y && before && h3.players.includes(Y) && !h3.people().some(p => p.id === Y), `a peer's person stays reserved: known by its events (an older peer), kept over a host restart (${before} ${h3.players.includes(Y)})`);
+  }
 }
 console.log(fails ? `${fails}/${checks} peer checks FAILED` : `all peer checks passed (${checks})`);
 process.exit(fails ? 1 : 0);
